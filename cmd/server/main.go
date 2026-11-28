@@ -485,8 +485,7 @@ func main() {
 		Upstream:   up,
 		Scheduler:  sch,
 		// 降级路由表：面板据此在限流提示里标注「已路由至 <等价模型>」。
-		ModelFallback:           func() map[string]string { return live.Load().ModelFallback },
-		FreeModelCreditFallback: func() bool { return live.Load().FreeModelCreditFallback },
+		ModelFallback: func() map[string]string { return live.Load().ModelFallback },
 		// 模型限流映射 tracker（与网关共用同一个实例）。
 		ModelLimits: modelLimits,
 		// 余额趋势采样记录器：nil 时该视图返回 501。
