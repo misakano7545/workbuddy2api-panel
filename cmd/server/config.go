@@ -560,6 +560,15 @@ type Config struct {
 		// 非正值（priority ≤ 0 / share ≤ 0）由校验剔除，等价于未配置。
 		AccountPriority map[string]int     `json:"account_priority"`
 		AccountShare    map[string]float64 `json:"account_share"`
+		// AccountDailyCreditLimit 单账号每日出账上限（0 = 不限）。
+		// 超限后该账号冷却，直到下次成功获取积分（余额增加）或次日重置。
+		AccountDailyCreditLimit          float64            `json:"account_daily_credit_limit"`
+		AccountDailyCreditLimitByRealm   map[string]float64 `json:"account_daily_credit_limit_by_realm"`
+		AccountDailyCreditLimitOverrides map[string]float64 `json:"account_daily_credit_limit_overrides"`
+		// RemainingPriorityEnabled 余量优先选号（默认 false）：同层优先选当前窗口已有用量的号，先把快撞 6004 的号打满。
+		RemainingPriorityEnabled bool `json:"remaining_priority_enabled"`
+		// FreeModelCreditFallback 免费模型耗尽后是否允许经 model_fallback 回落到收费模型（默认 false）。
+		FreeModelCreditFallback bool `json:"free_model_credit_fallback"`
 		// CreditFloor 积分保底：账号余额低于该值时，对实测收费模型（tier 2）不再
 		// 参与选号——防止收费请求把余额打穿、连免费模型都 402 冷却到次日签到。
 		// tier 0（免费）不受限；tier 1（无观测）按目录倍率分档：≤ 下面的
@@ -1312,6 +1321,19 @@ func (c *Config) normalize() error {
 	// 账号优先级/占比（issue #62）：非正值视为「未配置」直接剔除——0 在这里不是有意义的
 	// 配置（不是"最低优先级"，也不是"零占比"），留着会让语义有两种解释。剔除后空表与
 	// 键缺席等价，选号行为不变。
+	if c.Pool.AccountDailyCreditLimit < 0 {
+		return fmt.Errorf("pool.account_daily_credit_limit: %v 不得为负；0 = 不限", c.Pool.AccountDailyCreditLimit)
+	}
+	for r, v := range c.Pool.AccountDailyCreditLimitByRealm {
+		if v < 0 {
+			return fmt.Errorf("pool.account_daily_credit_limit_by_realm[%q]: %v 不得为负；0 = 不限", r, v)
+		}
+	}
+	for uid, v := range c.Pool.AccountDailyCreditLimitOverrides {
+		if v < 0 {
+			return fmt.Errorf("pool.account_daily_credit_limit_overrides[%q]: %v 不得为负；0 = 不限", uid, v)
+		}
+	}
 	for uid, pr := range c.Pool.AccountPriority {
 		if pr <= 0 {
 			delete(c.Pool.AccountPriority, uid)

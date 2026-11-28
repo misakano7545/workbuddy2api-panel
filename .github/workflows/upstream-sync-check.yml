@@ -1,0 +1,38 @@
+name: ci-test-and-upstream-check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 20 * * *" # 04:00 CST daily
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - run: go test ./internal/pool ./cmd/server
+      - run: go build -o /tmp/wb2api ./cmd/server
+
+  check-upstream:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check upstream commits
+        run: |
+          git remote add upstream https://github.com/misakano7545/workbuddy2api-panel.git
+          git fetch upstream main
+          AHEAD=$(git rev-list --count HEAD..upstream/main)
+          echo "Upstream is ahead by $AHEAD commit(s)"
+          if [ "$AHEAD" -gt 0 ]; then
+            git log --oneline HEAD..upstream/main | head -n 20
+          fi

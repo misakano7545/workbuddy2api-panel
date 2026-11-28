@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 )
 
 type Pool struct {
@@ -113,6 +114,11 @@ type Pool struct {
 	// issue #62：同一层内配了占比的账号独占抽签，按 share 归一化分流量（70/30 与
 	// 7/3 同义，不必凑满 100）。缺省 nil = 全部未配置（行为与旧版一致）。
 	accountShare map[string]float64
+	// 单账号日出账限额（0 = 不限）与余量优先开关。
+	accountDailyCreditLimit     float64
+	accountDailyCreditByRealm   map[string]float64
+	accountDailyCreditOverrides map[string]float64
+	remainingPriorityEnabled    bool
 	// randInt64N 仅供测试注入确定性随机源；nil 时用 math/rand/v2 全局源。
 	// 生产代码不应设置此字段。
 	randInt64N func(n int64) int64
@@ -318,6 +324,65 @@ func (p *Pool) SetAccountShare(m map[string]float64) {
 	if len(m) > 0 {
 		log.Printf("[pool] account_share 已配置 %d 个账号（同层内按归一化占比分流）", len(m))
 	}
+}
+
+// SetAccountDailyCreditLimits 注入单账号日出账限额（全局默认 + 按域覆盖 + 按账号覆盖；0 = 不限）。
+func (p *Pool) SetAccountDailyCreditLimits(def float64, byRealm, overrides map[string]float64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if def < 0 {
+		def = 0
+	}
+	p.accountDailyCreditLimit = def
+	p.accountDailyCreditByRealm = byRealm
+	p.accountDailyCreditOverrides = overrides
+}
+
+// SetRemainingPriorityEnabled 注入余量优先选号开关。
+func (p *Pool) SetRemainingPriorityEnabled(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.remainingPriorityEnabled = on
+}
+
+func (p *Pool) accountCreditLimitLocked(e *entry) float64 {
+	if e == nil || e.a == nil {
+		return 0
+	}
+	if p.accountDailyCreditOverrides != nil {
+		if v, ok := p.accountDailyCreditOverrides[e.a.UID]; ok {
+			if v < 0 {
+				return 0
+			}
+			return v
+		}
+	}
+	if p.accountDailyCreditByRealm != nil {
+		if v, ok := p.accountDailyCreditByRealm[e.a.Realm()]; ok {
+			if v < 0 {
+				return 0
+			}
+			return v
+		}
+	}
+	if p.accountDailyCreditLimit < 0 {
+		return 0
+	}
+	return p.accountDailyCreditLimit
+}
+
+func (p *Pool) creditCapBlockedLocked(e *entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.creditCapBlocked {
+		return true
+	}
+	lim := p.accountCreditLimitLocked(e)
+	if lim <= 0 {
+		return false
+	}
+	return e.dailyCreditDay == cst.Day(time.Now()) && e.dailyCreditUsed >= lim
 }
 
 // SetDegrade 注入连败降权参数（main 从 config 解析后调用，issue #114）。

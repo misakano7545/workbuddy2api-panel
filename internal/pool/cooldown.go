@@ -17,9 +17,19 @@ func (p *Pool) SetCredits(uid string, credits, total int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
+		prev := e.credits
 		e.credits = credits
 		e.creditsRemainder = 0 // 权威余额整写：亚积分余量作废（同 SetCreditsDetailed）
 		e.creditsTotal = total
+		if credits > prev && e.creditCapBlocked {
+			e.creditCapBlocked = false
+			e.dailyCreditUsed = 0
+			e.dailyCreditDay = cst.Day(time.Now())
+			if strings.HasPrefix(e.reason, "account_daily_credit_limit") {
+				e.reason = ""
+			}
+			log.Printf("[pool] account %s earned credits (%d -> %d), cleared daily credit cap cooldown", logfmt.UID8(uid), prev, credits)
+		}
 		p.dirty.Store(true)
 	}
 }
@@ -130,6 +140,7 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 		earliestAt = time.Time{}
 		earliestRemaining = 0
 	}
+	prev := e.credits
 	e.credits = credits
 	e.creditsRemainder = 0 // 权威余额整写：亚积分余量作废
 	e.creditsTotal = s.Total
@@ -137,6 +148,15 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 	e.creditsEarliestExpiry = earliestAt
 	e.creditsEarliestRemaining = earliestRemaining
 	e.expiryBuckets = buckets
+	if credits > prev && e.creditCapBlocked {
+		e.creditCapBlocked = false
+		e.dailyCreditUsed = 0
+		e.dailyCreditDay = cst.Day(now)
+		if strings.HasPrefix(e.reason, "account_daily_credit_limit") {
+			e.reason = ""
+		}
+		log.Printf("[pool] account %s earned credits (%d -> %d), cleared daily credit cap cooldown", logfmt.UID8(uid), prev, credits)
+	}
 	p.dirty.Store(true)
 }
 

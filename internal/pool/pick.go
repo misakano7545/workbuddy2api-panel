@@ -394,7 +394,7 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		// 是按 reserve 判「不可服务」的，会出现 healthz 报不可用、真请求却还能选到的
 		// 口径裂缝）。免费档豁免复用 reserveBlocked 的 modelFree 口径（modelFreeOf 查
 		// 上游目录倍率 == 0），保证余额见底的号最后一点额度仍能服务于免费模型。
-		if p.reserveBlocked(e, p.modelFreeOf(e, model)) {
+		if p.creditCapBlockedLocked(e) || p.reserveBlocked(e, p.modelFreeOf(e, model)) {
 			continue
 		}
 		if p.inFlightFull(e) {
@@ -474,7 +474,14 @@ func (p *Pool) pickWeighted(cands []*entry, uctx usageCtx) *entry {
 	weights := make([]int64, len(cands))
 	var total int64
 	for i, e := range cands {
-		w := p.routingWeightOf(e, maxCredits, now) / p.usageDiv(e, uctx, now)
+		w := p.routingWeightOf(e, maxCredits, now)
+		if p.remainingPriorityEnabled && uctx.model != "" && uctx.sum > 0 {
+			if used := e.windowTokens(uctx.model, p.balanceWindow, now); used > 0 {
+				w *= 1 + 3*float64(used)/float64(uctx.sum)
+			}
+		} else {
+			w /= p.usageDiv(e, uctx, now)
+		}
 		weights[i] = int64(w * scale)
 		total += weights[i]
 	}

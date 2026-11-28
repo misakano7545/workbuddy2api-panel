@@ -55,7 +55,8 @@ type Config struct {
 	// ModelFallback 模型降级路由表（pool.model_fallback）：key = 请求模型（裸名或带域
 	// 前缀均可），value = 6004 限流时改用的等价模型。空/nil = 不降级（老行为）。
 	// 只对 6004 模型级限流生效；降级不写持久状态，冷却到期自动回原模型。
-	ModelFallback func() map[string]string
+	ModelFallback           func() map[string]string
+	FreeModelCreditFallback func() bool
 
 	// ModelLimits 模型限流映射 tracker（可选；nil = 未启用，全部判定与降级链跳过，
 	// 老行为逐字节不变）。与面板注入的是同一个实例：本地强制用的策略就是面板上
@@ -1201,8 +1202,35 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		if to == "" {
 			to = m[curModel]
 		}
-		if to == "" || to == curModel || fallbackTried[to] || !h.allowedModel(realm, to) || h.hiddenModel(realm, to) {
+		if to == "" || to == curModel || fallbackTried[to] {
 			return ""
+		}
+		toRealm, toBare := realm, to
+		if strings.HasPrefix(to, "cn:") {
+			toRealm, toBare = "cn", strings.TrimPrefix(to, "cn:")
+		} else if strings.HasPrefix(to, "global:") {
+			toRealm, toBare = "global", strings.TrimPrefix(to, "global:")
+		}
+		if !h.allowedModel(toRealm, toBare) || h.hiddenModel(toRealm, toBare) {
+			return ""
+		}
+		// 免费模型耗尽后是否允许切到收费模型：默认不允许，需显式开启 FreeModelCreditFallback。
+		if h.cfg.Upstream != nil && h.cfg.FreeModelCreditFallback != nil && !h.cfg.FreeModelCreditFallback() {
+			srcFree := false
+			if sr := h.cfg.Upstream.ModelRate(realm, curModel); sr != "" {
+				if sv, err := strconv.ParseFloat(sr, 64); err == nil && sv == 0 {
+					srcFree = true
+				}
+			}
+			dstPaid := false
+			if dr := h.cfg.Upstream.ModelRate(toRealm, toBare); dr != "" {
+				if dv, err := strconv.ParseFloat(dr, 64); err == nil && dv > 0 {
+					dstPaid = true
+				}
+			}
+			if srcFree && dstPaid {
+				return ""
+			}
 		}
 		return to
 	}
@@ -1214,6 +1242,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		fallbackTried[to] = true
+		if strings.HasPrefix(to, "cn:") {
+			realm = "cn"
+			to = strings.TrimPrefix(to, "cn:")
+		} else if strings.HasPrefix(to, "global:") {
+			realm = "global"
+			to = strings.TrimPrefix(to, "global:")
+		}
 		// 这里不打日志：三个调用点的措辞不一样（6004 冷却、无号可接、本地配额降级），
 		// 各自打自己的那行，免得这里写死一种原因把别的场景说错。
 		curModel = to

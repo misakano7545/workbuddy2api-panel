@@ -160,6 +160,8 @@ func main() {
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring, cfg.ExpiringSoonDur)
 	p.SetAccountPriority(cfg.Pool.AccountPriority) // 账号优先级/占比（issue #62）：空表 = 不启用
 	p.SetAccountShare(cfg.Pool.AccountShare)
+	p.SetAccountDailyCreditLimits(cfg.Pool.AccountDailyCreditLimit, cfg.Pool.AccountDailyCreditLimitByRealm, cfg.Pool.AccountDailyCreditLimitOverrides)
+	p.SetRemainingPriorityEnabled(cfg.Pool.RemainingPriorityEnabled)
 	// 选号策略（pool.selection_strategy）：weighted 缺省 / round_robin / sequential。
 	p.SetStrategy(cfg.Pool.SelectionStrategy)
 
@@ -423,7 +425,8 @@ func main() {
 		// 入站 IP 黑名单（security.ip_blacklist，issue #244）：命中即在入口 403。
 		IPBlacklist: livecfg.NormalizeIPBlacklist(cfg.Security.IPBlacklist),
 		// 模型降级路由表（pool.model_fallback）：6004 限流时同账号改用等价模型。
-		ModelFallback: cfg.Pool.ModelFallback,
+		ModelFallback:           cfg.Pool.ModelFallback,
+		FreeModelCreditFallback: cfg.Pool.FreeModelCreditFallback,
 		// 思考档位策略镜像：面板「模型与档位」页的「网关档位」列据此显示当前生效值。
 		ThinkingEnabled:        cfg.Thinking.Enabled,
 		ThinkingDefaultEffort:  cfg.Thinking.DefaultEffort,
@@ -482,7 +485,8 @@ func main() {
 		Upstream:   up,
 		Scheduler:  sch,
 		// 降级路由表：面板据此在限流提示里标注「已路由至 <等价模型>」。
-		ModelFallback: func() map[string]string { return live.Load().ModelFallback },
+		ModelFallback:           func() map[string]string { return live.Load().ModelFallback },
+		FreeModelCreditFallback: func() bool { return live.Load().FreeModelCreditFallback },
 		// 模型限流映射 tracker（与网关共用同一个实例）。
 		ModelLimits: modelLimits,
 		// 余额趋势采样记录器：nil 时该视图返回 501。
@@ -581,7 +585,8 @@ func main() {
 		RequestLog:   requestLog,
 		PromptMode:   cfg.Prompt.Mode,
 		// 模型降级路由表：读 live 快照（支持面板热更，改完即生效、无需重启）。
-		ModelFallback: func() map[string]string { return live.Load().ModelFallback },
+		ModelFallback:           func() map[string]string { return live.Load().ModelFallback },
+		FreeModelCreditFallback: func() bool { return live.Load().FreeModelCreditFallback },
 		// 模型限流映射 tracker：本地强制（选号前判定）与降级链都走它（nil = 未启用）。
 		ModelLimits: modelLimits,
 		PromptText:  cfg.PromptText,
@@ -1012,7 +1017,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		ThinkingClientPriority: newCfg.Thinking.ClientPriority,
 		ThinkingOverrideScope:  newCfg.Thinking.OverrideScope,
 		ThinkingModelDefaults:  newCfg.Thinking.ModelDefaults,
-		ModelFallback:          newCfg.Pool.ModelFallback,
+		ModelFallback:           newCfg.Pool.ModelFallback,
+		FreeModelCreditFallback: newCfg.Pool.FreeModelCreditFallback,
 	})
 	up.SanitizeFingerprints.Store(newCfg.Features.SanitizeBlacklistFingerprints)
 	if up.ProxyPool != nil {
@@ -1047,6 +1053,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetReserveCreditsByRealm(newCfg.Pool.ReserveCreditsByRealm) // 按域覆盖热生效（issue #147）
 	p.SetAccountPriority(newCfg.Pool.AccountPriority)             // 账号优先级/占比热生效（issue #62）
 	p.SetAccountShare(newCfg.Pool.AccountShare)
+	p.SetAccountDailyCreditLimits(newCfg.Pool.AccountDailyCreditLimit, newCfg.Pool.AccountDailyCreditLimitByRealm, newCfg.Pool.AccountDailyCreditLimitOverrides)
+	p.SetRemainingPriorityEnabled(newCfg.Pool.RemainingPriorityEnabled)
 	p.SetStrategy(newCfg.Pool.SelectionStrategy) // 选号策略热生效
 	sch.Reconfigure(scheduler.ScheduleParams{
 		CheckinHours:   newCfg.Schedule.CheckinHours,

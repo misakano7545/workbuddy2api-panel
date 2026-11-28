@@ -3,6 +3,7 @@
 package pool
 
 import (
+	"fmt"
 	"log"
 	"math"
 	"sort"
@@ -308,6 +309,19 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 		return
 	}
 	if credit > 0 {
+		// 单账号日出账统计与限额冷却（超限后冷却至下次成功获取积分）。
+		day := cst.Day(time.Now())
+		if e.dailyCreditDay != day {
+			e.dailyCreditDay = day
+			e.dailyCreditUsed = 0
+		}
+		e.dailyCreditUsed += credit
+		if lim := p.accountCreditLimitLocked(e); lim > 0 && e.dailyCreditUsed >= lim && !e.creditCapBlocked {
+			e.creditCapBlocked = true
+			e.reason = fmt.Sprintf("account_daily_credit_limit: %.2f/%.2f", e.dailyCreditUsed, lim)
+			p.dirty.Store(true)
+			log.Printf("[pool] account %s hit daily credit limit %.2f/%.2f, cooled until next credit earn", logfmt.UID8(uid), e.dailyCreditUsed, lim)
+		}
 		// 小数积分保留（上游 PR #104）：整数 credits 只作对外口径（最近整数），
 		// 亚积分消耗存 creditsRemainder —— 10 次 0.1 扣费不再被四舍五入吞掉。
 		oldCredits := e.credits
@@ -782,7 +796,7 @@ func (p *Pool) sharePoolLocked(cands []*entry) []*entry {
 // 未占满在途 + 未因保留积分停牌（免费档豁免，见 modelFreeOf）。选号入口统一走这里，
 // 「不可选」的 policy 只此一处。
 func (p *Pool) selectable(e *entry, now time.Time, model string) bool {
-	if p.inFlightFull(e) || p.reserveBlocked(e, p.modelFreeOf(e, model)) {
+	if p.inFlightFull(e) || p.creditCapBlockedLocked(e) || p.reserveBlocked(e, p.modelFreeOf(e, model)) {
 		return false
 	}
 	if model != "" {
