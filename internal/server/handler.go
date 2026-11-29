@@ -1519,9 +1519,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Learn only confirmed successful rescue sequences, scoped to this input.
-	rescueKeyValue := rescueKey(body, realm, curModel, h.cfg.PromptMode, h.cfg.PromptText)
-	rescueModel := curModel
+	// 记忆 key 要整段解码 body，只在真用得上时才算：表空（绝大多数请求从没撞过墙）
+	// 就免掉这次全量解析。key 必须落在改写前的原文上（改写后哈希对不上查表值）。
+	origBody, rescueModel := body, curModel
+	rescueKeyValue := ""
+	rescueKeyOf := func() string {
+		if rescueKeyValue == "" {
+			rescueKeyValue = rescueKey(origBody, realm, rescueModel, h.cfg.PromptMode, h.cfg.PromptText)
+		}
+		return rescueKeyValue
+	}
 	var rescueSteps []int
 	rescueStage, rescueAttempts := 0, 0
 	rescueRemembered, rescueInvalidated := false, false
@@ -1531,11 +1538,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		body = prompt.Append(body, h.cfg.PromptText)
 	}
 	body = prompt.EnsureSystemFirst(body, h.cfg.PromptText)
-	for _, step := range h.rescue.lookup(rescueKeyValue, time.Now()) {
-		if transformed, ok := applyRescueStep(body, step); ok {
-			body = transformed
-			rescueSteps = append(rescueSteps, step)
-			rescueStage = step
+	if !h.rescue.empty() {
+		for _, step := range h.rescue.lookup(rescueKeyOf(), time.Now()) {
+			if transformed, ok := applyRescueStep(body, step); ok {
+				body = transformed
+				rescueSteps = append(rescueSteps, step)
+				rescueStage = step
+			}
 		}
 	}
 	if len(rescueSteps) > 0 {
@@ -1545,15 +1554,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	learnRescue := func() {
 		if !rescueInvalidated && curModel == rescueModel && len(rescueSteps) > 0 {
-			h.rescue.remember(rescueKeyValue, rescueSteps, time.Now())
+			h.rescue.remember(rescueKeyOf(), rescueSteps, time.Now())
 		}
 	}
 	rescueBlocked := func() bool {
 		if rescueRemembered {
-			h.rescue.forget(rescueKeyValue)
+			h.rescue.forget(rescueKeyOf())
 			rescueInvalidated = true
 		}
-		if rescueKeyValue == "" || rescueAttempts >= 3 {
+		if rescueKeyOf() == "" || rescueAttempts >= 3 {
 			return false
 		}
 		for rescueStage < 3 {
@@ -2091,7 +2100,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					frameKind = upstream.FrameKind(hv.Payload)
 				}
 				if frameKind == upstream.ErrContentBlocked {
-					h.rescue.forget(rescueKeyValue)
+					h.rescue.forget(rescueKeyOf())
 					rescueInvalidated = true
 				}
 				if _, requestLevel := requestErrorCodes[frameKind]; requestLevel {
@@ -2257,7 +2266,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		rc.Close()
 		if err != nil {
 			// A rejected/invalid aggregate is not proof that the cached shape works.
-			h.rescue.forget(rescueKeyValue)
+			h.rescue.forget(rescueKeyOf())
 			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
 			// 调用方先走了（前置 CDN 回源超时、AsyncOpenAI 类客户端 timeout、用户点停止）：
 			// 上游当时还在正常输出，网关也没出错。此前一律记 502 upstream_parse，把别人掐断

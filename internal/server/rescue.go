@@ -64,6 +64,12 @@ func rescueKey(body []byte, realm, model, mode, text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (m *rescueMemory) empty() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.entries) == 0
+}
+
 func (m *rescueMemory) lookup(key string, now time.Time) []int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
