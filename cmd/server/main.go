@@ -86,15 +86,6 @@ func stateSibling(stateFile, name string) string {
 	return filepath.Join(dir, name)
 }
 
-// logRootFor 把面板日志/请求日志统一放到 %APPDATA%\workbuddy2api；
-// 取不到用户目录时才回落到 state_file 所在目录。
-func logRootFor(stateFile string) string {
-	if dir := workbuddyConfigDir(); dir != "" {
-		return dir
-	}
-	return filepath.Dir(stateFile)
-}
-
 func main() {
 	prepareDesktopUI()
 	if handled, err := updater.HandleSelfUpdate(os.Args); handled {
@@ -441,9 +432,6 @@ func main() {
 		ThinkingOverrideScope:  cfg.Thinking.OverrideScope,
 		ThinkingModelDefaults:  cfg.Thinking.ModelDefaults,
 	})
-	// 日志统一收拢到用户目录，state/balance 等运行数据仍按 state_file 走。
-	logRoot := logRootFor(cfg.StateFile)
-
 	// 用量记录器：与 state 文件同目录，随 state_file 配置一起搬移。
 	// datapath 由 state 文件路径推出，避免再加一个配置项。
 	usagePath := usagePathFor(cfg.StateFile)
@@ -459,7 +447,7 @@ func main() {
 
 	// 请求指标始终启用；JSONL 归档只写脱敏元数据，写盘失败不影响聊天请求。
 	requestLog := reqlog.New(reqlog.Config{
-		Dir:           filepath.Join(logRoot, "request-logs"),
+		Dir:           stateSibling(cfg.StateFile, "request-logs"),
 		Enabled:       cfg.Logging.RequestArchiveEnabled,
 		RetentionDays: cfg.Logging.RequestRetentionDays,
 		MaxBytes:      int64(cfg.Logging.RequestArchiveMaxMB) << 20,
@@ -540,7 +528,7 @@ func main() {
 	// 那几行会先入环、再被回填的历史插到前面，时间序就乱了。
 	var panelLogs *panel.LogStore
 	if cfg.Logging.PanelLogEnabled {
-		panelLogs = panel.NewLogStore(filepath.Join(logRoot, "panel-logs"),
+		panelLogs = panel.NewLogStore(stateSibling(cfg.StateFile, "panel-logs"),
 			cfg.Logging.PanelLogRetentionDays, cfg.Logging.PanelLogMaxMB)
 		if panelLogs == nil {
 			log.Printf("WARN: 面板日志落盘不可用（数据目录建不出来），退回纯内存环")
@@ -555,7 +543,7 @@ func main() {
 	}
 	// 兜底：落盘关掉或不可用时，仍用任务频道那份 JSON 快照回填（旧行为）。
 	if panelLogs == nil {
-		if err := pn.Logs().SetTaskArchive(filepath.Join(logRoot, "task-logs.json")); err != nil {
+		if err := pn.Logs().SetTaskArchive(stateSibling(cfg.StateFile, "task-logs.json")); err != nil {
 			log.Printf("WARN: task log archive: %v", err)
 		}
 	}

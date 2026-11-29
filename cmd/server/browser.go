@@ -15,10 +15,21 @@ type desktopStats struct {
 
 type desktopStatsFunc func() desktopStats
 
-// openBrowser 用系统默认浏览器打开控制台。WB2A_NO_BROWSER=1 时只保留托盘
-// （或纯服务）行为，方便无桌面环境和自动化测试使用。
-func openBrowser(rawURL string) {
+// openBrowser 用系统默认浏览器打开控制台。Windows 桌面包默认打开；非 Windows
+// 默认不开，避免无头服务器每次启动 exec xdg-open。WB2A_NO_BROWSER=1 一律关闭，
+// 非 Windows 需显式 WB2A_OPEN_BROWSER=1 才打开。
+func browserAutoOpenEnabled(goos string) bool {
 	if os.Getenv("WB2A_NO_BROWSER") != "" {
+		return false
+	}
+	if goos != "windows" {
+		return os.Getenv("WB2A_OPEN_BROWSER") != ""
+	}
+	return true
+}
+
+func openBrowser(rawURL string) {
+	if !browserAutoOpenEnabled(runtime.GOOS) {
 		return
 	}
 	var cmd *exec.Cmd

@@ -703,26 +703,39 @@ func legacyNestedAuthDir() string {
 	return filepath.Join(dir, "auths")
 }
 
+type authMigration struct {
+	found  int
+	failed int
+}
+
 // migrateAuthFiles 把一个旧目录里的 workbuddy-*.json 复制到新目录。
 // 同名文件已存在时保留新文件，不覆盖用户当前在用的凭证。
-func migrateAuthFiles(src, dst string) {
+// 只要有旧账号没迁成功就记 failed，调用方据此拒绝切换 AUTH_DIR。
+func migrateAuthFiles(src, dst string) authMigration {
 	if src == "" || dst == "" || filepath.Clean(src) == filepath.Clean(dst) {
-		return
+		return authMigration{}
 	}
-	files, err := filepath.Glob(filepath.Join(src, "workbuddy*.json"))
-	if err != nil || len(files) == 0 {
-		return
+	matches, err := filepath.Glob(filepath.Join(src, "workbuddy*.json"))
+	if err != nil {
+		return authMigration{}
 	}
+	files := make([]string, 0, len(matches))
+	for _, file := range matches {
+		if st, err := os.Stat(file); err == nil && !st.IsDir() {
+			files = append(files, file)
+		}
+	}
+	if len(files) == 0 {
+		return authMigration{}
+	}
+	result := authMigration{found: len(files)}
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		log.Printf("WARN: 创建用户账号目录 %s 失败: %v", dst, err)
-		return
+		result.failed = len(files)
+		return result
 	}
 	copied := 0
 	for _, file := range files {
-		st, err := os.Stat(file)
-		if err != nil || st.IsDir() {
-			continue
-		}
 		target := filepath.Join(dst, filepath.Base(file))
 		if _, err := os.Stat(target); err == nil {
 			continue
@@ -730,10 +743,12 @@ func migrateAuthFiles(src, dst string) {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			log.Printf("WARN: 读取旧账号文件 %s 失败: %v", file, err)
+			result.failed++
 			continue
 		}
 		if err := safefile.Write(target, raw, 0o600); err != nil {
 			log.Printf("WARN: 迁移账号文件到 %s 失败: %v", target, err)
+			result.failed++
 			continue
 		}
 		copied++
@@ -741,21 +756,27 @@ func migrateAuthFiles(src, dst string) {
 	if copied > 0 {
 		log.Printf("账号目录已从 %s 迁移 %d 个文件到 %s（原文件保留）", src, copied, dst)
 	}
+	return result
 }
 
 // migrateLegacyAuths 兼容程序目录 ./auths、%APPDATA%\auths 以及
 // %APPDATA%\workbuddy2api\auths 三个旧位置。
-func migrateLegacyAuths(dst string) {
+func migrateLegacyAuths(dst string) authMigration {
 	if os.Getenv("WB2A_NO_AUTH_MIGRATION") != "" {
-		return
+		return authMigration{}
 	}
-	migrateAuthFiles(legacyDefaultAuthDir, dst)
-	migrateAuthFiles(legacyUserAuthDir(), dst)
-	migrateAuthFiles(legacyNestedAuthDir(), dst)
+	var total authMigration
+	for _, src := range []string{legacyDefaultAuthDir, legacyUserAuthDir(), legacyNestedAuthDir()} {
+		r := migrateAuthFiles(src, dst)
+		total.found += r.found
+		total.failed += r.failed
+	}
+	return total
 }
 
 // applyAuthDirDefault 把旧默认目录升级到 %APPDATA%\workbuddy2api。
-// 显式配置或 WB2A_AUTH_DIR 覆盖的值一律不动。
+// 显式配置或 WB2A_AUTH_DIR 覆盖的值一律不动。迁移失败时保持原 AuthDir，
+// 避免旧目录里的账号因为新目录不可写而整池消失。
 func applyAuthDirDefault(c *Config) {
 	if os.Getenv("WB2A_AUTH_DIR") != "" {
 		return
@@ -769,7 +790,16 @@ func applyAuthDirDefault(c *Config) {
 		filepath.Clean(c.AuthDir) != filepath.Clean(dst) {
 		return
 	}
-	migrateLegacyAuths(dst)
+	migration := migrateLegacyAuths(dst)
+	if migration.failed > 0 {
+		log.Printf("WARN: %d 个旧账号未能迁移到 %s，保持 auth_dir=%s 避免号池变空",
+			migration.failed, dst, c.AuthDir)
+		return
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		log.Printf("WARN: 用户账号目录 %s 不可用: %v，保持 auth_dir=%s", dst, err, c.AuthDir)
+		return
+	}
 	c.AuthDir = dst
 }
 

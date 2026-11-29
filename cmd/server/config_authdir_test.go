@@ -86,6 +86,38 @@ func TestLoadMigratesLegacyAuthDirs(t *testing.T) {
 	}
 }
 
+func TestLoadKeepsAuthDirWhenMigrationFails(t *testing.T) {
+	root := t.TempDir()
+	deadRoot := filepath.Join(root, "not-a-dir")
+	if err := os.WriteFile(deadRoot, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APPDATA", deadRoot)
+	t.Setenv("XDG_CONFIG_HOME", deadRoot)
+	t.Setenv("HOME", deadRoot)
+	t.Setenv("WB2A_AUTH_DIR", "")
+	t.Setenv("WB2A_NO_AUTH_MIGRATION", "")
+	t.Chdir(root)
+
+	legacy := filepath.Join(root, "auths")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "workbuddy-test.json"), []byte(`{"uid":"test"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, "config.json")
+	writeConfigFile(t, cfgPath, "./auths")
+
+	c, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.AuthDir != "./auths" {
+		t.Fatalf("auth_dir=%q want ./auths after migration failure", c.AuthDir)
+	}
+}
+
 func TestExplicitAuthDirIsNotOverridden(t *testing.T) {
 	t.Setenv("WB2A_AUTH_DIR", "")
 	dir := t.TempDir()
