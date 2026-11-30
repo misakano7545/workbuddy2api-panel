@@ -6833,6 +6833,20 @@ function mrlAccountOverrides(text) {
   return out;
 }
 
+/* 该行是否显式覆盖了 6004 顺序；没有覆盖时，弹窗显示「跟随全局」而不是把
+   当前生效值写成显式值（否则一次保存会把全局默认冻结在这一个模型上）。 */
+function mrlExplicitOrder(row) {
+  const p = (mrlView && mrlView.policy) || {};
+  const realm = String((row && row.realm) || '').toLowerCase();
+  const model = String((row && row.model) || '').toLowerCase();
+  for (const o of (p.overrides || [])) {
+    if (String(o.realm || '').toLowerCase() === realm && String(o.model || '').toLowerCase() === model) {
+      return o.limit_order || '';
+    }
+  }
+  return '';
+}
+
 /* 表单 → policy upsert 的 limit 体（预览与保存共用同一份口径）。 */
 function policyPayload(f) {
   const src = f || {};
@@ -7089,7 +7103,7 @@ function openMrlDlg(row) {
   $('mrlDlgSource').value = lim.source === 'manual' ? 'manual' : 'follow';
   $('mrlDlgOnHit').value = lim.on_hit || 'degrade';
   $('mrlDlgChainMode').value = lim.chain_mode || 'off';
-  $('mrlDlgOrder').value = lim.limit_order || '';
+  $('mrlDlgOrder').value = mrlExplicitOrder(row);
   $('mrlDlgWindow').value = lim.window_sec ? String(lim.window_sec) : '86400';
   $('mrlDlgTok').value = lim.token_quota_per_account ? String(lim.token_quota_per_account) : '0';
   $('mrlDlgCreditAcc').value = lim.credit_quota_per_account ? String(lim.credit_quota_per_account) : '0';
