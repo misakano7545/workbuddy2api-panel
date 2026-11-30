@@ -155,6 +155,7 @@
     "cost_explore_interval": "30m",
     "balance_window": "1h",
     "credit_floor": 100,
+    "model_quota_skip_percent": 0,
     "reserve_credits": 10,
     "model_fallback": {}
   },

@@ -1,0 +1,23 @@
+feat(pool,server): 按上游窗口额度百分比提前避让（#305）
+
+上游在每条流式响应的末帧 usage.quota 里给出该 (账号, 模型) 24h 窗口的已用百分比
+（percent）与重置时刻（reset_at，字符串形式的 unix 秒），只对免费/促销档模型下发。
+此前这个对象整段被丢弃，网关只能等撞上 6004 才知道额度满了。
+
+- internal/server/logging.go：解析 usage.quota，暴露 Quota()；reset_at 两种写法
+  （字符串/数字）都接，解析失败等于没观测，不留半截状态。
+- internal/pool：NoteModelQuota 在 percent 达到 pool.model_quota_skip_percent 时把
+  (账号, 模型) 停车到 reset_at，复用 6004 那张模型冷却表（选号跳过、面板「模型锁」
+  可见、到点自动恢复、同号其它模型不受影响），并打一行 INFO 说明为什么突然不接了。
+- internal/server/handler.go：流成功后据此停车；全池都被这样停住时回 429
+  insufficient_quota + gateway_hint model_quota_window —— 额度确实要等窗口重置，
+  但 6004 是上游的业务码，我们自己的预防性停车不冒充它。
+- config：pool.model_quota_skip_percent，0 = 关闭（默认，行为与旧版完全一致），
+  负数钳 0、>100 钳 100，启动与热更新两处都注入。
+
+percent 的方向按实测确认是「已用」而非「剩余」：新开窗口（reset_at = 请求时刻 +24h）
+回报 0，同一账号一段时间后在真实流量下从 8% 涨到 14%，而 64k token 的小时级观测
+看不出变化——粒度是整数百分比。
+
+反向代价：阈值以下仍会烧到接近耗尽（1% 一步）；shared_models 非空时只停当前模型，
+兄弟模型照样能烧同一份额度。两条都已写进 README 与代码注释。

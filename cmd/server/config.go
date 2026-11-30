@@ -566,6 +566,12 @@ type Config struct {
 		// CreditFloorMaxRate 放行（让便宜新模型跑出第一笔账本），更高的仍拦。
 		// 签到回血越过 floor 自动恢复。默认 0 = 关闭；负值钳 0。
 		CreditFloor int64 `json:"credit_floor"`
+		// ModelQuotaSkipPercent 上游 usage.quota 的「该模型 24h 窗口已用百分比」阈值
+		// （#305）。达到就把该 (账号, 模型) 停车到这个窗口的重置时刻，不必先撞 6004。
+		// 0 = 关闭（默认，行为与旧版一致）；负数钳 0，>100 钳 100。
+		// 只对上游下发 usage.quota 的模型生效（免费/促销档 `-free` 那类），付费档没有该
+		// 字段。percent 是整数粒度，且 shared_models 非空时只停当前模型。
+		ModelQuotaSkipPercent int `json:"model_quota_skip_percent"`
 		// CreditFloorMaxRate 保底兜底允许的目录倍率上限（issue #30 / PR #2）。
 		// 0.2 = 便宜模型（x0.11 这类）在触底号上放行入账，x1.62 这类仍按收费拦。
 		// 0 = 严格模式（任何已知正倍率都拦）；负值钳 0。面板「积分保底」档位旁可改。

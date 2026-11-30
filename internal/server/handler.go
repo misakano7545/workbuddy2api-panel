@@ -2184,6 +2184,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				bill, credit, total, hasCredit = billedDelta(u)
 			}
 			recordAttempt(acct.UID, bill, credit, hasCredit, attemptStarted, stats.TTFB())
+			// 上游把「该模型 24h 窗口已用百分比」放在末帧 usage.quota 里（#305）：
+			// 达到配置阈值就让 pool 提前停车，不必先撞一次 6004。
+			if _, pct, resetAt, ok := stats.Quota(); ok {
+				h.cfg.Pool.NoteModelQuota(acct.UID, curModel, pct, resetAt)
+			}
 			if n, ok := stats.Thinking(); ok {
 				st.think = n
 			}
@@ -2513,6 +2518,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		status, quota = http.StatusTooManyRequests, true
 		msg = hardCreditMessage
 		hint = upstream.GatewayHint(upstream.ErrHardCredit, "", upstream.HintContext{})
+	} else if ue == nil && modelBlockAllWindowQuota(modelBlock) {
+		// 全池该模型都是「我们自己按窗口百分比提前停的」（#305）：额度确实要等窗口
+		// 重置，但 6004 的业务码不是上游给的，不冒充——用网关自己的 429 额度语义。
+		// 排在余额耗尽之后：一个号连积分都没了，比「窗口快用完」更根本。
+		status, quota = http.StatusTooManyRequests, true
+		msg = "every account's free window for this model is nearly used up; retry after the window resets"
+		hint = fmt.Sprintf("model_quota_window: %d account(s) parked until their window resets", modelBlock.Count)
+		if !modelBlock.Until.IsZero() {
+			hint += "; earliest at " + modelBlock.Until.Format(time.RFC3339)
+		}
 	} else if ue == nil && modelBlockAllQuota(modelBlock) {
 		// 全池该模型的锁都是「用量配额」（6004/6000：上游明说用量已超出频率限制、
 		// 将在某时刻重置）。重置前重试**必然同样失败**，所以按配额语义回 429 + 上游
@@ -2691,6 +2706,21 @@ func modelBlockAllSoftRate(blk pool.ModelBlockStatus) bool {
 // 判据复用 upstream 既有分类：IsModelRateLimit 命中 6004/14003/6000，IsModelBusy
 // 只认 14003——「是模型级限流、但不是瞬时繁忙」即用量配额。锁因不是上游原文
 // （如本地标记串）时不认，保持旧的兜底行为。
+// modelBlockAllWindowQuota 报告「全池该模型被挡」是否清一色是 pool.NoteModelQuota 提前
+// 停的车（Reason 带 QuotaWindowReasonPrefix）。与 modelBlockAllQuota 分开是因为那个
+// 函数认的是上游业务码原文；我们自己的停车没有上游 code，只能靠自己的前缀识别。
+func modelBlockAllWindowQuota(blk pool.ModelBlockStatus) bool {
+	if !blk.Blocked || len(blk.Reasons) == 0 {
+		return false
+	}
+	for _, r := range blk.Reasons {
+		if !strings.HasPrefix(r, pool.QuotaWindowReasonPrefix) {
+			return false
+		}
+	}
+	return true
+}
+
 func modelBlockAllQuota(blk pool.ModelBlockStatus) bool {
 	if !blk.Blocked || len(blk.Reasons) == 0 {
 		return false
