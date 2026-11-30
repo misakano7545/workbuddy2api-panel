@@ -37,6 +37,23 @@ const (
 	OnHitPassthrough = "passthrough" // 只观测记账，不拦不改道
 )
 
+// 6004 处理顺序。
+//
+// 这是两个策略共用的语义：默认先换号（保持模型），需要单号改道的用户
+// 才切到先换模型（保持账号）。空值表示「继承上一层」，只有默认层会归一化成
+// account_first。
+const (
+	OrderAccountFirst = "account_first" // 同模型换下一个账号（默认）
+	OrderModelFirst   = "model_first"   // 同账号换下一个备用模型
+)
+
+// AccountOverride 是单账号例外：只覆盖该账号在所属策略作用域下的 token 配额。
+// 它不单独成表，挂在 ModelLimit 上，因此自然继承「全局默认 / 域 / 模型」的覆盖顺序。
+type AccountOverride struct {
+	UID   string `json:"uid"`
+	Token int64  `json:"token_quota,omitempty"`
+}
+
 // 降级链来源口径。
 const (
 	ChainOff      = "off"      // 不用自动链：只认策略写死的 Chain 与池的 model_fallback 表
@@ -92,6 +109,14 @@ type ModelLimit struct {
 	CreditQuotaPerPool    float64 `json:"credit_quota_per_pool,omitempty"`
 
 	OnHit string `json:"on_hit,omitempty"` // degrade | hold | passthrough
+
+	// LimitOrder 是 6004 命中后的处理顺序：account_first（默认）| model_first。
+	// 空值表示继承上一层；默认层由 NormalizePolicy 补成 account_first。
+	LimitOrder string `json:"limit_order,omitempty"`
+
+	// AccountOverrides 是单账号 token 配额例外；空 = 所有账号共用 TokenQuotaPerAccount。
+	// 作用域随本条 ModelLimit（全局默认 / 域 / 模型 / 域+模型）走。
+	AccountOverrides []AccountOverride `json:"account_overrides,omitempty"`
 
 	// Chain 是人工指定的降级链（按顺序尝试）。非空时优先于 fallback 表与自动链。
 	Chain []string `json:"chain,omitempty"`
@@ -187,7 +212,7 @@ func ApplyPreset(p Policy, id string) (Policy, error) {
 	}
 	out := Policy{Preset: preset.ID, Default: Normalize(preset.Default), UpdatedAt: p.UpdatedAt}
 	for _, o := range preset.Overrides {
-		out.Overrides = append(out.Overrides, Normalize(o))
+		out.Overrides = append(out.Overrides, NormalizeOverride(o))
 	}
 	if err := Validate(out); err != nil {
 		return p, err
@@ -195,11 +220,12 @@ func ApplyPreset(p Policy, id string) (Policy, error) {
 	return out, nil
 }
 
-// Normalize 归一化单条策略：小写域、剥掉模型名上的域前缀、补齐枚举与窗口默认值。
+// NormalizeOverride 归一化一条**覆盖项**：只规范显式写下的字段，保留空值表示「继承」。
 //
-// 它只负责「同一语义的不同写法产生同一结果」（upsert 判等、覆盖项合并、导出后
-// 回填都靠它），不改用户写下的数值——0 的语义留给 ResolveQuota 展开。
-func Normalize(l ModelLimit) ModelLimit {
+// 这是覆盖项与默认项的关键区别：默认项空 Source 要落成 follow，空 Window 要落成
+// 86400；覆盖项空 Source/OnHit/ChainMode/Window 必须继续为空，否则「只设一条链」
+// 会顺手把默认层的手动口径改成跟随上游。
+func NormalizeOverride(l ModelLimit) ModelLimit {
 	out := l
 	out.Realm = normalizeRealm(out.Realm)
 	out.Model = strings.TrimSpace(out.Model)
@@ -210,26 +236,53 @@ func Normalize(l ModelLimit) ModelLimit {
 		out.Model = bare
 	}
 	out.Source = strings.ToLower(strings.TrimSpace(out.Source))
-	if out.Source != SourceManual {
-		out.Source = SourceFollow
+	if out.Source != SourceManual && out.Source != SourceFollow {
+		out.Source = ""
 	}
 	out.OnHit = strings.ToLower(strings.TrimSpace(out.OnHit))
 	switch out.OnHit {
 	case OnHitHold, OnHitPassthrough, OnHitDegrade:
 	default:
-		out.OnHit = OnHitDegrade
+		out.OnHit = ""
 	}
 	out.ChainMode = strings.ToLower(strings.TrimSpace(out.ChainMode))
 	switch out.ChainMode {
 	case ChainOff, ChainFallback, ChainZero, ChainAuto:
 	default:
+		out.ChainMode = ""
+	}
+	out.LimitOrder = strings.ToLower(strings.TrimSpace(out.LimitOrder))
+	switch out.LimitOrder {
+	case OrderAccountFirst, OrderModelFirst:
+	default:
+		out.LimitOrder = ""
+	}
+	out.Chain = normalizeChain(out.Chain)
+	out.AccountOverrides = normalizeAccountOverrides(out.AccountOverrides)
+	out.Note = strings.TrimSpace(out.Note)
+	return out
+}
+
+// Normalize 归一化一条**完整策略**（默认项）：在覆盖项归一化之上补齐默认值。
+// 它只负责「同一语义的不同写法产生同一结果」，不改用户写下的数值——0 的语义留给
+// ResolveQuota 展开。
+func Normalize(l ModelLimit) ModelLimit {
+	out := NormalizeOverride(l)
+	if out.Source == "" {
+		out.Source = SourceFollow
+	}
+	if out.OnHit == "" {
+		out.OnHit = OnHitDegrade
+	}
+	if out.ChainMode == "" {
 		out.ChainMode = ChainAuto
+	}
+	if out.LimitOrder == "" && out.Realm == "" && out.Model == "" {
+		out.LimitOrder = OrderAccountFirst
 	}
 	if out.WindowSec <= 0 {
 		out.WindowSec = DefaultWindowSec
 	}
-	out.Chain = normalizeChain(out.Chain)
-	out.Note = strings.TrimSpace(out.Note)
 	return out
 }
 
@@ -241,7 +294,7 @@ func Validate(p Policy) error {
 	}
 	seen := map[string]bool{}
 	for i, o := range p.Overrides {
-		n := Normalize(o)
+		n := NormalizeOverride(o)
 		if err := ValidateLimit(n); err != nil {
 			return fmt.Errorf("覆盖项 #%d: %w", i+1, err)
 		}
@@ -262,7 +315,8 @@ func ValidateLimit(l ModelLimit) error {
 	if l.Model != "" && strings.ContainsAny(l.Model, "\t\r\n") {
 		return errors.New("模型名不能含空白字符")
 	}
-	if l.WindowSec < minWindowSec || l.WindowSec > maxWindowSec {
+	// 0 = 覆盖项继承上一层窗口；默认项在 Normalize 里已经补成 86400。
+	if l.WindowSec != 0 && (l.WindowSec < minWindowSec || l.WindowSec > maxWindowSec) {
 		return fmt.Errorf("窗口 %d 秒超出允许区间 [%d, %d]", l.WindowSec, minWindowSec, maxWindowSec)
 	}
 	if l.TokenQuotaPerAccount < 0 {
@@ -270,6 +324,21 @@ func ValidateLimit(l ModelLimit) error {
 	}
 	if l.CreditQuotaPerAccount < 0 || l.CreditQuotaPerPool < 0 {
 		return errors.New("积分配额不能为负")
+	}
+	seenUID := map[string]bool{}
+	for _, o := range l.AccountOverrides {
+		uid := strings.TrimSpace(o.UID)
+		if uid == "" {
+			return errors.New("单号例外的 uid 不能为空")
+		}
+		if o.Token < 0 {
+			return fmt.Errorf("单号例外 %s 的 token 配额不能为负", uid)
+		}
+		key := strings.ToLower(uid)
+		if seenUID[key] {
+			return fmt.Errorf("单号例外 %s 重复", uid)
+		}
+		seenUID[key] = true
 	}
 	for _, c := range l.Chain {
 		if strings.ContainsAny(c, "\t\r\n") {
@@ -288,7 +357,7 @@ func EffectiveLimit(p Policy, realm, model string) ModelLimit {
 	out := Normalize(p.Default)
 	ordered := make([]ModelLimit, 0, len(p.Overrides))
 	for _, o := range p.Overrides {
-		ordered = append(ordered, Normalize(o))
+		ordered = append(ordered, NormalizeOverride(o))
 	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return specificity(ordered[i]) < specificity(ordered[j])
@@ -345,6 +414,26 @@ func mergeLimit(base, over ModelLimit) ModelLimit {
 	}
 	if over.OnHit != "" {
 		out.OnHit = over.OnHit
+	}
+	if over.LimitOrder != "" {
+		out.LimitOrder = over.LimitOrder
+	}
+	if len(over.AccountOverrides) > 0 {
+		merged := make([]AccountOverride, 0, len(out.AccountOverrides)+len(over.AccountOverrides))
+		byUID := map[string]int{}
+		for _, o := range out.AccountOverrides {
+			byUID[strings.ToLower(o.UID)] = len(merged)
+			merged = append(merged, o)
+		}
+		for _, o := range over.AccountOverrides {
+			if i, ok := byUID[strings.ToLower(o.UID)]; ok {
+				merged[i] = o
+				continue
+			}
+			byUID[strings.ToLower(o.UID)] = len(merged)
+			merged = append(merged, o)
+		}
+		out.AccountOverrides = merged
 	}
 	if len(over.Chain) > 0 {
 		out.Chain = over.Chain
@@ -424,6 +513,41 @@ func splitModel(model string) (realm, bare string, ok bool) {
 		return "", model, false
 	}
 	return prefix, model[i+1:], true
+}
+
+func normalizeAccountOverrides(in []AccountOverride) []AccountOverride {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]AccountOverride, 0, len(in))
+	seen := map[string]bool{}
+	for _, o := range in {
+		uid := strings.TrimSpace(o.UID)
+		if uid == "" || o.Token <= 0 {
+			continue
+		}
+		key := strings.ToLower(uid)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, AccountOverride{UID: uid, Token: o.Token})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].UID) < strings.ToLower(out[j].UID) })
+	return out
+}
+
+// AccountQuotaFor 返回该策略下某账号的 token 配额；0 表示没有例外。
+func AccountQuotaFor(l ModelLimit, uid string) int64 {
+	for _, o := range l.AccountOverrides {
+		if strings.EqualFold(strings.TrimSpace(o.UID), strings.TrimSpace(uid)) {
+			return o.Token
+		}
+	}
+	return 0
 }
 
 func normalizeChain(chain []string) []string {

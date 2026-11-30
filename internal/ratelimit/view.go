@@ -160,10 +160,11 @@ type Row struct {
 	HasRate   bool    `json:"has_rate"`
 	ZeroRate  bool    `json:"zero_rate"`
 
-	Source    string `json:"source"`
-	OnHit     string `json:"on_hit"`
-	ChainMode string `json:"chain_mode"`
-	WindowSec int64  `json:"window_sec"`
+	Source     string `json:"source"`
+	OnHit      string `json:"on_hit"`
+	ChainMode  string `json:"chain_mode"`
+	LimitOrder string `json:"limit_order"`
+	WindowSec  int64  `json:"window_sec"`
 
 	Quota    Quota        `json:"quota"`
 	Usage    Usage        `json:"usage"`
@@ -298,11 +299,12 @@ func Build(p Policy, d Deps) View {
 			row := Row{
 				Realm: realm, Model: model, FullName: realm + ":" + model,
 				Rate: rate, RateValue: rateVal, HasRate: rateVal >= 0, ZeroRate: rateVal == 0,
-				Source: limit.Source, OnHit: limit.OnHit, ChainMode: limit.ChainMode, WindowSec: limit.WindowSec,
-				Quota: quota, Note: limit.Note, RoutableAccounts: routable,
+				Source: limit.Source, OnHit: limit.OnHit, ChainMode: limit.ChainMode, LimitOrder: limit.LimitOrder,
+				WindowSec: limit.WindowSec, Quota: quota, Note: limit.Note, RoutableAccounts: routable,
 			}
 
 			limitedRoutable := 0
+			var poolQuotaTokens int64
 			for _, a := range realmAccounts {
 				u := usage[usageKey(realm, a.UID, model)]
 				row.Usage.Tokens += u.Tokens
@@ -310,17 +312,21 @@ func Build(p Policy, d Deps) View {
 				row.Usage.Errors += u.Errors
 				row.Usage.Credits += u.Credits
 
+				accQuota := quota.TokenPerAccount
+				if q := AccountQuotaFor(limit, a.UID); q > 0 {
+					accQuota = q
+				}
 				ar := AccountRow{
 					UID: a.UID, Nickname: a.Nickname, Cooling: a.Cooling, Disabled: a.Disabled, Paused: a.Paused,
 					Tokens: u.Tokens, Credits: u.Credits, Requests: u.Requests, CreditsLeft: a.Credits,
-					QuotaTokens: quota.TokenPerAccount,
+					QuotaTokens: accQuota,
 				}
 				ar.Routable = !a.Disabled && !a.Paused
-				ar.RemainingTokens = quota.TokenPerAccount - u.Tokens
+				ar.RemainingTokens = accQuota - u.Tokens
 				if ar.RemainingTokens < 0 {
 					ar.RemainingTokens = 0
 				}
-				ar.Pct = pct(float64(u.Tokens), float64(quota.TokenPerAccount))
+				ar.Pct = pct(float64(u.Tokens), float64(accQuota))
 				if rl, ok := accountRateLimit(a.RateLimited, model, now); ok {
 					ar.Limited = true
 					ar.LimitKind = "upstream"
@@ -335,7 +341,7 @@ func Build(p Policy, d Deps) View {
 						ar.ResetAt = rl.ResetAt.UTC().Format(time.RFC3339)
 					}
 				}
-				if quota.TokenPerAccount > 0 && u.Tokens >= quota.TokenPerAccount {
+				if accQuota > 0 && u.Tokens >= accQuota {
 					ar.Limited = true
 					if ar.LimitKind == "" {
 						ar.LimitKind = "tokens"
@@ -357,6 +363,7 @@ func Build(p Policy, d Deps) View {
 					}
 				}
 				if ar.Routable {
+					poolQuotaTokens += accQuota
 					row.Pool.UsedTokens += u.Tokens
 					row.Pool.UsedCredits += u.Credits
 				}
@@ -373,12 +380,15 @@ func Build(p Policy, d Deps) View {
 				return a.UID < b.UID
 			})
 
-			row.Pool.QuotaTokens = quota.TokenPerPool
-			row.Pool.RemainingTokens = quota.TokenPerPool - row.Pool.UsedTokens
+			// 池级配额按账号实际配额求和：单号例外会改变池的总预算，
+			// 不能再简单用「单账号配额 × 可路由账号数」。
+			row.Quota.TokenPerPool = poolQuotaTokens
+			row.Pool.QuotaTokens = poolQuotaTokens
+			row.Pool.RemainingTokens = poolQuotaTokens - row.Pool.UsedTokens
 			if row.Pool.RemainingTokens < 0 {
 				row.Pool.RemainingTokens = 0
 			}
-			row.Pool.Pct = pct(float64(row.Pool.UsedTokens), float64(quota.TokenPerPool))
+			row.Pool.Pct = pct(float64(row.Pool.UsedTokens), float64(poolQuotaTokens))
 			row.Pool.QuotaCredits = quota.CreditPerPool
 			row.Pool.RemainingCredits = quota.CreditPerPool - row.Pool.UsedCredits
 			if row.Pool.RemainingCredits < 0 {
@@ -424,7 +434,11 @@ func Build(p Policy, d Deps) View {
 			if len(row.Chain) == 0 {
 				row.ChainSource = ChainSourceNone
 			}
-			row.Degrading = row.LimitState != "ok" && limit.OnHit == OnHitDegrade && len(row.Chain) > 0
+			// partial 的 token 维度只表示「部分账号吃紧」，请求路径会先跳过这些账号，
+			// 不能把整行标成降级中；池级积分打满或 locked 才轮到模型级动作。
+			modelWide := row.LimitState == "locked" ||
+				(row.LimitState == "partial" && limitKind(row) == "pool_credit")
+			row.Degrading = modelWide && limit.OnHit == OnHitDegrade && len(row.Chain) > 0
 
 			sum.Models++
 			if row.LimitState == "locked" {
@@ -466,6 +480,7 @@ type Preview struct {
 	Limit       ModelLimit `json:"limit"`
 	Quota       Quota      `json:"quota"`
 	Pool        PoolUsage  `json:"pool"`
+	LimitOrder  string     `json:"limit_order"`
 	LimitState  string     `json:"limit_state"`
 	Chain       []Step     `json:"chain"`
 	ChainSource string     `json:"chain_source"`
@@ -489,7 +504,7 @@ func PreviewWith(p Policy, d Deps, realm, model string) Preview {
 		}
 		return Preview{
 			Realm: realm, Model: row.Model, Limit: EffectiveLimit(p, realm, row.Model),
-			Quota: row.Quota, Pool: row.Pool, LimitState: row.LimitState,
+			Quota: row.Quota, Pool: row.Pool, LimitOrder: row.LimitOrder, LimitState: row.LimitState,
 			Chain: row.Chain, ChainSource: row.ChainSource, Degrading: row.Degrading,
 			Routable: row.RoutableAccounts, Rationale: previewRationale(row, realm),
 		}
@@ -506,7 +521,7 @@ func NormalizePolicy(p Policy) Policy {
 	out.Default = Normalize(out.Default)
 	overrides := make([]ModelLimit, 0, len(out.Overrides))
 	for _, o := range out.Overrides {
-		overrides = append(overrides, Normalize(o))
+		overrides = append(overrides, NormalizeOverride(o))
 	}
 	out.Overrides = overrides
 	return out
@@ -532,6 +547,15 @@ func previewRationale(row Row, realm string) []string {
 	if row.Quota.CreditPerPool > 0 {
 		out = append(out, fmt.Sprintf("池级积分预算：%s（已用 %s）。", formatCredits(row.Quota.CreditPerPool), formatCredits(row.Pool.UsedCredits)))
 	}
+	if row.LimitOrder == OrderModelFirst {
+		out = append(out, "6004 处理顺序：先换模型（保持账号）；链走完后回原模型换下一个账号。")
+	} else {
+		out = append(out, "6004 处理顺序：先换号（保持模型）；同模型账号全满后才换备用模型。")
+	}
+	if row.LimitState == "partial" {
+		out = append(out, fmt.Sprintf("部分账号已到线（%d/%d）：请求路径只会跳过这些账号，不会整行停派。",
+			row.LimitedAccounts, row.RoutableAccounts))
+	}
 	if len(row.Chain) == 0 {
 		out = append(out, fmt.Sprintf("没有可用的降级链：额度耗尽时按 on_hit=%s 处理。", limit.OnHit))
 		return out
@@ -555,7 +579,21 @@ func previewRationale(row Row, realm string) []string {
 // degrade 但没有任何可用降级链时降级为 hold：宁可明确报错，也不让「设了限流却
 // 照旧放行」把预算悄悄烧穿。
 func DecisionOf(row Row) Decision {
+	// partial 的 token 维度 = 只有部分账号吃紧：选号前会跳过这些账号，不能整行
+	// hold/degrade。池级积分没有「账号」可跳，打满就是整行预算打满，仍需动作；
+	// locked（全部账号不可用）也照常动作。
 	if row.Source != SourceManual || row.LimitState == "ok" {
+		return Decision{}
+	}
+	if row.LimitState == "partial" && limitKind(row) != "pool_credit" {
+		return Decision{}
+	}
+	// token 维度整行打满（全部账号都到单账号配额）时交给请求路径的选号前过滤：
+	// 全被排除会返回带 local_quota_exhausted 的 429；这里不再先 hold，避免抢在
+	// 账号级判定之前把错误码说成 model_limit_hold。显式 on_hit=hold 仍保持原语义。
+	if row.LimitState == "locked" && limitKind(row) == "tokens" &&
+		row.OnHit == OnHitDegrade && len(row.Chain) == 0 &&
+		row.RoutableAccounts > 0 && row.LimitedAccounts == row.RoutableAccounts {
 		return Decision{}
 	}
 	hold := Decision{Action: ActionHold, Kind: limitKind(row), Reason: limitReason(row), RetryAfterSec: row.RetryAfterSec}

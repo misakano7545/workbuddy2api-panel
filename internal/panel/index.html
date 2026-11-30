@@ -1620,6 +1620,11 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <select id="mrlPreset" aria-label="限流预设"></select>
           <span class="flab">域</span>
           <select id="mrlRealm" aria-label="按域筛选"></select>
+          <span class="flab">6004 顺序</span>
+          <select id="mrlOrder" aria-label="6004 默认处理顺序">
+            <option value="account_first">先换号（默认）</option>
+            <option value="model_first">先换模型</option>
+          </select>
           <input id="mrlQ" type="search" placeholder="搜索模型 / 域名" aria-label="搜索模型">
           <label class="ml-chk" id="mrlTightLbl"><input type="checkbox" id="mrlTight">仅看吃紧</label>
           <label class="ml-chk" id="mrlManualLbl"><input type="checkbox" id="mrlManual">仅看手动</label>
@@ -2536,12 +2541,18 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <option value="zero">优先零倍率</option>
           <option value="auto">自动（零倍率 + 一个付费兜底）</option>
         </select></label>
+        <label class="ml-f"><span>6004 顺序</span><select id="mrlDlgOrder" aria-label="6004 处理顺序">
+          <option value="">跟随全局</option>
+          <option value="account_first">先换号（保持模型）</option>
+          <option value="model_first">先换模型（保持账号）</option>
+        </select></label>
         <label class="ml-f"><span>窗口（秒）</span><input id="mrlDlgWindow" inputmode="numeric" placeholder="86400"></label>
         <label class="ml-f"><span>单账号 token 配额（0 = 沿用推算）</span><input id="mrlDlgTok" inputmode="numeric" placeholder="0"></label>
         <label class="ml-f"><span>单账号积分（0 = 不限）</span><input id="mrlDlgCreditAcc" inputmode="numeric" placeholder="0"></label>
         <label class="ml-f"><span>池级积分（0 = 不限）</span><input id="mrlDlgCreditPool" inputmode="numeric" placeholder="0"></label>
         <label class="ml-f"><span>备注</span><input id="mrlDlgNote" placeholder="为什么这么设" maxlength="120"></label>
         <label class="ml-f wide"><span>手动链（逗号或换行分隔，留空 = 用自动链）</span><textarea id="mrlDlgChain" spellcheck="false"></textarea></label>
+        <label class="ml-f wide"><span>单号例外（高级，每行 <code>uid=token</code>；留空 = 该层所有账号共用配额）</span><textarea id="mrlDlgAccOverrides" spellcheck="false" placeholder="例如：u123=190000000"></textarea></label>
       </div>
       <div class="ml-pv" id="mrlPreview"><div class="hint">点「预览」看这套设置会算成什么配额、走哪条链。</div></div>
     </div>

@@ -42,6 +42,15 @@ type chainRow struct {
 	source string
 }
 
+// accountQuotaState 是请求路径要用的账号级配额投影（零锁读取）。
+type accountQuotaState struct {
+	order    string
+	enforce  bool
+	excluded map[string]bool
+	routable int
+	row      Row
+}
+
 // Tracker 是策略 + 快照 + 判定的持有者。
 //
 // 请求路径上每一次 Decide 都必须是零锁的：选号前已经在做几十件事，
@@ -58,6 +67,7 @@ type Tracker struct {
 	view      atomic.Pointer[View]
 	decisions atomic.Pointer[map[string]Decision]
 	chains    atomic.Pointer[map[string]chainRow]
+	quota     atomic.Pointer[map[string]accountQuotaState]
 }
 
 // NewTracker 读取策略文件并算出首份快照。nil 安全：路径为空也能用。
@@ -114,16 +124,32 @@ func (t *Tracker) Refresh() {
 	v := Build(p, t.cfg.Deps)
 	decisions := make(map[string]Decision, len(v.Rows))
 	chains := make(map[string]chainRow, len(v.Rows))
+	quotas := make(map[string]accountQuotaState, len(v.Rows))
 	for _, row := range v.Rows {
 		key := decideKey(row.Realm, row.Model)
 		d := DecisionOf(row)
 		d.Realm, d.Model = row.Realm, row.Model
 		decisions[key] = d
 		chains[key] = chainRow{steps: row.Chain, source: row.ChainSource}
+		st := accountQuotaState{order: row.LimitOrder, enforce: row.Source == SourceManual, row: row, excluded: map[string]bool{}}
+		if st.order == "" {
+			st.order = OrderAccountFirst
+		}
+		for _, a := range row.Accounts {
+			if !a.Routable {
+				continue
+			}
+			st.routable++
+			if a.QuotaTokens > 0 && a.Tokens >= a.QuotaTokens {
+				st.excluded[a.UID] = true
+			}
+		}
+		quotas[key] = st
 	}
 	t.view.Store(&v)
 	t.decisions.Store(&decisions)
 	t.chains.Store(&chains)
+	t.quota.Store(&quotas)
 }
 
 // View 返回最近一次快照（只读；调用方不得修改其中的切片）。
@@ -209,6 +235,38 @@ func (t *Tracker) Upsert(l ModelLimit) (Policy, error) {
 	return t.Save(p)
 }
 
+// SetLimitOrder 只改某层的 6004 处理顺序，不碰该层其它字段。
+// order 为空表示「继承上一层」；默认层为空时归一化为 account_first。
+func (t *Tracker) SetLimitOrder(realm, model, order string) (Policy, error) {
+	if t == nil {
+		return DefaultPolicy(), fmt.Errorf("模型限流映射未启用")
+	}
+	order = strings.ToLower(strings.TrimSpace(order))
+	if order != "" && order != OrderAccountFirst && order != OrderModelFirst {
+		return t.Policy(), fmt.Errorf("未知 6004 处理顺序 %q", order)
+	}
+	p := t.Policy()
+	if strings.TrimSpace(realm) == "" && strings.TrimSpace(model) == "" {
+		p.Default.LimitOrder = order
+		if p.Default.LimitOrder == "" {
+			p.Default.LimitOrder = OrderAccountFirst
+		}
+		return t.Save(p)
+	}
+	want := NormalizeOverride(ModelLimit{Realm: realm, Model: model, LimitOrder: order})
+	for i := range p.Overrides {
+		if sameScope(p.Overrides[i], want) {
+			p.Overrides[i].LimitOrder = order
+			return t.Save(p)
+		}
+	}
+	if order == "" {
+		return p, nil
+	}
+	p.Overrides = append(p.Overrides, want)
+	return t.Save(p)
+}
+
 // Delete 删除一条覆盖项（按域+模型匹配，忽略大小写）。
 func (t *Tracker) Delete(realm, model string) (Policy, error) {
 	if t == nil {
@@ -261,6 +319,99 @@ func (t *Tracker) Decide(realm, model string) Decision {
 		return d
 	}
 	return Decision{}
+}
+
+// ExcludedAccounts 返回该 (域, 模型) 本地配额已到线、选号前应跳过的账号。
+// 只投影 token 配额；调用方应只在 manual（生效）行上使用。
+func (t *Tracker) ExcludedAccounts(realm, model string) map[string]bool {
+	if t == nil {
+		return nil
+	}
+	tbl := t.quota.Load()
+	if tbl == nil {
+		return nil
+	}
+	st, ok := (*tbl)[decideKey(realm, model)]
+	if !ok || !st.enforce || len(st.excluded) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(st.excluded))
+	for uid := range st.excluded {
+		out[uid] = true
+	}
+	return out
+}
+
+// AccountQuotaExceeded 报告某账号在该模型上是否已达到本地 token 配额。
+func (t *Tracker) AccountQuotaExceeded(realm, model, uid string) bool {
+	if t == nil {
+		return false
+	}
+	tbl := t.quota.Load()
+	if tbl == nil {
+		return false
+	}
+	st, ok := (*tbl)[decideKey(realm, model)]
+	return ok && st.enforce && st.excluded[uid]
+}
+
+// RoutableAccounts 返回该 (域, 模型) 当前可路由的账号数；未知模型返回 0。
+// 供请求路径决定“先换号”最多试几个号：0 配额的自动预算用它，避免把大池子
+// 的换号预算写死成一个与池规模无关的常数。
+func (t *Tracker) RoutableAccounts(realm, model string) int {
+	if t == nil {
+		return 0
+	}
+	tbl := t.quota.Load()
+	if tbl == nil {
+		return 0
+	}
+	st, ok := (*tbl)[decideKey(realm, model)]
+	if !ok {
+		return 0
+	}
+	return st.routable
+}
+
+// LocalQuotaExhausted 报告该 (域, 模型) 是否所有可路由账号都已到本地 token 配额。
+func (t *Tracker) LocalQuotaExhausted(realm, model string) bool {
+	if t == nil {
+		return false
+	}
+	tbl := t.quota.Load()
+	if tbl == nil {
+		return false
+	}
+	st, ok := (*tbl)[decideKey(realm, model)]
+	return ok && st.enforce && st.routable > 0 && len(st.excluded) >= st.routable
+}
+
+// LimitOrder 返回该 (域, 模型) 生效的 6004 处理顺序；未知模型按 account_first。
+func (t *Tracker) LimitOrder(realm, model string) string {
+	if t == nil {
+		return OrderAccountFirst
+	}
+	tbl := t.quota.Load()
+	if tbl == nil {
+		return OrderAccountFirst
+	}
+	if st, ok := (*tbl)[decideKey(realm, model)]; ok && st.order != "" {
+		return st.order
+	}
+	return OrderAccountFirst
+}
+
+// RowOf 返回该 (域, 模型) 的最近快照行；不存在时 ok=false。
+func (t *Tracker) RowOf(realm, model string) (Row, bool) {
+	if t == nil {
+		return Row{}, false
+	}
+	tbl := t.quota.Load()
+	if tbl == nil {
+		return Row{}, false
+	}
+	st, ok := (*tbl)[decideKey(realm, model)]
+	return st.row, ok
 }
 
 // NextChainTarget 给上游 6004 用：返回链上第一个还没试过的模型（空 = 没有下一级）。
@@ -332,11 +483,17 @@ func clonePolicy(p Policy) Policy {
 			if len(o.Chain) > 0 {
 				o.Chain = append([]string(nil), o.Chain...)
 			}
+			if len(o.AccountOverrides) > 0 {
+				o.AccountOverrides = append([]AccountOverride(nil), o.AccountOverrides...)
+			}
 			out.Overrides[i] = o
 		}
 	}
 	if len(p.Default.Chain) > 0 {
 		out.Default.Chain = append([]string(nil), p.Default.Chain...)
+	}
+	if len(p.Default.AccountOverrides) > 0 {
+		out.Default.AccountOverrides = append([]AccountOverride(nil), p.Default.AccountOverrides...)
 	}
 	return out
 }
