@@ -1352,6 +1352,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// noPick 选号失败的成因拆解（issue #276）：15 个号有余额却只看到 no_healthy_account
 	// 时，得能从响应本身看出是谁挡的（保留积分/保底/在途/冷却/已试过）。
 	var noPick pool.NoPick
+	// noPickFailed 本请求是否在选号处失败过。日志等错误码定稿后再打：规则全量拒绝
+	// 走的是 400 model_not_allowed，不是 503（issue #304）。
+	noPickFailed := false
 	// busyWaited 本次请求是否已经为「模型繁忙」等过一轮（issue #46，见 acct==nil 分支）。
 	busyWaited := false
 	// queueWaited 本次请求是否已经为 6020/6021 渠道排队等过一轮（见 ErrUpstreamBusy 分支）。
@@ -1696,7 +1699,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 健康号会把「本域全被模型级冷却挡住」掩盖成还有号可服务。
 			modelBlock = h.cfg.Pool.ModelBlockedForRealm(curModel, realm)
 			noPick = h.cfg.Pool.NoPickForRealm(curModel, realm, tried)
-			h.logNoSelectable(realm, curModel, modelBlock.Blocked, noPick)
+			noPickFailed = true
 			break
 		}
 		st.uid = acct.UID
@@ -2604,6 +2607,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if proxypool.IsError(lastErr) {
 		status, code, msg, hint = http.StatusServiceUnavailable, "proxy_unavailable", lastErr.Error(), ""
 		retryAfterSec, quotaCode, quota = 0, 0, false
+	}
+	if noPickFailed {
+		h.logNoSelectable(realm, curModel, status, code, noPick)
 	}
 	if retryAfterSec > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
