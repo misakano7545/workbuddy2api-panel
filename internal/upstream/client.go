@@ -951,6 +951,12 @@ type Client struct {
 	imageMu     sync.Mutex
 	imageModels map[string][]ModelInfo
 
+	// paidVariantMu/paidVariants 付费变体旁路留存（ModelRateLimitCap.paidId，见
+	// clientpick.go）：客户端菜单把它们并进 freeId 那一行，不进 /v1/models；面板单列并标
+	// paid_variant_of。
+	paidVariantMu sync.Mutex
+	paidVariants  map[string][]ModelInfo
+
 	// imageChargeMu/imageCharges 出图实扣分档观测（见 images.go 的 ImageChargeAgg）：
 	// 键 = 域:模型@尺寸/画质，值 = 该档的样本数/累计/最近一次。内存态，重启清零。
 	imageChargeMu sync.Mutex
@@ -1914,7 +1920,11 @@ type ModelInfo struct {
 	MaxAllowedSize    int64 // maxAllowedSize 最大允许上下文（与 maxInputTokens 口径并列，上游各自下发）
 	// GenerationKind 媒体生成类型（"image"/"video"），仅由旁路留存设置（见 images.go）：
 	// 这批模型被 nonChatModel 剔出对话列表，靠它单列到 /v1/models 与面板。
-	GenerationKind     string
+	GenerationKind string
+	// PaidVariantOf 付费变体指向的免费模型 id（ModelRateLimitCap.paidId → freeId，仅由
+	// 旁路留存设置，见 clientpick.go）：这批条目不在客户端菜单里（不进 /v1/models），
+	// 只在面板单列并打「付费变体」标记——免费额度撞顶后按积分继续跑靠它点名。
+	PaidVariantOf      string
 	CanDisableThinking bool   // reasoning.canDisableThinking：思考可关（off 档可用）
 	ReasoningEffort    string // reasoning.effort 推理模式（与 supportedEfforts 数组不同源）
 	ReasoningSummary   string // reasoning.summary 推理摘要模式（如 "auto"）
@@ -2245,6 +2255,7 @@ func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
 	// 出图模型旁路留存（供 /v1/models 以 image_generation 标记列出），下面照旧不进对话列表。
 	// 必须在可见性过滤**前**做：媒体模型不在 agent 菜单里，过滤后就拿不到了。
 	c.stashGenerationModels("cn", sortedInfos(byID))
+	c.stashPaidVariants("cn", pick, byID)
 	out := make([]ModelInfo, 0, len(byID))
 	if ids := pick.ordered(byID); ids != nil {
 		for _, id := range ids {

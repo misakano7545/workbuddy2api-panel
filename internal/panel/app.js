@@ -1452,6 +1452,9 @@ function mdRowHtml(m, pr) {
   const caps = [];
   if (m.tier) caps.push('<span class="tag warn" title="上游付费层级（' + esc(m.tier) + '）：切换模型前留意，免费账号可能调不通或排队靠后">' + esc(m.tier) + '</span>');
   if (m.image_generation) caps.push('<span class="tag ok">出图</span>');
+  // 付费变体（上游 ModelRateLimitCap.paidId，#310）：官方客户端把它并进免费那一行，
+  // 免费额度撞顶后按积分继续跑；/v1/models 不列它，这里必须让人看得见。
+  if (m.paid_variant_of) caps.push('<span class="tag warn" title="付费变体：' + esc(m.paid_variant_of) + ' 的免费额度撞顶后用它按积分继续跑（上游 ModelRateLimitCap 下发，官方客户端并进免费那一行）。不在 /v1/models 里，调用时直接点名这个 id">付费变体</span>');
   if (m.is_default) caps.push('<span class="tag ok">默认</span>');
   if (m.supports_tool_call) caps.push('<span class="tag warn">工具</span>');
   if (m.supports_images) caps.push('<span class="tag warn">视觉</span>');
