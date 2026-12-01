@@ -298,6 +298,7 @@ type entry struct {
 	// 从规则本体展开的运行态集合，读时无需再查规则表。
 	ruleIDs      []string
 	ruleDeny     map[string]struct{}
+	ruleDenyLow  map[string]int64 // 带积分线的黑名单：model → 积分线（低于它才拦）
 	ruleAllow    map[string]struct{}
 	ruleHasAllow bool
 	// disabledAt 禁用时刻（零值 = 未禁用）。与 reason 配对：运维需要知道

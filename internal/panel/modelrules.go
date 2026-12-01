@@ -44,11 +44,12 @@ func (p *Panel) modelRules(w http.ResponseWriter, r *http.Request) {
 // 也可以只写裸名（不分域）；匹配细节见 pool.blockedByRules。
 func (p *Panel) modelRuleSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID     string   `json:"id"`
-		Name   string   `json:"name"`
-		Mode   string   `json:"mode"`
-		Models []string `json:"models"`
-		Note   string   `json:"note"`
+		ID         string   `json:"id"`
+		Name       string   `json:"name"`
+		Mode       string   `json:"mode"`
+		Models     []string `json:"models"`
+		MinCredits int64    `json:"min_credits"`
+		Note       string   `json:"note"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad json: "+err.Error())
@@ -56,7 +57,7 @@ func (p *Panel) modelRuleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := p.cfg.Pool.UpsertRule(pool.ModelRule{
 		ID: strings.TrimSpace(req.ID), Name: req.Name, Mode: req.Mode,
-		Models: req.Models, Note: req.Note,
+		Models: req.Models, MinCredits: req.MinCredits, Note: req.Note,
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
