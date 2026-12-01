@@ -1169,6 +1169,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	//     一次 6004，限流页也把额度记在错模型上）。降级目标本身没被上游拒绝前不会被
 	//     冷却——applyErrorPolicy 只在**收到错误之后**才调用。
 	curModel := bareModel
+	// poolQuotaPair：deepseek-v4.1-flash → deepseek-v4-flash 这一对额外要求「本域账号
+	// 全部处于该模型的 6004 冷却中」才降级（issue #306）。v4.1 的免费窗口是按账号 24h
+	// 各算各的，一个号用完不等于全池用完——只为它降级会把别的号还留着的额度作废。
+	// 只认这一对、不推广：其它链的 6004 立刻降级是既有文档行为，动它等于改所有部署的路由。
 	poolQuotaPair := func(to string) bool {
 		return curModel == "deepseek-v4.1-flash" && to == "deepseek-v4-flash"
 	}
@@ -1328,9 +1332,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 不复查就往下走，等于「明知道目标也会超额还照样发出去」，本地限流就成了
 				// 摆设。每换一次模型都重新判一次，最多降 modelLimitDegradeHops 级；
 				// fallbackTried 保证不会在 A→B→A 之间打转。
+				//
+				// 这里**不**套 6004 的「全池额度冷却」门控：这条链是运维在面板上写下的
+				// 显式意图（本地配额吃紧就换模型），跟上游有没有 6004 无关；套上去会让
+				// 「本地配额超了但还没人撞过 6004」的部署彻底不降级，等于把这条链关掉。
 				for hop := 0; hop < modelLimitDegradeHops; hop++ {
 					if d.Target == "" || fallbackTried[d.Target] ||
-						(poolQuotaPair(d.Target) && !modelBlockAllQuota(h.cfg.Pool.ModelBlockedForRealm(curModel, realm))) ||
 						!h.allowedModel(realm, d.Target) || h.hiddenModel(realm, d.Target) {
 						break
 					}
