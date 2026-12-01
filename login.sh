@@ -12,12 +12,16 @@
 # 流程:
 #   1. POST /v2/plugin/auth/state 拿授权 URL（无 PKCE，state 由服务端签发）
 #   2. 你在浏览器打开 URL 完成登录（链接已带官方 version 参数）
-#   3. 回到这里按 y → poll 拿 token+uid+nickname → 签到（仅 CN）→ 落盘 auths/workbuddy-<uid>.json
+#   3. 回到这里按 y → poll 拿 token+uid+nickname → 签到（仅 CN）→ 落盘 ./auths/workbuddy-<uid>.json（或 WB2A_AUTH_DIR）
 #   4. 重启 workbuddy2api 容器加载新账号
 set -euo pipefail
 
 cd "$(dirname "$0")"
-AUTH_DIR="./auths"
+
+# 默认沿用容器/挂载流程：写程序目录下的 ./auths。
+# 服务端若显式设置了 auth_dir，请用 WB2A_AUTH_DIR 指向同一目录（容器内路径），
+# 不要把宿主机的 APPDATA/XDG 路径直接当成容器里的读取路径。
+AUTH_DIR="${WB2A_AUTH_DIR:-./auths}"
 CONTAINER="workbuddy2api"
 
 # ─── 站点参数（官方域表：cn / intl / workbuddy）─────────────────

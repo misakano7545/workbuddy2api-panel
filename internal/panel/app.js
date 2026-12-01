@@ -1452,6 +1452,9 @@ function mdRowHtml(m, pr) {
   const caps = [];
   if (m.tier) caps.push('<span class="tag warn" title="上游付费层级（' + esc(m.tier) + '）：切换模型前留意，免费账号可能调不通或排队靠后">' + esc(m.tier) + '</span>');
   if (m.image_generation) caps.push('<span class="tag ok">出图</span>');
+  // 付费变体（上游 ModelRateLimitCap.paidId，#310）：官方客户端把它并进免费那一行，
+  // 免费额度撞顶后按积分继续跑；/v1/models 不列它，这里必须让人看得见。
+  if (m.paid_variant_of) caps.push('<span class="tag warn" title="付费变体：' + esc(m.paid_variant_of) + ' 的免费额度撞顶后用它按积分继续跑（上游 ModelRateLimitCap 下发，官方客户端并进免费那一行）。不在 /v1/models 里，调用时直接点名这个 id">付费变体</span>');
   if (m.is_default) caps.push('<span class="tag ok">默认</span>');
   if (m.supports_tool_call) caps.push('<span class="tag warn">工具</span>');
   if (m.supports_images) caps.push('<span class="tag warn">视觉</span>');
@@ -6282,7 +6285,9 @@ function renderRuleList() {
       '<div class="rule-hd">' +
         '<span class="tag ' + (deny ? 'bad' : 'ok') + '">' + (deny ? '黑名单' : '白名单') + '</span>' +
         '<b class="rule-nm">' + esc(r.name) + '</b>' +
-        '<span class="note">' + r.models.length + ' 个模型 · ' + (r.accounts || 0) + ' 个账号</span>' + realmTag +
+        '<span class="note">' + r.models.length + ' 个模型 · ' + (r.accounts || 0) + ' 个账号</span>' +
+        (r.min_credits > 0 ? '<span class="note" title="带积分线的黑名单：账号积分低于该值时才禁用这些模型，高积分的号不受影响">积分 &lt; ' + r.min_credits + ' 才生效</span>' : '') +
+        realmTag +
         '<span class="grow"></span>' +
         '<button class="xs" data-act="apply">应用</button>' +
         '<button class="xs" data-act="edit">编辑</button>' +
@@ -6336,6 +6341,7 @@ async function openRuleDlg(rule) {
   $('ruleTitle').textContent = rule ? '编辑规则 · ' + rule.name : '新建规则';
   $('ruleName').value = rule ? rule.name : '';
   $('ruleMode').value = rule ? (rule.mode === 'allow' ? 'allow' : 'deny') : 'deny';
+  $('ruleCredits').value = rule && rule.min_credits > 0 ? String(rule.min_credits) : '';
   $('ruleQ').value = '';
   $('ruleVeil').classList.add('on');
   $('rulePick').innerHTML = '<div class="empty"><div class="big">读取模型目录…</div></div>';
@@ -6376,11 +6382,18 @@ async function saveRule() {
   const name = ($('ruleName').value || '').trim();
   if (!name) { toast('先给规则起个名字', 'err'); $('ruleName').focus(); return; }
   if (!mrPick.size) { toast('至少勾一个模型', 'err'); return; }
+  const mode = $('ruleMode').value;
+  const minCredits = Math.max(0, Math.floor(Number($('ruleCredits').value || 0)) || 0);
+  if (mode === 'allow' && minCredits > 0) {
+    toast('积分线只支持黑名单：白名单配积分线会变成「低分号只能用这几个」', 'err');
+    return;
+  }
   const body = {
     id: mrEditing ? mrEditing.id : '',
     name,
-    mode: $('ruleMode').value,
+    mode,
     models: [...mrPick],
+    min_credits: minCredits,
   };
   try {
     await api('model_rules', { method: 'POST', body: JSON.stringify(body) });
