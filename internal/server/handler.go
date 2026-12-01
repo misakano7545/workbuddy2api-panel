@@ -1169,6 +1169,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	//     一次 6004，限流页也把额度记在错模型上）。降级目标本身没被上游拒绝前不会被
 	//     冷却——applyErrorPolicy 只在**收到错误之后**才调用。
 	curModel := bareModel
+	poolQuotaPair := func(to string) bool {
+		return curModel == "deepseek-v4.1-flash" && to == "deepseek-v4-flash"
+	}
 	// fallbackTried 记录本请求**已试过的降级目标**，防 A→B→A 循环。
 	// 与 tried（按账号去重）正交：降级是「同账号换模型」，故需独立追踪。
 	fallbackTried := map[string]bool{}
@@ -1327,6 +1330,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// fallbackTried 保证不会在 A→B→A 之间打转。
 				for hop := 0; hop < modelLimitDegradeHops; hop++ {
 					if d.Target == "" || fallbackTried[d.Target] ||
+						(poolQuotaPair(d.Target) && !modelBlockAllQuota(h.cfg.Pool.ModelBlockedForRealm(curModel, realm))) ||
 						!h.allowedModel(realm, d.Target) || h.hiddenModel(realm, d.Target) {
 						break
 					}
@@ -1629,6 +1633,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		chatMeta.RootRequestID = session.RequestIDForKey("root:" + sessKey)
 	}
 
+	tryPoolQuotaFallback := func(to string) bool {
+		if !poolQuotaPair(to) || !modelBlockAllQuota(h.cfg.Pool.ModelBlockedForRealm(curModel, realm)) {
+			return false
+		}
+		log.Printf("model fallback: %s -> %s (all accounts model quota limited, realm=%s)", curModel, to, realm)
+		applyFallback(to)
+		st.modelEff = to
+		clear(tried)
+		return true
+	}
 	for i := 0; i < h.cfg.MaxRotate; i++ {
 		// 选号：粘性号优先（PickByUIDForModel 已校验该模型可用性 + 在途未满），否则普通轮换。
 		var acct *auth.Auth
@@ -1651,7 +1665,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// PickExcludingForRealm 直接返回 nil —— 若只在上游返回 6004 后降级，这里会
 			// **先报 503、根本走不到降级**，恰好在最需要降级的场景（全池被限流）失效。
 			// 故在「选不到号」时也尝试换模型：锁定等值模型后重新进入下一轮选号。
-			if to := fallbackTo(); to != "" {
+			if to := fallbackTo(); tryPoolQuotaFallback(to) {
+				i--
+				continue
+			} else if to != "" && !poolQuotaPair(to) {
 				log.Printf("model fallback: %s -> %s (no account for model, 6004 blocked)", curModel, to)
 				if applyFallback(to) {
 					st.modelEff = to
@@ -1844,7 +1861,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 已用错记到别的模型上。反过来也不必担心冷却了「还没试过的降级目标」——
 			// applyErrorPolicy 只在收到错误之后才调用。
 			if kind == upstream.ErrSoftRate && upstream.IsModelRateLimit(string(respBody)) {
-				if to := fallbackTo(); to != "" {
+				if to := fallbackTo(); to != "" && !poolQuotaPair(to) {
 					// 先按本轮模型罚账号/记冷却，再切等价模型重试。
 					from := curModel
 					h.applyErrorPolicy(acct.UID, kind, string(respBody), curModel, uerr)
@@ -2034,6 +2051,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 同上：模型级冷却/窗口登记按本轮实际出站的模型，避免降级后把错误记到原模型。
 			h.applyErrorPolicy(acct.UID, kind, string(respBody), curModel, uerr)
 			fail(acct.UID)
+			if kind == upstream.ErrSoftRate && upstream.IsModelRateLimit(string(respBody)) &&
+				!upstream.IsModelBusy(string(respBody)) && curModel == "deepseek-v4.1-flash" && tryPoolQuotaFallback(fallbackTo()) {
+				i--
+				continue
+			}
 			// 11140 风控连坐（restrict.go）：上游判的是设备/出口而不是单个账号，换号等于
 			// 把下一个号也送进去 → 就地停手，并把这次限制喂给所属域的暂停判定。
 			if h.noteRestriction(acct, kind, string(respBody)) {
@@ -2126,6 +2148,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					// 与 HTTP ≥400 路径同口径：模型级冷却按本轮实际出站的模型（帧内 6004
 					// 出现在降级重试上时，撞墙的是等价模型，不是请求原模型）。
 					h.applyErrorPolicy(acct.UID, kind, hv.Payload, curModel, nil)
+					if kind == upstream.ErrSoftRate && upstream.IsModelRateLimit(hv.Payload) &&
+						!upstream.IsModelBusy(hv.Payload) && curModel == "deepseek-v4.1-flash" && tryPoolQuotaFallback(fallbackTo()) {
+						i--
+						continue
+					}
 					// 请求本身的错误（内容拦截 / 超长 / 参数 / 工具定义……）以「200 + 首帧 error 帧」
 					// 出现时与 HTTP ≥400 路径同口径：同一 body 换任何账号都是同一个拒绝，立即回 400
 					// 并透传 error 帧原文。否则轮转额度烧完后落到末端 503 no_healthy_account，
