@@ -179,8 +179,13 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 			uctx.sum += w.e.windowTokens(reqModel, p.balanceWindow, now)
 		}
 	}
+	latEntries := make([]*entry, len(ws))
 	for i := range ws {
-		ws[i].w = p.routingWeightOf(ws[i].e, maxCredits, now) / p.usageDiv(ws[i].e, uctx, now)
+		latEntries[i] = ws[i].e
+	}
+	latRef := latencyRefLocked(latEntries)
+	for i := range ws {
+		ws[i].w = p.routingWeightOf(ws[i].e, maxCredits, now, latRef) / p.usageDiv(ws[i].e, uctx, now)
 	}
 	// 等权重洗牌：仅当存在权重相等且候选数超过 top5 时，才对 ws 做 Fisher-Yates
 	// 洗牌（且**不消耗 p.randInt64N 注入源**，避免改变 pickWeighted 的确定性语义，
@@ -473,8 +478,9 @@ func (p *Pool) pickWeighted(cands []*entry, uctx usageCtx) *entry {
 	const scale = 1_000_000 // 定点放大：int64 累加权重大整数抽签
 	weights := make([]int64, len(cands))
 	var total int64
+	latRef := latencyRefLocked(cands)
 	for i, e := range cands {
-		w := p.routingWeightOf(e, maxCredits, now) / p.usageDiv(e, uctx, now)
+		w := p.routingWeightOf(e, maxCredits, now, latRef) / p.usageDiv(e, uctx, now)
 		weights[i] = int64(w * scale)
 		total += weights[i]
 	}
@@ -498,7 +504,7 @@ func (p *Pool) pickWeighted(cands []*entry, uctx usageCtx) *entry {
 
 // weightOf 计算单个账号的普通加权分值。
 func (p *Pool) weightOf(e *entry, maxCredits int64, now time.Time) float64 {
-	return p.weightOfScaled(e, maxCredits, now, 1)
+	return p.weightOfScaled(e, maxCredits, now, 1, 0)
 }
 
 // sentinelCredits 企业版「不限量」在池内的哨兵剩余量，与
@@ -527,7 +533,7 @@ func secondCredits(cands []*entry) int64 {
 
 // weightOfScaled 同 weightOf，但 credits 项乘 creditScale（1 = 原口径）。
 // 窗口内账号传 expiringCreditScale，把余额从主轴降为次轴（见该常量）。
-func (p *Pool) weightOfScaled(e *entry, maxCredits int64, now time.Time, creditScale float64) float64 {
+func (p *Pool) weightOfScaled(e *entry, maxCredits int64, now time.Time, creditScale float64, latencyRef float64) float64 {
 	w := 1.0
 	// 1. credits 比例 ×10（会计入 mid-credit 锚点，避免全员 0 时 credits 项为 0）。
 	// 超分母的余额钳到满权重。分母已排除哨兵，所以这里只可能命中企业「不限量」
@@ -556,6 +562,11 @@ func (p *Pool) weightOfScaled(e *entry, maxCredits int64, now time.Time, creditS
 	// 3.（原「成功率 ×3」因子已删，对齐上游 success-ema-review：errTotal 是终身
 	// 累计、只增不减，成功率 = successCount/(successCount+errTotal) 会让早期出过错
 	// 的号被永久压权且永不恢复；瞬时健康信号已由冷却/熔断/连败降权承接。）
+	//
+	// 4. 延迟乘数（20261127）。用**乘性**而非加性项：上面两项是"加分"，若在此处做
+	// 加法，余额差 10 倍带来的优势会直接淹没延迟信号；乘法按比例缩放，快号慢号
+	// 在各余额档位下都能维持相对差距。
+	w *= p.latencyFactor(e, latencyRef)
 	return w
 }
 
@@ -604,8 +615,8 @@ func (p *Pool) expiringUrgency(e *entry, now time.Time) float64 {
 // 而窗口边缘的紧迫度只有 expiringUrgencyMin(1.5)，两者相乘 (1+2)×1.5=4.5 远低于
 // 原权重 (1+10)=11。结果就是「只要落在窗口最后 22% 里，开了比不开还差」——勾了
 // 「快过期积分优先」反而更少被选中。取 max 把它收口成「只加不减」的纯增益。
-func (p *Pool) routingWeightOf(e *entry, maxCredits int64, now time.Time) float64 {
-	normal := p.weightOf(e, maxCredits, now)
+func (p *Pool) routingWeightOf(e *entry, maxCredits int64, now time.Time, latencyRef float64) float64 {
+	normal := p.weightOfScaled(e, maxCredits, now, 1, latencyRef)
 	if !p.preferExpiring {
 		return normal
 	}
@@ -618,7 +629,7 @@ func (p *Pool) routingWeightOf(e *entry, maxCredits int64, now time.Time) float6
 		return normal * u
 	}
 	// 梯度生效：紧迫度为主轴、余额为次轴（expiringCreditScale），但不低于基线。
-	return math.Max(normal, p.weightOfScaled(e, maxCredits, now, expiringCreditScale)*u)
+	return math.Max(normal, p.weightOfScaled(e, maxCredits, now, expiringCreditScale, latencyRef)*u)
 }
 
 // weightScale 权重定点放大：int64 累加后抽签，保持随机源注入（randInt64N）语义不变。
