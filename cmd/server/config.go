@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -683,8 +684,17 @@ func workbuddyConfigDir() string {
 	return filepath.Join(dir, "workbuddy2api")
 }
 
-// defaultAuthDir 账号文件直接平铺在统一根目录下，不再单开 auths 子目录。
+// authDirDesktopGOOS 决定「用户配置目录」这套桌面布局是否生效：只有 Windows 桌面包
+// 需要它（双击 exe、%APPDATA%）。容器 / systemd 部署的凭证必须留在显式挂载、可备份的
+// 程序目录——挪进 $XDG_CONFIG_HOME 会让面板新加的号落在一个不在卷上的家目录里，
+// 容器重建即丢，而旧挂载目录又被同名文件挡住不再生效。测试用它验 Windows 分支。
+var authDirDesktopGOOS = runtime.GOOS
+
+// defaultAuthDir 桌面（Windows）把账号文件平铺进统一根目录；其余平台保持 ./auths。
 func defaultAuthDir() string {
+	if authDirDesktopGOOS != "windows" {
+		return legacyDefaultAuthDir
+	}
 	if dir := workbuddyConfigDir(); dir != "" {
 		return dir
 	}
@@ -785,6 +795,9 @@ func migrateLegacyAuths(dst string) authMigration {
 // 避免旧目录里的账号因为新目录不可写而整池消失。
 func applyAuthDirDefault(c *Config) {
 	if os.Getenv("WB2A_AUTH_DIR") != "" {
+		return
+	}
+	if authDirDesktopGOOS != "windows" {
 		return
 	}
 	dst := defaultAuthDir()

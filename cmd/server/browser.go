@@ -15,7 +15,7 @@ type desktopStats struct {
 
 type desktopStatsFunc func() desktopStats
 
-// openBrowser 用系统默认浏览器打开控制台。Windows 桌面包默认打开；非 Windows
+// openBrowserAuto 启动时自动打开控制台：受开关约束。Windows 桌面包默认开；非 Windows
 // 默认不开，避免无头服务器每次启动 exec xdg-open。WB2A_NO_BROWSER=1 一律关闭，
 // 非 Windows 需显式 WB2A_OPEN_BROWSER=1 才打开。
 func browserAutoOpenEnabled(goos string) bool {
@@ -28,10 +28,16 @@ func browserAutoOpenEnabled(goos string) bool {
 	return true
 }
 
-func openBrowser(rawURL string) {
+// openBrowserAuto 是启动路径专用的自动开闸入口；托盘双击 / 「打开控制台」这类
+// 用户显式点击走 openBrowser——WB2A_NO_BROWSER 只关自动打开，不该让点了没反应。
+func openBrowserAuto(rawURL string) {
 	if !browserAutoOpenEnabled(runtime.GOOS) {
 		return
 	}
+	openBrowser(rawURL)
+}
+
+func openBrowser(rawURL string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":

@@ -463,7 +463,7 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 ### 非桌面 / 容器部署影响
 
 - Linux / macOS 无系统托盘，**默认不自动打开浏览器**；需要时显式设 `WB2A_OPEN_BROWSER=1`，无头环境保持默认即可，不会每次启动去执行 `xdg-open`。
-- 服务器部署（systemd `ProtectHome=yes`、`ReadOnlyHome`、只读 rootfs、`USER nobody` / `HOME=/nonexistent` 等）若目标用户目录不可写，迁移会告警并保留原 `auth_dir`，升级前可用的账号仍从原目录加载；升级后先看 `loaded N account(s) from ...` 和 `/healthz` 的 `total` 再决定是否清理旧目录。
+- 服务器 / 容器部署**不搬凭证目录**：`auth_dir` 默认仍是程序目录 `./auths`（`%APPDATA%` 那套只在 Windows 生效），`auths/` + `data/` 的挂载与备份习惯不变，升级不需要改路径。
 - `login.sh` 默认仍写程序目录 `./auths`，与容器挂载流程一致；若服务端显式设置了 `auth_dir`（包括 Windows 桌面默认目录），给 `login.sh` 设同一个 `WB2A_AUTH_DIR` 指向**容器内实际路径**，不要直接写宿主 `$APPDATA` / `$XDG_CONFIG_HOME` 路径。备份 / 迁移也按实际 `auth_dir` 与 `state_file` 目录进行。
 
 ## 🪟 Windows 常驻运行（开机自启 + 崩溃重启）

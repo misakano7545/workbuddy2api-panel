@@ -200,7 +200,7 @@ func desktopLogTargets(extra io.Writer) []io.Writer {
 // startDesktop 启动后自动打开控制台，并常驻系统托盘。托盘失败只记日志，
 // 不影响 HTTP 服务继续运行。
 func startDesktop(ctx context.Context, stop context.CancelFunc, panelURL string, stats desktopStatsFunc) {
-	openBrowser(panelURL)
+	openBrowserAuto(panelURL)
 	runTray(ctx, stop, panelURL, stats)
 }
 

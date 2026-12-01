@@ -21,6 +21,14 @@ func isolateUserDirs(t *testing.T, root string) {
 	t.Chdir(root)
 }
 
+// setAuthDirGOOS 伪装平台：桌面布局只在 Windows 生效，用例要在 Linux CI 上验那一支。
+func setAuthDirGOOS(t *testing.T, goos string) {
+	t.Helper()
+	prev := authDirDesktopGOOS
+	authDirDesktopGOOS = goos
+	t.Cleanup(func() { authDirDesktopGOOS = prev })
+}
+
 func writeConfigFile(t *testing.T, path, authDir string) {
 	t.Helper()
 	content := `{}`
@@ -33,6 +41,7 @@ func writeConfigFile(t *testing.T, path, authDir string) {
 }
 
 func TestLoadMigratesLegacyAuthDirs(t *testing.T) {
+	setAuthDirGOOS(t, "windows")
 	cases := []struct {
 		name    string
 		file    string
@@ -87,6 +96,7 @@ func TestLoadMigratesLegacyAuthDirs(t *testing.T) {
 }
 
 func TestLoadKeepsAuthDirWhenMigrationFails(t *testing.T) {
+	setAuthDirGOOS(t, "windows")
 	root := t.TempDir()
 	deadRoot := filepath.Join(root, "not-a-dir")
 	if err := os.WriteFile(deadRoot, []byte("x"), 0o600); err != nil {
@@ -131,5 +141,39 @@ func TestExplicitAuthDirIsNotOverridden(t *testing.T) {
 	}
 	if filepath.ToSlash(c.AuthDir) != filepath.ToSlash(custom) {
 		t.Fatalf("auth_dir=%q want %q", c.AuthDir, custom)
+	}
+}
+
+// TestAuthDirStaysProgramDirOffWindows：容器 / systemd 部署升级后凭证目录不许搬家。
+// 默认值、以及老配置里写死的 ./auths，都必须原地不动（只在 Windows 桌面包里迁移）。
+func TestAuthDirStaysProgramDirOffWindows(t *testing.T) {
+	root := t.TempDir()
+	isolateUserDirs(t, root)
+	setAuthDirGOOS(t, "linux")
+
+	if got := defaultAuthDir(); got != legacyDefaultAuthDir {
+		t.Fatalf("defaultAuthDir()=%q want %q", got, legacyDefaultAuthDir)
+	}
+	if err := os.MkdirAll("auths", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("auths", "workbuddy-keep.json"), []byte(`{"uid":"keep"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, "config.json")
+	writeConfigFile(t, cfgPath, "./auths")
+
+	c, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.AuthDir != legacyDefaultAuthDir {
+		t.Fatalf("auth_dir=%q want %q", c.AuthDir, legacyDefaultAuthDir)
+	}
+	if _, err := os.Stat(filepath.Join("auths", "workbuddy-keep.json")); err != nil {
+		t.Fatalf("程序目录里的账号不该被搬走: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workbuddyConfigDir(), "workbuddy-keep.json")); err == nil {
+		t.Fatal("非 Windows 不该往用户配置目录复制凭证")
 	}
 }
