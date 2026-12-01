@@ -84,6 +84,27 @@ func newModelLimitsTracker(p *pool.Pool, up *upstream.Client, rec *usage.Recorde
 				}
 				return out
 			},
+			// 6004 重置后从 resetAt 重新起算的窗口用量。6004 只冷 10 分钟 /
+			// 2 小时时，旧实现仍拿重置前的 24h 账本挡号；这里按 from 截断，
+			// 让冷却结束的号立刻重新可选。
+			UsageSince: func(since time.Time, d time.Duration) []ratelimit.UsageRow {
+				from := since
+				if d > 0 {
+					if start := time.Now().Add(-d); start.After(from) {
+						from = start
+					}
+				}
+				rows := rec.ModelWindow(usage.Window{From: from, To: time.Now()})
+				out := make([]ratelimit.UsageRow, 0, len(rows))
+				for _, r := range rows {
+					out = append(out, ratelimit.UsageRow{
+						Realm: r.Realm, UID: r.UID, Model: r.Model,
+						Tokens: r.Tokens, Requests: r.Requests, Errors: r.Errors, Credits: r.Credits,
+						FirstAt: r.FirstAt,
+					})
+				}
+				return out
+			},
 			// 账号状态：额度分摊与「可路由账号数」都按它算（禁用/暂停/冷却的号不摊）。
 			Accounts: func() []ratelimit.Account {
 				list := p.List()
