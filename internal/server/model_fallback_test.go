@@ -312,8 +312,7 @@ func TestModelFallbackWhenNoAccountForModel(t *testing.T) {
 
 	h := newFallbackHandler(map[string]string{"deepseek-v4.1-flash": "deepseek-v4-flash"}, up.client())
 	// 预先把 v4.1 标记为全池模型级冷却（模拟"上一次请求已撞过 6004"的稳态）。
-	h.cfg.Pool.BlockModelBackoff("u1", "deepseek-v4.1-flash", "6004 test")
-	h.cfg.Pool.CooldownModelBusy("u1", "deepseek-v4.1-flash", "6004 test")
+	h.applyErrorPolicy("u1", upstream.ErrSoftRate, rateLimit6004Body, "deepseek-v4.1-flash", nil)
 
 	withChatLog(t)
 	var rec *httptest.ResponseRecorder
@@ -364,5 +363,43 @@ func TestModelFallbackRealmPrefixedKey(t *testing.T) {
 	}
 	if got := up.seen(); len(got) != 2 || got[0] != "deepseek-v4.1-flash" || got[1] != "deepseek-v4.1-flash-sg" {
 		t.Fatalf("前缀键应触发 global 域降级，上游收到 %v", got)
+	}
+}
+
+func TestDeepSeekFallbackWaitsForAllAccounts(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		secondLimited bool
+		want          []string
+	}{
+		{"other account still available", false, []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash"}},
+		{"all accounts quota limited", true, []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash", "deepseek-v4-flash"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &modelAwareUpstream{}
+			add := func(status int, body string) {
+				up.reply = append(up.reply, struct {
+					status int
+					body   string
+				}{status, body})
+			}
+			add(429, rateLimit6004Body)
+			if tc.secondLimited {
+				add(429, rateLimit6004Body)
+			}
+			add(200, okChatSSE)
+			h := NewHandler(Config{
+				Pool: testPoolWith(
+					&auth.Auth{UID: "u1", AccessToken: "at-u1", ExpiresAt: 9999999999},
+					&auth.Auth{UID: "u2", AccessToken: "at-u2", ExpiresAt: 9999999999},
+				),
+				Upstream: up.client(), MaxRotate: 2,
+				ModelFallback: func() map[string]string { return map[string]string{"deepseek-v4.1-flash": "deepseek-v4-flash"} },
+			})
+			rec := doFallbackChat(h, "deepseek-v4.1-flash")
+			if got := up.seen(); rec.Code != 200 || strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("status=%d model sequence=%v, want 200 and %v", rec.Code, got, tc.want)
+			}
+		})
 	}
 }

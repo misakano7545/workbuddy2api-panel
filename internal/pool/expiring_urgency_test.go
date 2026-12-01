@@ -32,8 +32,8 @@ func TestExpiringUrgencyGradient(t *testing.T) {
 	mid := p.expiringUrgency(p.byUID["mid"], now)
 	far := p.expiringUrgency(p.byUID["far"], now)
 	none := p.expiringUrgency(p.byUID["none"], now)
-	wNear := p.routingWeightOf(p.byUID["near"], 100, now)
-	wNone := p.routingWeightOf(p.byUID["none"], 100, now)
+	wNear := p.routingWeightOf(p.byUID["near"], 100, now, 0)
+	wNone := p.routingWeightOf(p.byUID["none"], 100, now, 0)
 	p.mu.Unlock()
 
 	if none != 1 {
@@ -79,8 +79,8 @@ func TestExpiringUrgencyFlipsHighCreditAccount(t *testing.T) {
 	p.mu.Lock()
 	p.byUID["hi"].lastUsed = now // 两号都刚用过 → 闲置项同为 0，只剩 credits 项之差
 	p.byUID["lo"].lastUsed = now
-	hi := p.routingWeightOf(p.byUID["hi"], 500, now)
-	lo := p.routingWeightOf(p.byUID["lo"], 500, now)
+	hi := p.routingWeightOf(p.byUID["hi"], 500, now, 0)
+	lo := p.routingWeightOf(p.byUID["lo"], 500, now, 0)
 	p.mu.Unlock()
 
 	if lo <= hi {
@@ -156,7 +156,7 @@ func TestRoutingWeightNeverBelowBaseline(t *testing.T) {
 	p.mu.Lock()
 	p.byUID["rich"].lastUsed = now
 	base := p.weightOf(p.byUID["rich"], 500, now)
-	got := p.routingWeightOf(p.byUID["rich"], 500, now)
+	got := p.routingWeightOf(p.byUID["rich"], 500, now, 0)
 	u := p.expiringUrgency(p.byUID["rich"], now)
 	p.mu.Unlock()
 

@@ -61,8 +61,11 @@ jobs:
             bin=wb2api
             [ "$os" = windows ] && bin=wb2api.exe
             for arch in amd64 arm64; do
+              ldflags="-s -w -X main.appVersion=${VERSION}"
+              # Windows 用 GUI 子系统构建：双击 exe 不再先弹一个 cmd 窗口。
+              if [ "$os" = windows ]; then ldflags="$ldflags -H=windowsgui"; fi
               CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-                go build -trimpath -ldflags="-s -w -X main.appVersion=${VERSION}" -o "$bin" ./cmd/server
+                go build -trimpath -ldflags="$ldflags" -o "$bin" ./cmd/server
               pack "$os" "$arch" "$bin"
             done
           done
