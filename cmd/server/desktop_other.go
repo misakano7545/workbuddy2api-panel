@@ -12,7 +12,7 @@ import (
 func prepareDesktopUI() {}
 
 func desktopLogTargets(extra io.Writer) []io.Writer {
-	return []io.Writer{os.Stderr, extra}
+	return []io.Writer{errTolerant{os.Stderr}, extra}
 }
 
 // startDesktop 在非 Windows 上没有内置托盘，也不默认打开浏览器。

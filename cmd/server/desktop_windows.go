@@ -185,16 +185,16 @@ func prepareDesktopUI() {
 		return
 	}
 	desktopLogWriter = newDailyLogWriter(logDir)
-	log.SetOutput(io.MultiWriter(os.Stderr, desktopLogWriter))
+	log.SetOutput(io.MultiWriter(errTolerant{os.Stderr}, desktopLogWriter))
 }
 
 // desktopLogTargets 把主流程后续重设的输出目标也带上桌面日志文件，
 // 否则隐藏窗口后只有启动前半段日志落盘，横幅和退出信息全丢。
 func desktopLogTargets(extra io.Writer) []io.Writer {
 	if desktopLogWriter != nil {
-		return []io.Writer{os.Stderr, extra, desktopLogWriter}
+		return []io.Writer{errTolerant{os.Stderr}, extra, desktopLogWriter}
 	}
-	return []io.Writer{os.Stderr, extra}
+	return []io.Writer{errTolerant{os.Stderr}, extra}
 }
 
 // startDesktop 启动后自动打开控制台，并常驻系统托盘。托盘失败只记日志，
