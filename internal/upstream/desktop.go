@@ -67,13 +67,16 @@ const (
 	desktopVersionCN         = "5.11.3"
 	desktopCommitCN          = "ecace0f7028166695994300182295329b8b95449"
 	desktopReleaseDateCN     = int64(1794502169764)
-	// global 三元组按 5.9.4 国际分发包重采（2026-10-30 拆包）：
-	//   cli/product.json commit = fa0a0901906addaa1a4259f6df347388a5563ded
-	//   cli/product.json date   = 2026-10-29T15:46:44.029Z → 1793288804029
-	//   真机 /v2/update?platform=workbuddy-win32-x64-user&version=5.9.4 与 UA 段一致。
-	desktopVersionGlobal     = "5.9.4"
-	desktopCommitGlobal      = "fa0a0901906addaa1a4259f6df347388a5563ded"
-	desktopReleaseDateGlobal = int64(1793288804029)
+	// global 三元组 2026-12-02 按国际版 5.11.7 真机 /v2/report body 实采
+	// （每条事件恒带同一组值，样本 eventCode=user_auth_action / page_show）：
+	//   ideVersion  = 5.11.7
+	//   commit      = 525fde106956c7265f8b4d8d93aadd139915588b
+	//   releaseDate = 1795618165629
+	//   extName/extVersion = workbuddy-desktop / 5.11.7
+	// 旧值（5.9.4：fa0a0901… / 1793288804029）来自 2026-10-30 拆包，已过期。
+	desktopVersionGlobal     = "5.11.7"
+	desktopCommitGlobal      = "525fde106956c7265f8b4d8d93aadd139915588b"
+	desktopReleaseDateGlobal = int64(1795618165629)
 )
 
 // desktopBase 桌面端 /v2/report 与 user-asset 走 chatBase（copilot.tencent.com）。
@@ -81,7 +84,8 @@ func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
 
 // desktopUAFor 桌面端 UA：两段品牌一致（与业务链路同源，都是 SDK 的 buildUserAgent）。
 // CN 5.11.3 → `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`；
-// global 5.9.4 → `workbuddy-ai/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0`（真机实测）。
+// global 5.11.7 → `workbuddy-ai/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`
+// （2026-12-02 本机 5.11.7 真机 /v2/report 与 /v2/plugin/auth/token/refresh 实测）。
 func desktopUAFor(a *auth.Auth) string {
 	ver, _, _ := desktopTriple(a)
 	brand := uaBrandFor(a)

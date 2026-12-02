@@ -952,7 +952,7 @@ type Client struct {
 	imageModels map[string][]ModelInfo
 
 	// paidVariantMu/paidVariants 付费变体旁路留存（ModelRateLimitCap.paidId，见
-	// clientpick.go）：客户端菜单把它们并进 freeId 那一行，不进 /v1/models；面板单列并标
+	// clientpick.go）：客户端菜单把它们并进 freeId 那一行；面板单列、/v1/models 也单列（#310），并标
 	// paid_variant_of。
 	paidVariantMu sync.Mutex
 	paidVariants  map[string][]ModelInfo
@@ -1039,10 +1039,10 @@ type Client struct {
 	UserAgent string
 
 	// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` + X-IDE-Version）。
-	// 空 = 内置默认（对齐官方 5.5.4 分发包）。
+	// 空 = 内置默认（对齐官方 CN 5.11.3 / GL 5.11.7 分发包）。
 	ClientVersion string
 
-	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（CN 包内置 CLI 2.176.0 / GL 2.165.0）。
+	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（CN / GL 分发包当前都内置 CLI 2.176.0）。
 	CliVersion string
 
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
@@ -1265,7 +1265,7 @@ func (c *Client) brandScopeGlobal() bool {
 // realm 为账号 Realm()（cn/global），供 efforts 缓存分桶（跨域 effort 集合不互相污染）。
 // 返回改写后的请求体、客户端原始请求档位与本次实际生效档位
 // （requested 与 effective 的区别见 prepareBodyOpt 注释；issue #43）。
-func (c *Client) prepareBody(body []byte, realm, uid, conversationID, convReqID string) ([]byte, string, string) {
+func (c *Client) prepareBody(body []byte, realm, uid, conversationID, convReqID, traceID string) ([]byte, string, string) {
 	body = prepareKimiTools(body, realm)
 	efforts, defs := c.effortsSnapshot(realm), c.defaultEffortsSnapshot(realm)
 	maxOut := c.modelMaxOutSnapshot(realm)
@@ -1282,7 +1282,7 @@ func (c *Client) prepareBody(body []byte, realm, uid, conversationID, convReqID 
 	// prompt_cache_key 注入（P0 费用优化，费用降 ~17×）：按账号隔离的稳定缓存键，
 	// 让同一客户端对同一账号的连续请求命中上游前缀缓存。与 body 归一化共用
 	// prepareBodyOpt 的同一次 map 解析，不再二次 Unmarshal/Marshal。
-	return prepareBodyOpt(body, c.SanitizeFingerprints.Load(), c.brandScopeGlobal(), efforts, defs, maxOut, realm, c.EffortPolicy(), uid, conversationID, true, int(c.KeepRecentRounds.Load()), convReqID)
+	return prepareBodyOpt(body, c.SanitizeFingerprints.Load(), c.brandScopeGlobal(), efforts, defs, maxOut, realm, c.EffortPolicy(), uid, conversationID, true, int(c.KeepRecentRounds.Load()), convReqID, traceID)
 }
 
 // effortsSnapshot 返回 effort 能力缓存副本；nil 表示未知（透传不降级）。
@@ -1778,7 +1778,7 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		ctx = context.Background()
 	}
 	prepStart := time.Now()
-	prepared, requested, effort := c.prepareBody(body, a.Realm(), a.UID, cacheKeySource(meta), meta.ConversationRequestID)
+	prepared, requested, effort := c.prepareBody(body, a.Realm(), a.UID, cacheKeySource(meta), meta.ConversationRequestID, effectiveTraceID(a.UID, meta))
 	if timing != nil {
 		// Zero means unmeasured; coarse clocks can report zero for completed work.
 		timing.Prep += max(time.Since(prepStart), time.Nanosecond)
@@ -1922,7 +1922,7 @@ type ModelInfo struct {
 	// 这批模型被 nonChatModel 剔出对话列表，靠它单列到 /v1/models 与面板。
 	GenerationKind string
 	// PaidVariantOf 付费变体指向的免费模型 id（ModelRateLimitCap.paidId → freeId，仅由
-	// 旁路留存设置，见 clientpick.go）：这批条目不在客户端菜单里（不进 /v1/models），
+	// 旁路留存设置，见 clientpick.go）：这批条目不在客户端菜单里（不进 auto/preset 候选链），
 	// 只在面板单列并打「付费变体」标记——免费额度撞顶后按积分继续跑靠它点名。
 	PaidVariantOf      string
 	CanDisableThinking bool   // reasoning.canDisableThinking：思考可关（off 档可用）

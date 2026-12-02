@@ -50,7 +50,10 @@ type Settings struct {
 }
 
 func DefaultSettings() Settings {
-	return Settings{"https://www.workbuddy.cn/", 60, 10, 3, 2}
+	// timeout 30s：hub#63 同款教训——探测预算必须大于资源最坏情况，否则测出来的是
+	// 「我们没耐心」而不是「节点坏了」。默认 10s 对跨境 TLS 握手 + TTFB 太紧，
+	// 慢节点会因探测超时连续 3 次被误判 unhealthy 出轮转。
+	return Settings{"https://www.workbuddy.cn/", 60, 30, 3, 2}
 }
 
 func (s Settings) validate() error {

@@ -1,8 +1,10 @@
-// client_identity_test.go 钉住 issue #257 的隔离口径：5.11.3 桌面端新增的
-// X-Client-Version / X-Client-Platform / X-Client-Product 只发给国内版，国际版一律不发。
+// client_identity_test.go 钉住 X-Client-Version / X-Client-Platform / X-Client-Product
+// 三头的 realm 口径：**两侧都发**，只有 X-Client-Product 段分叉
+// （国内 `WorkBuddy` / 国际 `workbuddy-ai`）。
 //
-// 为什么必须有这条测试：两侧分发包不同（CN 5.11.3 / GL 5.9.4），国际版 app.asar 里
-// 没有 proxy-env2 的 registerOutboundHeaderProvider，官方国际客户端从不发这三个头。
+// 为什么必须有这条测试：两侧分发包不同（CN 5.11.3 / GL 5.11.7），但**同一个注入器**
+// 对两条链路都生效；唯一随 realm 变的是产品段。一旦有人把产品段写死成驼峰，国际链路
+// 就会发出官方从不用的 `WorkBuddy`（真机自报 `workbuddy-ai`）。
 // 一旦有人把注入挪进 realm 无关的公共路径，国际链路就会多出一层官方没有的指纹，
 // 而现有 golden 测试只覆盖 CN，看不出来——所以这里对每个头构造函数各断言一次两侧。
 package upstream
@@ -66,9 +68,18 @@ func TestClientIdentityRealmIsolation(t *testing.T) {
 			gl := req()
 			b.set(c, gl, globalProbeAuth())
 			for _, h := range clientIdentityHeaders {
-				if got := gl.Header.Get(h); got != "" {
-					t.Errorf("%s 国际版不该发 %s，实际=%q（两侧头集必须隔离）", b.name, h, got)
+				if gl.Header.Get(h) == "" {
+					t.Errorf("%s 国际版缺 %s", b.name, h)
 				}
+			}
+			if got := gl.Header.Get("X-Client-Version"); got != "5.11.7" {
+				t.Errorf("国际版 X-Client-Version=%q want 5.11.7", got)
+			}
+			if got := gl.Header.Get("X-Client-Platform"); got != "windows" {
+				t.Errorf("国际版 X-Client-Platform=%q want windows", got)
+			}
+			if got := gl.Header.Get("X-Client-Product"); got != "workbuddy-ai" {
+				t.Errorf("国际版 X-Client-Product=%q want workbuddy-ai", got)
 			}
 		})
 	}
@@ -128,9 +139,12 @@ func TestClientIdentityDesktopReport(t *testing.T) {
 		if cnHdr.Get(h) == "" {
 			t.Errorf("CN /v2/report 缺 %s", h)
 		}
-		if got := glHdr.Get(h); got != "" {
-			t.Errorf("GL /v2/report 不该发 %s，实际=%q", h, got)
+		if glHdr.Get(h) == "" {
+			t.Errorf("GL /v2/report 缺 %s", h)
 		}
+	}
+	if got := glHdr.Get("X-Client-Product"); got != "workbuddy-ai" {
+		t.Errorf("GL /v2/report X-Client-Product=%q want workbuddy-ai", got)
 	}
 }
 

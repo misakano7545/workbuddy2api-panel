@@ -134,7 +134,7 @@ func TestRunURLDecoratesAuthURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析授权 URL 失败 %q: %v", got, err)
 	}
-	// 授权 URL 补 version（真机 GL 链接带 version=5.9.4），但不补 loginSessionId
+	// 授权 URL 补 version（真机 GL 链接带 version=<GL 包版本>），但不补 loginSessionId
 	// （官方只对 platform=workbuddy 追加）。
 	if v := u.Query().Get("version"); v != loginsite.ClientVersionWorkBuddyGL {
 		t.Errorf("授权 URL version=%q want %q：%q", v, loginsite.ClientVersionWorkBuddyGL, got)

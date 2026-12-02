@@ -25,7 +25,7 @@ func TestRPCUAFirstSegmentIsSlug(t *testing.T) {
 	gl := &auth.Auth{UID: "u3", AccessToken: "at", Domain: "www.workbuddy.ai"}
 	cn := &auth.Auth{UID: "u1", AccessToken: "at"}
 
-	if got, want := c.rpcUAFor(gl), "workbuddy-ai/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0"; got != want {
+	if got, want := c.rpcUAFor(gl), "workbuddy-ai/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0"; got != want {
 		t.Errorf("国际 RPC UA=%q want %q", got, want)
 	}
 	// CN 下 RPC 与 chat 同值（品牌段本来就是驼峰），这是唯一允许相等的组合。
@@ -37,7 +37,7 @@ func TestRPCUAFirstSegmentIsSlug(t *testing.T) {
 	if c.rpcUAFor(gl) == c.userAgent(gl) {
 		t.Errorf("国际版 RPC UA 与 chat UA 不应相等，都是 %q", c.rpcUAFor(gl))
 	}
-	if got, want := c.userAgent(gl), "WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0"; got != want {
+	if got, want := c.userAgent(gl), "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0"; got != want {
 		t.Errorf("国际 chat UA=%q want %q", got, want)
 	}
 }

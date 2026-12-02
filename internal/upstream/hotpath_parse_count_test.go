@@ -53,7 +53,7 @@ func TestHotPathParseCount(t *testing.T) {
 
 	// 归一化本身必须改结构，这一次解析无法避免；但会话字段注入必须搭它同一趟车。
 	ResetPrepareBodyParseCount()
-	out, _, _ := prepareBodyOpt(body, false, true, nil, nil, nil, "cn", nil, "uid", "c-1", true, 0, "conv-turn-1")
+	out, _, _ := prepareBodyOpt(body, false, true, nil, nil, nil, "cn", nil, "uid", "c-1", true, 0, "conv-turn-1", "")
 	if n := PrepareBodyParseCount(); n != 1 {
 		t.Errorf("prepareBodyOpt 解析 %d 次，应为 1（会话字段注入已并入）", n)
 	}
