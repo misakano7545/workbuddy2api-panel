@@ -1,6 +1,6 @@
-// gl_contract_test.go GL 客户端请求契约回归（黄金头集来自 WorkBuddy AI 5.9.4 真机抓包）。
+// gl_contract_test.go GL 客户端请求契约回归（黄金头集来自 WorkBuddy AI 真机抓包）。
 //
-// 与 cn_contract_test.go 同构，但锁的是**国际版 5.9.4** 的出站形态。本文件覆盖三处
+// 与 cn_contract_test.go 同构，但锁的是**国际版**的出站形态。本文件覆盖三处
 // 2026-10-30 抓包才暴露、且与 CN 不同形的差异：
 //
 //  1. X-Private-Data：国际发行版 productFeatures.DefaultModelOptimizationOff=true
@@ -11,6 +11,10 @@
 //
 // 抓包环境：WorkBuddy AI 5.9.4（CLI 2.165.0），个人号，www.workbuddy.ai。
 // 取每条路径全部样本的交集；连接层/传输层头与 CN 侧同规则剔除。
+//
+// 版本段头集口径在 2026-12-02 按本机 5.11.7 分发包重采（UAs / X-IDE-Version /
+// X-Client-* 三项），头**集合**仍沿用上面那轮交集——5.11.7 实测只在这三项上
+// 变值，没多也没少头（339 条首方 flow 逐头比对）。
 package upstream
 
 import (

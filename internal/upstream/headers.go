@@ -79,7 +79,7 @@ func originRefererFor(a *auth.Auth) string {
 }
 
 // clientVersion 生效的 WorkBuddy 客户端版本：Client.ClientVersion 非空则取之，
-// 否则按 realm 取内置默认（CN 5.11.3 / global 5.9.4）。
+// 否则按 realm 取内置默认（CN 5.11.3 / global 5.11.7）。
 func (c *Client) clientVersion(a *auth.Auth) string {
 	if c != nil && c.ClientVersion != "" {
 		return c.ClientVersion
@@ -217,11 +217,13 @@ func (c *Client) defaultWorkBuddyUA() string {
 
 // v3ProbeUA /v3/config 目录探测的官方 UA（真机实测形态）。
 //
-// 2026-10-30 双版本真机抓包（国际 5.9.4 / 国内 5.9.3）**两版同一形态**：
+// 2026-10-30 双版本真机抓包（当时国际 5.9.4 / 国内 5.9.3）**两版同一形态**：
 //
 //	CN 5.11.3    → WorkBuddy/5.11.3 CLI/2.176.0
-//	global 5.9.4 → WorkBuddy/5.9.4 CLI/2.165.0
+//	global 5.11.7 → WorkBuddy/5.11.7 CLI/2.176.0
 //
+// 形态结论（两段、单品牌）来自那轮；版本段按当前分发包走，2026-12-02 本机
+// 5.11.7 抓包的 /v3/config 实测即上表 global 行。
 // 都是两段、单品牌。旧实现在 CN 下发三段重复品牌（`WorkBuddy/<ver> WorkBuddy/<ver>
 // CLI/<cli>`），依据是 5.8.3 时代的抓包——那条结论在 5.9.3 上已不成立：同一账号
 // 同一 token 用三段 / 两段分别打 /v3/config，返回**逐字节相同**的 64866 字节
