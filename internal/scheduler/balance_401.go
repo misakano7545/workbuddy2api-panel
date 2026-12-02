@@ -63,7 +63,7 @@ func (s *Scheduler) noteBalanceAuthFailure(a *auth.Auth, uid string, probeErr er
 		}
 		if usable {
 			s.cfg.Pool.MarkRenewDead(uid)
-			log.Printf("balance %s: refresh token 已失效但 access token 仍有效，不计 session dead", label)
+			log.Printf("balance %s: refresh token 已失效（%s）但 access token 仍有效，不计 session dead", label, upstream.RefreshDeadKind(re))
 			return
 		}
 		if s.cfg.Pool.NoteSessionDead(uid) {
