@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -314,8 +316,21 @@ func TestAnthropicToolsServerToolRouting(t *testing.T) {
 	}
 }
 
+// decodeJSON 解析假上游记下的请求体（string(b) 已经把字节献成 string，gzip 流保真）。
+//
+// 出站 chat body 超 gzipMinChatBody 就会带 Content-Encoding: gzip —— 这是产线的正常
+// 形态（真机 CN 的 chat body 本来就是压的，见 client.go 的注释与 official_chat_head.txt），
+// 长度随 message 数量涨落，测试不能假定某一轮一定是明文。这里统一先试 gunzip。
 func decodeJSON(s string, v any) error {
-	return json.Unmarshal([]byte(s), v)
+	raw := []byte(s)
+	if len(raw) > 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		if zr, err := gzip.NewReader(bytes.NewReader(raw)); err == nil {
+			if plain, err := io.ReadAll(zr); err == nil {
+				raw = plain
+			}
+		}
+	}
+	return json.Unmarshal(raw, v)
 }
 
 func bodyHasTool(obj map[string]any, name string) bool {
