@@ -15,7 +15,7 @@ upstream:
     # 见该仓 issue #5 的 quick-deploy.sh 404），现址是 niyouqianma/workbuddy2api-hub。
     - niyouqianma/workbuddy2api-hub
     - yuechuya/WorkBuddy2API-Gateway
-    - HUIdada1/AgentHub
+    - MUHUIX/AgentHub
     - 3155498108/workbuddy-one
     - OHCJ099/BuddyHub
     - hj01857655/WorkBuddy2api
@@ -35,11 +35,9 @@ upstream:
     - liberation8/hermes-workbuddy-provider
     - Misaka10091/workbuddy2api-panel
     - xibai6668/Android-AI-gateway
-    - pandarick916/workbuddy_checkin
     - 2861292267/DSH-Official-WorkBuddy-Credit-Proxy
     - ithtelab/workbuddy-manager
     - caigee-cmd/cli2api
-    - FireOpalus/dsh-workbuddy2api
     - NextAgentX/qoder-trae-workbuddy-switch
     - sofs2005/w2a
     - dingminhua/dsh-connect-workbuddy
@@ -69,17 +67,16 @@ upstream:
     - maiphucgiang/codebuddy2api
     - a1007479270/aidaka
     - fancylear/dsh-workbuddy-credits
-    - Libra1337/Reso2api
+    - HiCrislynn/Reso2api
     - jin66god/workbuddy2api-panel
     - HanawaBanana/workbuddy2api
     - CangShui/workbuddy-gateway
     - Practice019/multi2api
     - zhangdailin/API-Console
-    - aimod-cc/agent2api
+    - aimod-cc/Agent2API
     - orangeboyChen/codebuddy2api
     - Zhengyuuuui/workbuddy2api
     - cty1735/wb-proxy
-    - mmqz/cpa-multi-plugins
     - changexbc/workbuddy-switch
     - 88lin/workbuddy-auto-signin
     - baiyea/workbuddy2api-ui
@@ -90,8 +87,6 @@ upstream:
     - 3304711297/workbuddy2api
     # 读本机桌面端登录态 + 设备风控头 X-Device-Token 的注入形态；敏感词二分查找工具可复用
     - DistPub/workbuddy2api
-    # —— 多平台合集：Trae / Qoder / MiniMax / 豆包 的 IDE 账号池与签到池，看跨平台账号模型的抽象
-    - xu20060420fan-cell/workbuddy2api-panel
     # 三协议 + 反检测头族 + 出站代理 + Prometheus 指标；mobile.css 与 /v1/search/messages 也回移自这里
     - jiangwanying/wb2api-panel-plus
     # 成长中心补登 / 连登兑换 / 盲盒的**实测接口契约**（方法分工、tier 字段、client_token、need_address）
@@ -120,8 +115,6 @@ upstream:
     - HonorC05/workbuddy-auto-checkin
     # 多账号签到桌面端（Tauri）：积分趋势与账号切换的交互参考
     - onlyveyou/wb-checkin
-    # 四协议接入（Claude Code / Codex / pi）+ 313 条网关测试，测试面可对照
-    - 2439810550/buddy-deck
 
   # 每片 4 个仓串行：串行是硬要求（免费档 10 RPM 共享一个池），
   # 放大每片只为少付 setup 开销（每片一次 pip install ≈2 分钟）
