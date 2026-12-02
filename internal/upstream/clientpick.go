@@ -148,7 +148,8 @@ func (p *clientPick) allows(id string) bool {
 
 // paidVariantInfos 把 ModelRateLimitCap 里那些**真实存在于目录**的 paidId 变成带
 // PaidVariantOf 标记的条目（按 id 稳定排序；免费 id 未下发时仍标注，面板靠它显示
-// 「谁的付费变体」）。它们不进客户端菜单，也不进 /v1/models——只给面板单列（#310）。
+// 「谁的付费变体」）。它们不进客户端菜单（不进 auto/preset 候选链），但面板与
+// /v1/models 都单列：用户点名它就能按积分续跑，列表里没有就只能靠试（#310）。
 func (p *clientPick) paidVariantInfos(byID map[string]ModelInfo) []ModelInfo {
 	if p == nil || len(p.paid) == 0 {
 		return nil

@@ -952,7 +952,7 @@ type Client struct {
 	imageModels map[string][]ModelInfo
 
 	// paidVariantMu/paidVariants 付费变体旁路留存（ModelRateLimitCap.paidId，见
-	// clientpick.go）：客户端菜单把它们并进 freeId 那一行，不进 /v1/models；面板单列并标
+	// clientpick.go）：客户端菜单把它们并进 freeId 那一行；面板单列、/v1/models 也单列（#310），并标
 	// paid_variant_of。
 	paidVariantMu sync.Mutex
 	paidVariants  map[string][]ModelInfo
@@ -1922,7 +1922,7 @@ type ModelInfo struct {
 	// 这批模型被 nonChatModel 剔出对话列表，靠它单列到 /v1/models 与面板。
 	GenerationKind string
 	// PaidVariantOf 付费变体指向的免费模型 id（ModelRateLimitCap.paidId → freeId，仅由
-	// 旁路留存设置，见 clientpick.go）：这批条目不在客户端菜单里（不进 /v1/models），
+	// 旁路留存设置，见 clientpick.go）：这批条目不在客户端菜单里（不进 auto/preset 候选链），
 	// 只在面板单列并打「付费变体」标记——免费额度撞顶后按积分继续跑靠它点名。
 	PaidVariantOf      string
 	CanDisableThinking bool   // reasoning.canDisableThinking：思考可关（off 档可用）
