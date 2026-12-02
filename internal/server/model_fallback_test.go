@@ -403,3 +403,36 @@ func TestDeepSeekFallbackWaitsForAllAccounts(t *testing.T) {
 		})
 	}
 }
+
+// TestModelFallbackRealmPrefixSwitchesRealm 降级目标带域前缀（`cn:x` / `global:x`）时，
+// 这一轮必须真的换到目标域去选号，而不是当成「自指降级」直接放弃。
+//
+// 背景（线上回归）：`pool.model_fallback` 里 `global:deepseek-v4.1-flash →
+// cn:deepseek-v4.1-flash` 这种「同模型、换域备用号」的写法，剥掉前缀后模型名与原
+// curModel 完全相同。上游重构后的 setOutboundModel 见到「目标 == 当前模型」就按自指
+// 返回 false，于是 applyFallback 判失败 → 整个请求落到 503 no_healthy_account，
+// 哪怕目标域里全是健康号。这里断言：只换域也要算一次有效降级，且出站模型是裸名。
+func TestModelFallbackRealmPrefixSwitchesRealm(t *testing.T) {
+	up := &modelAwareUpstream{}
+	up.reply = append(up.reply, struct {
+		status int
+		body   string
+	}{200, okChatSSE})
+
+	// 池里只有一个 cn 账号：global 域必然选不到号，只能靠降级换域。
+	h := NewHandler(Config{
+		Pool:     testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at-u1", ExpiresAt: 9999999999}),
+		Upstream: up.client(), MaxRotate: 3,
+		ModelFallback: func() map[string]string {
+			return map[string]string{"global:deepseek-v4.1-flash": "cn:deepseek-v4.1-flash"}
+		},
+	})
+	rec := doFallbackChat(h, "global:deepseek-v4.1-flash")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200（降级换域后应选到 cn 账号），body=%s", rec.Code, rec.Body)
+	}
+	got := up.seen()
+	if len(got) != 1 || got[0] != "deepseek-v4.1-flash" {
+		t.Fatalf("上游收到的模型 = %v, want [deepseek-v4.1-flash]（出站必须是裸名，不能带域前缀）", got)
+	}
+}

@@ -1354,16 +1354,26 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		activeFallbackTried[to] = true
 		// 目标可带域前缀：降级到另一域时 realm 必须跟着切，否则选号/记账/冷却
 		// 仍按原域走，降级目标根本挑不到号。
+		//
+		// realmChanged 必须单独记：只换域不换模型（cn:x → global:x 这种同模型跨域
+		// 备用号）时，剥完前缀 to == curModel，setOutboundModel 会按「自指」返回
+		// false——但这一轮确实换了域、必须重进选号，不能当成降级失败直接落到 503。
+		realmChanged := false
 		if strings.HasPrefix(to, "cn:") {
+			realmChanged = realm != "cn"
 			realm = "cn"
 			to = strings.TrimPrefix(to, "cn:")
 		} else if strings.HasPrefix(to, "global:") {
+			realmChanged = realm != "global"
 			realm = "global"
 			to = strings.TrimPrefix(to, "global:")
 		}
 		// 这里不打日志：三个调用点的措辞不一样（6004 冷却、无号可接、本地配额降级），
 		// 各自打自己的那行，免得这里写死一种原因把别的场景说错。
-		return setOutboundModel(to)
+		if setOutboundModel(to) {
+			return true
+		}
+		return realmChanged && to == curModel
 	}
 	modelRate := ""
 	if h.cfg.Upstream != nil {
