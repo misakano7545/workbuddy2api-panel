@@ -2923,7 +2923,20 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 成因拆解（issue #276）：有号却选不到时，把五类计数直接塞进 gateway_hint —— 用户
 	// 不必登服务器翻日志就知道该充钱（reserve）、调阈值（floor）、提并发（in_flight_full）
 	// 还是等冷却（cooling）。同一件事此前只有一个 no_healthy_account。
-	if code == "no_healthy_account" && noPick.Total > 0 {
+	// 全池在途占满（issue #316）：号是好的，只是每个号都跑满了 max_in_flight。回 503
+	// no_healthy_account 等于说「服务挂了」，下游按服务不可用重试反而把槽位压得更满
+	// （报告人实测下游 660 次重试 vs 网关 38 次拒绝）。改 429 + Retry-After：标准
+	// 「过载，稍后重试」语义，客户端会照着头退避而不是盲目 4 连击。
+	// shortcut: Retry-After 固定 5s，不按实际在途时长估算；持续撞满说明并发上限偏小，
+	// 该调 pool.max_in_flight，而不是等这一秒。
+	if code == "no_healthy_account" && onlyInFlightFull(noPick) {
+		status, code = http.StatusTooManyRequests, "pool_busy"
+		msg = "all accounts are busy with in-flight requests; retry after a short wait"
+		hint = fmt.Sprintf("pool_busy: %d account(s) at max in-flight (pool.max_in_flight); the accounts themselves are fine", noPick.InFlightFull)
+		retryAfterSec = poolBusyRetryAfterSec
+		quota, quotaCode = false, 0
+	}
+	if (code == "no_healthy_account" || code == "pool_busy") && noPick.Total > 0 {
 		if hint != "" {
 			hint += "; "
 		}
@@ -2969,6 +2982,17 @@ const hardCreditMessage = "all accounts have exhausted upstream credits; retry a
 // 把几十分钟的冷却原样报出去等于让客户端静默挂起；超过上限按上限报，到点重试
 // 再拿一次 503 即可（只是选号失败，不打上游）。
 const maxRetryAfterSec = 600
+
+// poolBusyRetryAfterSec 全池在途占满时的 Retry-After（秒）。固定值：名额是随请求收尾
+// 释放的，无法预估何时空出来；5s 与 upstream_busy 缺省口径一致，够一次对话收尾。
+const poolBusyRetryAfterSec = 5
+
+// onlyInFlightFull 本域账号只是「在途名额占满」，没有任何别的拦路成因。
+// tried 不在判据里：本轮已试过的号同样是「正在忙」，不该把结论拉回 no_healthy_account。
+func onlyInFlightFull(n pool.NoPick) bool {
+	return n.InFlightFull > 0 && n.Healthy == 0 && n.Cooling == 0 && n.Paused == 0 &&
+		n.Disabled == 0 && n.RulesBlocked == 0 && n.Reserve == 0 && n.Floor == 0
+}
 
 // modelBlockIsTransient 判断模型级冷却的原因是「暂时忙/被限流」还是「确定性拒绝」。
 //
