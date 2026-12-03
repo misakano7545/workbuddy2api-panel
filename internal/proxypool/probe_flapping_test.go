@@ -20,9 +20,10 @@ import (
 // 泄漏或槽位不释放的表现会被放大，所以专门压这一条。
 func TestProbeFlappingStability(t *testing.T) {
 	const (
-		rounds     = 6
-		nodeCount  = 4
-		probeCost  = 1 * time.Second // 慢节点比探测预算慢
+		rounds    = 6
+		nodeCount = 4
+		probeCost = 3 * time.Second // 比探测预算（1s）慢得多：1s vs 1s 在 CI 上是掷硬币，
+		// 曾把 LastError 断言打成随机红
 		threshold  = 2
 		successNee = 2
 	)
