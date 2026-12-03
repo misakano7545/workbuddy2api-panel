@@ -1997,10 +1997,10 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
               <input type="checkbox" name="sanitize_blacklist_fingerprints"></div>
             <label class="fld"><span class="lb">品牌词规则作用域</span>
               <select name="sanitize_brand_scope">
-                <option value="all">all — 所有消息角色（默认，与上游一致）</option>
-                <option value="identity">identity — 仅 system / developer</option>
+                <option value="identity">identity — 仅 system / developer（默认）</option>
+                <option value="all">all — 所有消息角色（会改写 user / assistant / tool 原文）</option>
               </select>
-              <span class="hint">指纹脱敏总开关打开时生效。all 会改写 user / assistant / tool 历史里的同名文本；identity 只改身份消息，用户数据原样透传。</span></label>
+              <span class="hint">指纹脱敏总开关打开时生效。identity 只改身份消息，用户数据原样透传；all 会改写 user / assistant / tool 历史里的同名文本，等于篡改用户原文（复述原文、代码里的标识符都会变），只在确实撞 11-128 时才用。</span></label>
             <div class="switch"><span class="lb">嵌入端点 /v1/embeddings</span>
               <input type="checkbox" name="embeddings_enabled"></div>
             <div class="hint">实验特性，默认关闭。上游嵌入模型与对话模型是两套注册表，实测只有 <code>bge-m3</code>（1024 维）可用；

@@ -27,8 +27,8 @@ func TestConfigExampleIsValid(t *testing.T) {
 		t.Fatalf("%s 无法解析为 Config: %v", path, err)
 	}
 	// 新增的对外配置项必须在示例里可见，否则用户只能从 README 反推。
-	if c.Features.SanitizeBrandScope != "all" {
-		t.Errorf("features.sanitize_brand_scope 示例值应为 all，得到 %q", c.Features.SanitizeBrandScope)
+	if c.Features.SanitizeBrandScope != "identity" {
+		t.Errorf("features.sanitize_brand_scope 示例值应为 identity，得到 %q", c.Features.SanitizeBrandScope)
 	}
 	if !c.Features.SanitizeBlacklistFingerprints {
 		t.Error("features.sanitize_blacklist_fingerprints 示例值应为 true")
