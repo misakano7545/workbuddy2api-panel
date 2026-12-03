@@ -375,6 +375,10 @@ func NewHandler(cfg Config) *Handler {
 	h.mux.HandleFunc("GET /v1/capacity", h.withAuth(h.capacity))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
+	// 认证债务 / 代理池健康是两条独立的告警维度：用 HTTP 状态码给 Kuma 这类探活直接用，
+	// 不必依赖 JSON path 查询（不同版本面板的 JSON 断言支持不一致）。
+	h.mux.HandleFunc("GET /healthz/auth", h.healthzAuth)
+	h.mux.HandleFunc("GET /healthz/proxy", h.healthzProxy)
 	if cfg.Panel != nil {
 		h.mux.Handle("/panel/", cfg.Panel) // /panel → /panel/ 由 ServeMux 自动重定向
 	}
@@ -421,7 +425,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 流量不选号、不写日志（要的就是不再刷屏，记下来正是要被清掉的那种噪音）。
 	// /healthz 与 /panel/ 豁免：坏规则不能让探活失败触发重启，也不能把运维自己关在
 	// 门外（面板是唯一的在线恢复入口）。
-	if p := r.URL.Path; p != "/healthz" && !strings.HasPrefix(p, "/panel/") && h.ipBlocked(r) {
+	if p := r.URL.Path; p != "/healthz" && !strings.HasPrefix(p, "/healthz/") && !strings.HasPrefix(p, "/panel/") && h.ipBlocked(r) {
 		writeOpenAIError(w, http.StatusForbidden, "ip_blocked", "client IP is blocked by gateway policy")
 		return
 	}
@@ -471,13 +475,98 @@ func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 		"cn":     h.cfg.Pool.ServableForRealm("cn"),
 		"global": h.cfg.Pool.ServableForRealm("global"),
 	}
+	auth := h.cfg.Pool.AuthSummary()
+	proxyTotal, proxyHealthy, proxyProbed, proxyConfigured := h.proxyPoolHealth()
 	// 恒无鉴权（负载均衡/编排探活只需 2xx/503 语义），身份靠 service 字段 + X-Service 头双保险。
 	w.Header().Set("X-Service", ServiceName)
-	writeJSON(w, status, map[string]any{
+	body := map[string]any{
 		"healthy":        healthy,
 		"total":          total,
 		"service":        ServiceName,
 		"realm_servable": realmServable,
+		// 认证债务：把「重登能救 / 封禁救不了 / RT 已死正在倒计时」拆开，监控与面板同源。
+		"reauth_required":    auth.ReauthRequired,
+		"restricted":         auth.Restricted,
+		"renew_dead":         auth.RenewDead,
+		"access_expiring_7d": auth.AccessExpiring7d,
+		"access_expiring_3d": auth.AccessExpiring3d,
+		"session_dead":       auth.SessionDead,
+		// 额度分层观测：0 分号本来就被 credit_floor 跳过，透出来才知道「为什么没选它」。
+		"zero_credit":     auth.ZeroCredit,
+		"low_credit":      auth.LowCredit,
+		"credit_floor":    auth.CreditFloor,
+		"reserve_credits": auth.ReserveCredits,
+	}
+	if proxyConfigured {
+		body["proxy_total"] = proxyTotal
+		body["proxy_healthy"] = proxyHealthy
+		body["proxy_probed"] = proxyProbed
+	}
+	writeJSON(w, status, body)
+}
+
+// proxyPoolHealth 统计启用中的代理节点与其中健康数；未配置代理池时 configured=false。
+// probed 用于区分「还没探测」与「探测失败」：启动后第一轮探测要几十秒，
+// 这段窗口不能当成节点全死。
+func (h *Handler) proxyPoolHealth() (total, healthy, probed int, configured bool) {
+	if h.cfg.Upstream == nil || h.cfg.Upstream.ProxyPool == nil {
+		return 0, 0, 0, false
+	}
+	snap := h.cfg.Upstream.ProxyPool.Snapshot()
+	for _, p := range snap.Proxies {
+		if !p.Enabled {
+			continue
+		}
+		total++
+		if p.Status != "pending" {
+			probed++
+		}
+		if p.Status == "healthy" {
+			healthy++
+		}
+	}
+	return total, healthy, probed, true
+}
+
+// healthzAuth 认证债务专用探活：0 重登债务且 0 封禁才 200。
+//
+// 刻意不把 renew_dead 计入失败：那些号现在还能用，只是到期会断；把它变成 7×24 红灯
+// 会让真正的「已死待重登」告警被淹掉。倒计时由 /healthz 的字段与 5 分钟审计负责。
+func (h *Handler) healthzAuth(w http.ResponseWriter, r *http.Request) {
+	auth := h.cfg.Pool.AuthSummary()
+	status := http.StatusOK
+	if auth.ReauthRequired > 0 || auth.Restricted > 0 {
+		status = http.StatusServiceUnavailable
+	}
+	w.Header().Set("X-Service", ServiceName)
+	writeJSON(w, status, map[string]any{
+		"reauth_required":    auth.ReauthRequired,
+		"restricted":         auth.Restricted,
+		"renew_dead":         auth.RenewDead,
+		"access_expiring_7d": auth.AccessExpiring7d,
+		"access_expiring_3d": auth.AccessExpiring3d,
+		"session_dead":       auth.SessionDead,
+	})
+}
+
+// healthzProxy 代理池专用探活：启用节点健康率 <80% 即 503。
+//
+// 单节点抖动不该触发告警（65 个节点里死 1 个是常态），但死到 20% 就说明订阅/落地
+// 线路出了系统性问题。未配置代理池视为不适用，返回 200 且 configured=false。
+func (h *Handler) healthzProxy(w http.ResponseWriter, r *http.Request) {
+	total, healthy, probed, configured := h.proxyPoolHealth()
+	status := http.StatusOK
+	warming := configured && total > 0 && probed*100 < total*80
+	if configured && total > 0 && !warming && healthy*100 < total*80 {
+		status = http.StatusServiceUnavailable
+	}
+	w.Header().Set("X-Service", ServiceName)
+	writeJSON(w, status, map[string]any{
+		"configured": configured,
+		"total":      total,
+		"healthy":    healthy,
+		"probed":     probed,
+		"warming_up": warming,
 	})
 }
 
