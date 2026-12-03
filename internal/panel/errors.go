@@ -157,6 +157,11 @@ func kindOf(line string) (kind, code string, sev string) {
 			kind, sev = "上游断流（已补截断终态）", sevWarn
 		case strings.Contains(line, "rotate backoff aborted"):
 			kind, sev = "轮转退避中止", sevInfo
+		case strings.Contains(line, "streak.days=0"), strings.Contains(line, "streak check failed"):
+			// 活跃上报本身已经 200，这两条是「回读连登天数」的只读自检没对上：可能当天
+			// 已计过、也可能是真被静默丢弃。归到「活跃上报失败」会让人去查账号，而账号
+			// 完全正常（issue #317）。
+			kind, sev = "活跃自检未对上（上报已 200）", sevInfo
 		default:
 			if m := reTask.FindStringSubmatch(line); m != nil {
 				kind, sev = taskKinds[m[1]], sevWarn

@@ -580,20 +580,22 @@ func TestBrandScopeIdentityLeavesUserMessages(t *testing.T) {
 	}
 }
 
-// TestBrandScopeDefaultGlobal 默认值：Client 未配置作用域时按 all 处理。
+// TestBrandScopeDefaultGlobal 默认值：Client 未配置作用域时只改身份消息（issue #318）。
+// 用户数据（user / assistant / tool）必须原样透传：这条规则是为 system 里的身份句写的，
+// 套到用户原文上会让「原样复述」「文件里的标识符」被静默改写。
 func TestBrandScopeDefaultGlobal(t *testing.T) {
 	var c Client
 	c.SanitizeFingerprints.Store(true)
-	if !c.brandScopeGlobal() {
-		t.Error("默认应为 all（brandScopeGlobal=true）")
-	}
-	c.SanitizeBrandScope.Store("identity")
 	if c.brandScopeGlobal() {
-		t.Error("identity 应返回 false")
+		t.Error("默认应为 identity（brandScopeGlobal=false）")
+	}
+	c.SanitizeBrandScope.Store("all")
+	if !c.brandScopeGlobal() {
+		t.Error("all 应返回 true")
 	}
 	c.SanitizeBrandScope.Store("")
-	if !c.brandScopeGlobal() {
-		t.Error("空值应回落 all")
+	if c.brandScopeGlobal() {
+		t.Error("空值应回落 identity")
 	}
 }
 
