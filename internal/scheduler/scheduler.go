@@ -143,6 +143,9 @@ type Scheduler struct {
 	// 5 分钟轮换一次 RT——换不来可用凭据，只放大上游风控与并发竞态。
 	authHealMu sync.Mutex
 	authHealAt map[string]time.Time
+	// authHealLogAt 上次打印「跳过 refresh」的时刻：退避期内每 5 分钟一轮探测，
+	// 不加限流会把日志刷成 7 行/5 分钟；同一窗口只留一条即可证明退避在工作。
+	authHealLogAt map[string]time.Time
 
 	// lastBalanceRefresh 最近一次后台余额刷新的完成时刻（Unix 纳秒，0=尚未跑过）。
 	// 供面板「到期提醒」标注数据年龄：卡片展示的是这份快照，必须让年龄可读，

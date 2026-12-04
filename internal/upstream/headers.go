@@ -541,6 +541,9 @@ func (c *Client) injectCodeBuddyRequest(req *http.Request) {
 // 复用同值；TraceID 透传入站值（空 = 回落 conversationRequestID）。
 // messageID（消息级，每条独立）由 ChatHeaders 内部生成，无需外部可见。
 type ChatMeta struct {
+	// Model 本轮实际请求的网关模型名（已映射后的名字，可带 realm 前缀）。
+	// 只用于网关侧策略（按模型的首字节超时），不注入任何请求头——上游不认识它。
+	Model string
 	ConversationID string // X-Conversation-ID：body 提取的入站值，空则不发（透传优先，不伪造）
 	// CacheKeyID prompt_cache_key 的会话段来源（网关派生的粘性会话键 sessKey）。
 	// 与 ConversationID 分开：头是「客户端声明的会话」，缓存槽是「网关认的同一会话」——

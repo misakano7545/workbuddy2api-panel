@@ -36,7 +36,9 @@ func (s *Scheduler) noteBalanceAuthFailure(a *auth.Auth, uid string, probeErr er
 	// 退避只记「refresh 成功」：真死号每轮 refresh 都回 12153 且不轮换 RT，必须每轮都
 	// 试，连续计数才能按预期在阈值内判死；把失败也记进退避会让死号永远停在 1/阈。
 	if !s.allowAuthHeal(uid) {
-		log.Printf("balance %s: 401（%s 内已求证过登录态，本轮跳过 refresh）", label, authHealBackoff)
+		if s.logAuthSkipOnce(uid) {
+			log.Printf("balance %s: 401（%s 内已求证过登录态，本轮起跳过 refresh）", label, authHealBackoff)
+		}
 		return
 	}
 	rerr := s.cfg.Upstream.RefreshToken(a)
@@ -63,6 +65,12 @@ func (s *Scheduler) noteBalanceAuthFailure(a *auth.Auth, uid string, probeErr er
 		}
 		if usable {
 			s.cfg.Pool.MarkRenewDead(uid)
+			// Access token is still valid, so this is not a session-dead
+			// count. Back off the refresh probe: the RT is already known
+			// dead, and probing it every 5-minute balance cycle only burns
+			// upstream requests and log lines. A real recovery is still
+			// picked up within authHealBackoff.
+			s.noteAuthHeal(uid)
 			log.Printf("balance %s: refresh token 已失效（%s）但 access token 仍有效，不计 session dead", label, upstream.RefreshDeadKind(re))
 			return
 		}
@@ -100,4 +108,18 @@ func (s *Scheduler) noteAuthHeal(uid string) {
 		s.authHealAt = make(map[string]time.Time)
 	}
 	s.authHealAt[uid] = time.Now()
+}
+
+// logAuthSkipOnce 同一退避窗口只允许打印一条「跳过 refresh」，避免每轮余额探测刷屏。
+func (s *Scheduler) logAuthSkipOnce(uid string) bool {
+	s.authHealMu.Lock()
+	defer s.authHealMu.Unlock()
+	if s.authHealLogAt == nil {
+		s.authHealLogAt = make(map[string]time.Time)
+	}
+	if t, ok := s.authHealLogAt[uid]; ok && time.Since(t) < authHealBackoff {
+		return false
+	}
+	s.authHealLogAt[uid] = time.Now()
+	return true
 }
