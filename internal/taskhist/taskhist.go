@@ -114,6 +114,8 @@ type Store struct {
 	// lastCompact 上次整理时刻。挂结构上而不是包级变量：同进程可能有多个
 	// Store（测试里尤其常见），包级会互相污染。零值 = 从未整理。
 	lastCompact time.Time
+	// lastCompactDay 上次整理的日期（同一份文件不重复压）。
+	lastCompactDay string
 
 	err error
 }
@@ -220,7 +222,13 @@ func (s *Store) rotateLocked(day string) error {
 	if s.curDay == day && s.curFile != nil {
 		return nil
 	}
+	// ★顺序很重要：先记下要离开的那一天，整理**它**，再开新文件。
+	// 反过来（先开新再整理）压的一定是刚建的空文件，真正超限的那份永远削不到。
+	prev := s.curDay
 	s.closeFileLocked()
+	if prev != "" && prev != day {
+		s.compactDay(prev)
+	}
 	f, err := os.OpenFile(s.pathFor(day), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("taskhist: 打开日文件: %w", err)
@@ -228,10 +236,6 @@ func (s *Store) rotateLocked(day string) error {
 	s.curDay = day
 	s.curFile = f
 	s.w = bufio.NewWriter(f)
-	// 跨天是天然的整理时机：不额外定时，也就不会在追加热路径上反复扫文件。
-	if now := time.Now(); !s.lastCompact.IsZero() && now.Sub(s.lastCompact) > time.Hour {
-		s.compactLocked(now)
-	}
 	return nil
 }
 
@@ -280,11 +284,24 @@ func (s *Store) pruneOldLocked(now time.Time) {
 	}
 }
 
-// compactLocked 把当前文件压到 max 行以内（保留最新的 max 行）。
+// compactDay 把指定日文件压到 max 行以内（保留最新的 max 行）。
+//
+// 为什么按「日期」而不是「当前时间」：整理发生在跨天那一刻，要削的是**刚离开
+// 的那一天**，此时 s.curDay 已经（或即将）是新的一天。用 now 去取路径必然压错文件。
+//
 // 错误只记不抛：整理失败不该影响写入。
-func (s *Store) compactLocked(now time.Time) {
-	s.lastCompact = now
-	day := now.Format(dayLayout)
+func (s *Store) compactDay(day string) {
+	if s.max <= 0 || day == "" {
+		return
+	}
+	// 同一份文件每小时最多整理一次：跨天只有一个入口，但显式限流让「频繁换日」
+	// （时钟回拨、测试快进）不会变成反复全量读。
+	if s.lastCompactDay == day && !s.lastCompact.IsZero() && time.Since(s.lastCompact) < time.Hour {
+		return
+	}
+	s.lastCompactDay = day
+	s.lastCompact = time.Now()
+
 	path := s.pathFor(day)
 	lines, err := readLines(path, s.max)
 	if err != nil {
@@ -294,7 +311,7 @@ func (s *Store) compactLocked(now time.Time) {
 	if len(lines) < s.max {
 		return
 	}
-	wasOpen := s.curDay == day
+	wasOpen := s.curDay == day && s.curFile != nil
 	if wasOpen {
 		s.closeFileLocked()
 	}
@@ -323,6 +340,17 @@ func (s *Store) compactLocked(now time.Time) {
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		s.fail(fmt.Errorf("taskhist: 整理重命名: %w", err))
+		return
+	}
+	if wasOpen {
+		// ★重命名后旧句柄指向已消失的 inode：必须重新打开，否则后续写入落进
+		// 孤儿文件——Close 时 flush 还会失败，等于悄悄丢数据。
+		nf, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			s.fail(fmt.Errorf("taskhist: 整理后重开: %w", err))
+			return
+		}
+		s.curFile, s.w = nf, bufio.NewWriter(nf)
 	}
 }
 

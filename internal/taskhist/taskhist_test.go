@@ -143,7 +143,7 @@ func TestCompactKeepsNewest(t *testing.T) {
 		_ = s.Record(Entry{UID: "u", Task: TaskCheckin, Note: string(rune('a' + i))})
 	}
 	s.mu.Lock()
-	s.compactLocked(time.Now())
+	s.compactDay(time.Now().Format(dayLayout))
 	s.mu.Unlock()
 
 	lines, err := readLines(s.pathFor(time.Now().Format(dayLayout)), 0)
