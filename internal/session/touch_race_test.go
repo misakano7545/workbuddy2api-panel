@@ -39,8 +39,8 @@ func TestTouchDoesNotReviveRacedBinding(t *testing.T) {
 	r2.mu.RLock()
 	uid, bound := r2.entries["k"]
 	r2.mu.RUnlock()
-	if !bound || uid.uid != "a2" {
-		t.Fatalf("Bind 后迟到的 touch 不得冲掉新绑定, got %q bound=%v", uid.uid, bound)
+	if !bound || uid.lead() != "a2" {
+		t.Fatalf("Bind 后迟到的 touch 不得冲掉新绑定, got %q bound=%v", uid.lead(), bound)
 	}
 
 	// 场景 3：绑定未变时 touch 正常滚动（快路径语义不受影响）。
@@ -48,8 +48,8 @@ func TestTouchDoesNotReviveRacedBinding(t *testing.T) {
 	r2.mu.RLock()
 	uid, bound = r2.entries["k"]
 	r2.mu.RUnlock()
-	if !bound || uid.uid != "a2" {
-		t.Fatalf("绑定未变时 touch 应保持绑定, got %q bound=%v", uid.uid, bound)
+	if !bound || uid.lead() != "a2" {
+		t.Fatalf("绑定未变时 touch 应保持绑定, got %q bound=%v", uid.lead(), bound)
 	}
 
 	// 场景 1 的镜像也不得多写一次（Unbind 走 DelBind，touch 未命中不应再 SetBind）。

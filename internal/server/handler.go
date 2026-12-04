@@ -47,6 +47,10 @@ type Config struct {
 	Session *session.Router
 	// StickyCount 返回当前粘性会话绑定数（供 /status）；nil 时报告 0。
 	StickyCount func() int
+	// StickyMaxMessages 消息条数超过该值的请求不参与粘性绑定（0 = 不限，默认）。
+	// 见 session.TooLongForStick：超长 body 在长连接上更易断连，钉死同号会让重试
+	// 重演失败。默认关闭——开启后这类对话每轮 miss 前缀缓存。
+	StickyMaxMessages int
 	// RedisMode 观测字段（"upstash" / "noop"），供 /status 透出。
 	RedisMode    string
 	SoftCooldown time.Duration // 429/限流文案软冷却基数，默认 600s（连续触发指数退避，封顶 soft_rate_max）
@@ -1495,8 +1499,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if bindKey == "" {
 		bindKey = cacheKeyID
 	}
+	// 超长请求不参与粘性绑定：超长 body 在长连接上更易断连，钉死同号会让重试重演
+	// 失败（session.TooLongForStick 的注释里有取舍说明）。默认关闭（0 = 不限）。
+	// 注意只跳过「粘性」，sessKey/bindKey 本身照常算出——请求头族的聚合键与
+	// prompt_cache_key 仍需要会话身份。
+	stickAllowed := !session.TooLongForStick(body, h.cfg.StickyMaxMessages)
 	stickyUID := ""
-	if h.cfg.Session != nil && bindKey != "" {
+	if stickAllowed && h.cfg.Session != nil && bindKey != "" {
 		// 按模型解析：绑定号在**当前模型**被 6004 限额时视为不可用 → 重新分配，
 		// 而不是钉在限额号上反复失败（"限额后换不动号"的正解）。
 		// 用 routeModel 而非 peek.Model（issue #30）：映射后必须按真实模型的
@@ -1531,11 +1540,22 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			heldUID = ""
 		}
 	}
-	// unbindSticky 解绑当前会话粘性号（stickyUID 非空时）。供「粘性号不可用/被抢」与 fail 共用。
-	// 幂等：stickyUID 已空则空操作；不会误解绑其他轮的绑定。仅当 Session != nil 时 stickyUID 才会非空。
+	// demoteSticky 把当前粘性号「降级」而不是删除：号只是此刻不可用（软冷却 /
+	// 在途占满 / 该模型 6004 限额 / realm 不符），冷却结束后它仍握着这段会话的上游
+	// 前缀缓存。直接 Unbind 会让下一轮哈希到一个从没见过这段前缀的号，整段 miss；
+	// Demote 只把它后移，等它恢复就能原地复用缓存（session.Demote）。
+	// 本请求内把 stickyUID 清空，避免本次轮转再撞同一个号。
+	// 幂等：stickyUID 已空则空操作；不会误解绑其他轮的绑定。
+	// unbindSticky 彻底解绑（结构性不可用：本地日配额到线 / 账号已不在池中）。
 	unbindSticky := func() {
 		if stickyUID != "" {
 			h.cfg.Session.Unbind(bindKey)
+			stickyUID = ""
+		}
+	}
+	demoteSticky := func() {
+		if stickyUID != "" {
+			h.cfg.Session.Demote(bindKey, stickyUID)
 			stickyUID = ""
 		}
 	}
@@ -1543,7 +1563,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	fail := func(uid string) {
 		releaseHeld()
 		if stickyUID != "" && uid == stickyUID {
-			unbindSticky()
+			demoteSticky()
 		}
 	}
 	// failKeepBinding 供**请求级错误**（内容拦截 / prompt 超长 / 图片无效 / 参数错）使用：
@@ -1775,7 +1795,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 不会因为 for i < MaxRotate 的条件先退出循环。
 		var acct *auth.Auth
 		if !accountBudgetSpent && stickyUID != "" {
-			// 本地配额是选号前判据：粘性号到线也必须解绑，不能因为「粘性」绕过。
+			// 本地配额是选号前判据：粘性号到线也必须让路，不能因为「粘性」绕过。
+			// ★这里用 Unbind 而不是 Demote：配额是按天（到 reset 才恢复）的结构性不可用，
+			// 到 reset 时前缀缓存早已过期，「保留暖号」收益接近零，却会长期占掉
+			// HistoryDepth 的一个槽位（codex review）。Demote 只留给 429 软冷却 / 在途
+			// 占满 / 6004 模型限额这类短时状态。
 			if quotaExcluded[stickyUID] {
 				unbindSticky()
 			} else {
@@ -1784,7 +1808,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if !accountBudgetSpent && (acct == nil || (realm != "" && acct.Realm() != realm)) {
 				// 粘性号在当前模型不可用（冷却/占满/该模型被 6004 限额）或 realm 不符 → 解绑，
 				// 本次回落普通轮换。
-				unbindSticky()
+				demoteSticky()
 				acct = nil
 			}
 		}
@@ -1943,7 +1967,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 若被抢的正是粘性号，立即解绑并回落普通轮换，避免下一轮仍撞同一个
 			// 满载粘性号再浪费一次 PickByUID 往返（语义与 fail()/PickByUID-nil 的解绑一致）。
 			if stickyUID != "" && acct.UID == stickyUID {
-				unbindSticky()
+				demoteSticky()
 			}
 			if !rotateBackoff(i, r.Context()) {
 				// 客户端已断连：换号重试无意义，终止轮转走末端错误透传。
@@ -2360,7 +2384,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.cfg.Pool.BlockModelClear(acct.UID, curModel)
 		// 粘性跟随最终成功号：本轮成功的账号成为该会话的粘性绑定（覆盖旧绑定）。
 		// 若 sticky 号失败、轮换到别的号成功，这里把会话重绑到新号，多轮对话下一跳不再随机抽。
-		if bindKey != "" && h.cfg.Session != nil {
+		if stickAllowed && bindKey != "" && h.cfg.Session != nil {
 			h.cfg.Session.Bind(bindKey, acct.UID)
 		}
 		if peek.Stream {
