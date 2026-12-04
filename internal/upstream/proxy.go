@@ -49,6 +49,9 @@ func (c *Client) do(req *http.Request, a *auth.Auth, chat bool) (*http.Response,
 	if chat {
 		client = c.chatHTTP()
 	}
+	// 按凭据换 Transport：同出口的两个账号绝不共用一条 TCP/TLS（理由见
+	// connpool.go 顶部）。a == nil 或功能关闭时 clientFor 原样返回。
+	client = c.clientFor(client, a)
 	if c.ProxyPool == nil || a == nil {
 		return client.Do(req)
 	}
