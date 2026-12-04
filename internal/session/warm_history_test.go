@@ -141,9 +141,15 @@ func TestAllCandidatesUnavailableReassigns(t *testing.T) {
 	if !ok || uid != "a3" {
 		t.Fatalf("全部候选不可用时应重新分配, got %q ok=%v", uid, ok)
 	}
+	// ★新号置顶，但老候选必须保留（等它们冷却结束仍能原地复用前缀缓存）。
+	// 删掉整段历史等于把本特性白做——codex review P0。
 	got := r.entriesOf("conv")
-	if len(got) != 1 || got[0] != "a3" {
-		t.Fatalf("重新分配后应只剩新号, got %v", got)
+	if len(got) != 3 || got[0] != "a3" {
+		t.Fatalf("重新分配后应为 [a3 a2 a1]（新号置顶+老候选保留）, got %v", got)
+	}
+	// 且必须被 clampDepth 截断到 HistoryDepth（默认 3）。
+	if len(got) > DefaultHistoryDepth {
+		t.Fatalf("候选数应 ≤ HistoryDepth=%d, got %d", DefaultHistoryDepth, len(got))
 	}
 }
 

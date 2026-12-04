@@ -177,7 +177,6 @@ func main() {
 			TTL:          cfg.SessionTTL,
 			GCInterval:   cfg.SessionGCInterval,
 			HistoryDepth: cfg.SessionSticky.HistoryDepth,
-			MaxMessages:  cfg.SessionSticky.MaxMessages,
 			Store:        store,
 			Available:    p.AvailableUIDs,
 			// realm 感知闭包：带前缀模型名按 realm 过滤可用账号（跨 realm 不泄漏）；
@@ -1193,6 +1192,9 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("session_sticky.enabled", current.SessionSticky.Enabled, next.SessionSticky.Enabled)
 	changed("session_sticky.ttl", current.SessionTTL, next.SessionTTL)
 	changed("session_sticky.gc_interval", current.SessionGCInterval, next.SessionGCInterval)
+	// 这两项只在装配期读取（session.New / NewHandler），热更新不会生效，必须提示重启。
+	changed("session_sticky.history_depth", current.SessionSticky.HistoryDepth, next.SessionSticky.HistoryDepth)
+	changed("session_sticky.max_messages", current.SessionSticky.MaxMessages, next.SessionSticky.MaxMessages)
 	changed("admin", current.Admin, next.Admin)
 	changed("metrics", current.Metrics, next.Metrics)
 	changed("alerting", current.Alerting, next.Alerting)

@@ -1546,6 +1546,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// Demote 只把它后移，等它恢复就能原地复用缓存（session.Demote）。
 	// 本请求内把 stickyUID 清空，避免本次轮转再撞同一个号。
 	// 幂等：stickyUID 已空则空操作；不会误解绑其他轮的绑定。
+	// unbindSticky 彻底解绑（结构性不可用：本地日配额到线 / 账号已不在池中）。
+	unbindSticky := func() {
+		if stickyUID != "" {
+			h.cfg.Session.Unbind(bindKey)
+			stickyUID = ""
+		}
+	}
 	demoteSticky := func() {
 		if stickyUID != "" {
 			h.cfg.Session.Demote(bindKey, stickyUID)
@@ -1788,9 +1795,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 不会因为 for i < MaxRotate 的条件先退出循环。
 		var acct *auth.Auth
 		if !accountBudgetSpent && stickyUID != "" {
-			// 本地配额是选号前判据：粘性号到线也必须解绑，不能因为「粘性」绕过。
+			// 本地配额是选号前判据：粘性号到线也必须让路，不能因为「粘性」绕过。
+			// ★这里用 Unbind 而不是 Demote：配额是按天（到 reset 才恢复）的结构性不可用，
+			// 到 reset 时前缀缓存早已过期，「保留暖号」收益接近零，却会长期占掉
+			// HistoryDepth 的一个槽位（codex review）。Demote 只留给 429 软冷却 / 在途
+			// 占满 / 6004 模型限额这类短时状态。
 			if quotaExcluded[stickyUID] {
-				demoteSticky()
+				unbindSticky()
 			} else {
 				acct = h.cfg.Pool.PickByUIDForModel(stickyUID, curModel)
 			}

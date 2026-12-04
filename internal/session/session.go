@@ -80,12 +80,6 @@ type Config struct {
 	// 冷却结束可原地复用缓存，而不是重新哈希到一个从未见过的号上（整段前缀 miss）。
 	HistoryDepth int
 
-	// MaxMessages 超过该消息条数的请求不参与粘性绑定（0 = 不限，默认）。
-	//
-	// 依据：超大 body 在长连接上更易断连，而重试仍钉在同一个号、同一条路径上会
-	// 重演失败；改为池内轮转可把风险摊开。代价是这类对话每轮都 miss 前缀缓存，
-	// 所以默认关闭——只给「超大 body 稳定复现断连」的部署留开关。
-	MaxMessages int
 }
 
 // Router 会话粘性路由器。
@@ -110,9 +104,6 @@ func New(cfg Config) *Router {
 	}
 	if cfg.HistoryDepth <= 0 {
 		cfg.HistoryDepth = DefaultHistoryDepth
-	}
-	if cfg.MaxMessages < 0 {
-		cfg.MaxMessages = 0
 	}
 	return &Router{entries: map[string]entry{}, cfg: cfg}
 }
@@ -220,6 +211,8 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	// fallbackUids 非空 = 上一个 entry 的候选全不可用；新选中的号前置、老候选后置保留。
+	var fallbackUids []string
 	// re-check：并发同 key 可能已被其他 goroutine 分配好。
 	if e2, found2 := r.entries[key]; found2 && !expired(e2, now, r.cfg.TTL) {
 		// 按 MRU 顺序探测历史候选：首位不可用时，后面的号可能还握着这段会话的
@@ -234,8 +227,12 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 			r.cfg.Store.SetBind(key, promoted[0], r.cfg.TTL)
 			return uid, true
 		}
-		// 全部候选都不可用 → 清掉再分配（这时确实没有可复用的暖号）。
-		delete(r.entries, key)
+		// 全部候选「此刻」都不可用（典型：2~3 个暖号同时 inFlightFull，或一起落在
+		// 软冷却里）——这是瞬时状态，不是账号消失。★不删 entry：删掉等于把整段 MRU
+		// 历史清零，容量一恢复也只能哈希到一个从没见过这段前缀的号，恰好抵消本特性
+		// 要解决的问题（codex review P0）。下文按普通轮换挑一个号，但把老候选整体
+		// 后置保留（clampDepth 截断），等它们复活后仍可原地复用缓存。
+		fallbackUids = e2.uids
 	}
 
 	uids := r.availableSlice(model)
@@ -244,10 +241,13 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 	}
 
 	// 双段策略：优先"空闲账号"（未被任何会话绑定的可用号），其次全池。
+	// 只把各会话的 lead 算作"已占用"：候选尾巴上的暖号只是 fallback，不是正在服务
+	// 的号。若按全部候选统计，池小（3~5 个号）时几个会话就让 idle 恒空，新会话全退化
+	// 到全池哈希、重新堆到正在服务暖会话的号上——双段分配就失效了（codex review）。
 	bound := map[string]bool{}
 	for _, v := range r.entries {
-		for _, u := range v.uids {
-			bound[u] = true
+		if lead := v.lead(); lead != "" {
+			bound[lead] = true
 		}
 	}
 	var idle []string
@@ -262,11 +262,19 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 	}
 	uid := pool2[hashIndex(key, len(pool2))]
 
-	prev, existed := r.entries[key]
-	r.entries[key] = entry{uids: []string{uid}, lastActive: now}
-	if existed && prev.lead() != uid {
-		r.cfg.Store.DelBind(key)
+	// SetBind 会覆盖旧值，无需先 DelBind（DelBind+SetBind 两个异步写无顺序保证，
+	// 反序执行会让 Redis 最终没有绑定 —— codex review）。
+	next := []string{uid}
+	for _, u := range fallbackUids {
+		if u != uid {
+			next = append(next, u)
+		}
 	}
+	// 老候选仍握着可能的前缀缓存，保留到 HistoryDepth 上限即可。
+	if len(fallbackUids) > 0 {
+		next = r.clampDepth(next)
+	}
+	r.entries[key] = entry{uids: next, lastActive: now}
 	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
 	return uid, true
 }
@@ -312,7 +320,11 @@ func (r *Router) touch(key, uid string, now time.Time) {
 		r.mu.Unlock()
 		return
 	}
-	e.lastActive = now
+	// 用当前时刻而不是调用方的 now：now 在 ResolveForModel 入口取，持锁窗口内可能
+	// 比并发 Bind 写入的 lastActive 更早，直接赋值会把时间戳回拨、缩短 TTL（codex review）。
+	if t := time.Now(); t.After(e.lastActive) {
+		e.lastActive = t
+	}
 	r.entries[key] = e
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
@@ -331,6 +343,14 @@ func (r *Router) Bind(key, uid string) {
 	now := time.Now()
 	r.mu.Lock()
 	prev, found := r.entries[key]
+	if found && prev.lead() == uid {
+		// 已经是 lead：只滚动时间戳，跳过切片分配 + promote（每请求都会走到这里）。
+		prev.lastActive = now
+		r.entries[key] = prev
+		r.mu.Unlock()
+		r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
+		return
+	}
 	var uids []string
 	if found && prev.has(uid) {
 		uids = r.clampDepth(promote(prev.uids, uid))
@@ -368,6 +388,14 @@ func (r *Router) Demote(key, uid string) bool {
 		r.mu.Unlock()
 		return found
 	}
+	// CAS（与 touch 对称）：只降级当前 lead。并发里 R1 解析到 A 失败、R2 在同一 key 上
+	// 重试 A 成功并 Bind(A) 回到首位、R1 迟到的 Demote(A) 才落地——若无 CAS 会把刚成功
+	// 的 A 移到队尾，下一轮领到冷号，白丢一轮前缀缓存；对非 lead 候选也会被旧失败信号
+	// 污染 MRU 顺序。不是 lead 就原样返回（以先落地的操作为准）。
+	if e.lead() != uid {
+		r.mu.Unlock()
+		return true
+	}
 	if len(e.uids) <= 1 {
 		// 唯一候选：保留（删了下次也是哈希到它附近），只刷新时间戳。
 		e.lastActive = now
@@ -378,10 +406,8 @@ func (r *Router) Demote(key, uid string) bool {
 		return true
 	}
 	demoted := make([]string, 0, len(e.uids))
-	for _, u := range e.uids {
-		if u != uid {
-			demoted = append(demoted, u)
-		}
+	for _, u := range e.uids[1:] {
+		demoted = append(demoted, u)
 	}
 	demoted = append(demoted, uid)
 	r.entries[key] = entry{uids: demoted, lastActive: now}
