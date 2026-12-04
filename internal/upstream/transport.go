@@ -224,6 +224,11 @@ func (c *Client) rebuildTLSDialer() {
 			t.DialTLSContext = newTLSDialer(d, nil, c.TLSFingerprint)
 		}
 	}
+	// 派生池是从基座 Clone 出来的，仍指着旧拨号闭包——必须重建，
+	// 否则改了 DNS/指纹但已建过的凭据池静默继续用旧配置。
+	if c.connPools != nil {
+		c.connPools.SetBase(c.HTTP.Transport.(*http.Transport))
+	}
 }
 
 // SetTLSFingerprint 切换出站 ClientHello 指纹档位（"node" 复刻官方 / "go" 原生）。

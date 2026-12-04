@@ -297,6 +297,14 @@ type Config struct {
 		ModelHeaderTimeoutSeconds map[string]int `json:"model_header_timeout_seconds"`
 		// IdleTimeoutSeconds 聊天 SSE 流中空闲上限（活跃吐数据续命不掐）；<=0 回落默认 300。
 		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
+		// ConnPoolPerCredential 按账号凭据隔离出站连接池（默认 true）。
+		// 上游在一条 TCP/TLS 连接上先后看到两个 Authorization 就是跨账号关联线索，
+		// 与「每账号一台设备」的指纹口径冲突。关掉即回落单池（改动前行为）。
+		ConnPoolPerCredential *bool `json:"conn_pool_per_credential"`
+		// ConnPoolMaxIdentities 派生池数量上限，0 = 不限；超限按最久未用淘汰。
+		ConnPoolMaxIdentities int `json:"conn_pool_max_identities"`
+		// ConnPoolIdleSeconds 派生池空转淘汰秒数，0 = 不按时间淘汰。
+		ConnPoolIdleSeconds int `json:"conn_pool_idle_seconds"`
 		// UserAgent 出站 User-Agent 显式覆盖（非空时全路径生效，优先于默认三段式）。
 		// 全部出站请求生效：chat/refresh/checkin/balance/report/travel/FetchModels。
 		// 默认值已对齐官方 WorkBuddy 桌面形态（三段式），用户仍可配完全自定义值改写。
@@ -941,6 +949,11 @@ func Default() *Config {
 	c.SessionSticky.GCInterval = "5m"
 	// 每会话保留 3 个候选号（暖号复用）；超长不钉默认关（0）。
 	c.SessionSticky.HistoryDepth = 3
+	// 连接池按凭据隔离默认开启：这是身份隔离的一部分，不是性能调优。
+	connPoolOn := true
+	c.Upstream.ConnPoolPerCredential = &connPoolOn
+	c.Upstream.ConnPoolMaxIdentities = 512
+	c.Upstream.ConnPoolIdleSeconds = 300
 	c.SessionSticky.MaxMessages = 0
 	c.Admin.AuditFile = "./data/admin_audit.log"
 	c.Alerting.IntervalSeconds = 30

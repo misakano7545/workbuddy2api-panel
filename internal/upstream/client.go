@@ -964,8 +964,12 @@ type Client struct {
 
 	// ChatHTTP 聊天 SSE 专用 client：无总时长上限（Timeout=0），首字节由
 	// Transport.ResponseHeaderTimeout 约束，流中空闲由 IdleTimeout 约束。
-	// 与 HTTP 共享同一个 *http.Transport 实例，连接池不重复。
+	// 与 HTTP 共享同一个基座 *http.Transport；按凭据派生的池见 connPools。
 	ChatHTTP *http.Client
+
+	// connPools 按账号凭据隔离的出站连接池（见 connpool.go）。
+	// nil 或关闭时回落 HTTP/ChatHTTP 自带的基座 Transport。
+	connPools *credPools
 
 	// HeaderTimeout 聊天 SSE 首字节前（响应头）超时；<=0 表示未设置（回落 HTTP.Timeout）。
 	HeaderTimeout time.Duration
@@ -1110,7 +1114,8 @@ func New() *Client {
 	tr.DialTLSContext = newTLSDialer(d, nil, TLSFingerprintNode)
 	c := &Client{
 		HTTP:           &http.Client{Timeout: 120 * time.Second, Transport: tr},
-		ChatHTTP:       &http.Client{Timeout: 0, Transport: tr}, // 无总时长；首字节由 ResponseHeaderTimeout 管
+		ChatHTTP:       &http.Client{Timeout: 0, Transport: tr},
+		connPools:      newCredPools(tr), // 无总时长；首字节由 ResponseHeaderTimeout 管
 		TLSFingerprint: TLSFingerprintNode,
 		dialer:         d,
 		// ChatBaseCN 取官方桌面端的 endpoint（product.json），不是备选入口
