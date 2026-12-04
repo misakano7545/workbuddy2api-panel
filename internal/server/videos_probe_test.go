@@ -131,7 +131,7 @@ func TestVideoProbe429PausesWithoutCoolingAccounts(t *testing.T) {
 	_, f := newPollModeFake("limit")
 	p := probePool(12, "")
 	h := NewHandler(Config{Pool: p, Upstream: f.client()})
-	avail := len(p.AvailableUIDsForRealm("cn"))
+	avail := len(p.AvailableUIDsForRealm("cn", pool.ScopeAny))
 
 	rec := getVideo(t, h, "ghost-429")
 	if rec.Code != http.StatusTooManyRequests {
@@ -140,7 +140,7 @@ func TestVideoProbe429PausesWithoutCoolingAccounts(t *testing.T) {
 	if n := f.count("/v2/videos/tasks"); n != 1 {
 		t.Fatalf("遇到限流应立即停手，实际探测 %d 次", n)
 	}
-	if n := len(p.AvailableUIDsForRealm("cn")); n != avail {
+	if n := len(p.AvailableUIDsForRealm("cn", pool.ScopeAny)); n != avail {
 		t.Errorf("探测 429 不该让账号进冷却：可用 %d → %d", avail, n)
 	}
 	getVideo(t, h, "ghost-other")

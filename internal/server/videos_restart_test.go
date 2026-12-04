@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/usage"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 // 进程重启后台账是空的：同一个 task_id 再来查，只能按账号去试、命中后收养。收养时它已经是终态，
@@ -80,7 +81,7 @@ func TestVideoPollFailureDoesNotCoolAccount(t *testing.T) {
 		h := NewHandler(Config{Pool: p, Upstream: f.client()})
 		h.videoLedger.put(videoTestTaskID, "c1", "cn", "minimax-video-h3")
 		getVideo(t, h, videoTestTaskID)
-		if n := len(p.AvailableUIDsForRealm("cn")); n != 1 {
+		if n := len(p.AvailableUIDsForRealm("cn", pool.ScopeAny)); n != 1 {
 			t.Errorf("查任务撞上 %d 后 cn 账号被冷却（可用 %d/1）", tc.status, n)
 		}
 	}

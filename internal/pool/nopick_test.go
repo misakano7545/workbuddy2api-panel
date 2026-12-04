@@ -25,14 +25,14 @@ func TestNoPickForRealmBreakdown(t *testing.T) {
 		t.Fatal("占在途名额失败，用例前提不成立")
 	}
 
-	n := p.NoPickForRealm("", "", nil)
+	n := p.NoPickForRealm("", "", nil, ScopeAny)
 	want := NoPick{Total: 4, Healthy: 1, Reserve: 1, Disabled: 1, InFlightFull: 1}
 	if n != want {
 		t.Fatalf("拆解不符: got %+v want %+v", n, want)
 	}
 
 	// 轮转试过的号单列，不重复计入其它类（否则「MaxRotate 用完」会被误读成「号都挂了」）。
-	n = p.NoPickForRealm("", "", map[string]bool{"ok": true})
+	n = p.NoPickForRealm("", "", map[string]bool{"ok": true}, ScopeAny)
 	if n.Tried != 1 || n.Healthy != 0 || n.Total != 4 {
 		t.Fatalf("tried 归类错误: %+v", n)
 	}
@@ -42,7 +42,7 @@ func TestNoPickForRealmBreakdown(t *testing.T) {
 
 	// realm 过滤：别的域的号不进本域拆解。
 	p.Add(&auth.Auth{UID: "gl", Domain: "www.workbuddy.ai"})
-	if got := p.NoPickForRealm("", "global", nil); got.Total != 1 || got.Healthy != 1 {
+	if got := p.NoPickForRealm("", "global", nil, ScopeAny); got.Total != 1 || got.Healthy != 1 {
 		t.Fatalf("realm 过滤失效: %+v", got)
 	}
 }

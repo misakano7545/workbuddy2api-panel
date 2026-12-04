@@ -18,6 +18,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 	"github.com/misakano7545/workbuddy2api-panel/internal/usage"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 const (
@@ -279,7 +280,7 @@ func (h *Handler) threeDGenerations(w http.ResponseWriter, r *http.Request) {
 	var lastErr error
 	tried := map[string]bool{}
 	for attempt := 0; attempt < threeDAttempts; attempt++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, "hy-3d", "cn")
+		a := h.cfg.Pool.PickForScope(tried, "hy-3d", "cn", pool.ScopeMedia)
 		if a == nil {
 			break
 		}

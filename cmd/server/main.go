@@ -165,6 +165,8 @@ func main() {
 	p.SetAccountShare(cfg.Pool.AccountShare)
 	// 选号策略（pool.selection_strategy）：weighted 缺省 / round_robin / sequential。
 	p.SetStrategy(cfg.Pool.SelectionStrategy)
+	p.SetScopeSeparation(cfg.Pool.ScopeSeparation)
+	p.SetScopeAssign(cfg.Pool.ScopeAssign)
 
 	// 会话粘性路由（可配关闭）。
 	var sessRouter *session.Router
@@ -790,7 +792,7 @@ func warmModelRates(ctx context.Context, up *upstream.Client, p *pool.Pool) {
 		return
 	}
 	// CN：有可用 CN 账号才拉（与面板 models 同口径，避免无谓上游调用）。
-	if uids := p.AvailableUIDsForRealm("cn"); len(uids) > 0 {
+	if uids := p.AvailableUIDsForRealm("cn", pool.ScopeText); len(uids) > 0 {
 		if a := p.AuthByUID(uids[0]); a != nil {
 			if _, err := up.FetchModels(a); err != nil {
 				log.Printf("WARN: [upstream] warm model rates (cn): %v", err)
@@ -801,7 +803,7 @@ func warmModelRates(ctx context.Context, up *upstream.Client, p *pool.Pool) {
 	}
 	// global：独立目录端点（workbuddy.ai），倍率按 "global" 域键存储。
 	if up.GlobalEnabled && ctx.Err() == nil {
-		if uids := p.AvailableUIDsForRealm("global"); len(uids) > 0 {
+		if uids := p.AvailableUIDsForRealm("global", pool.ScopeText); len(uids) > 0 {
 			if a := p.AuthByUID(uids[0]); a != nil {
 				// FetchGlobalModelInfos 无错误返回（内部负缓存自行节流），
 				// 仅按结果条数判断是否拿到目录。
@@ -1089,6 +1091,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	}
 	// 思考档位策略热生效：改默认档 / 切换客户端优先或作用域后，下一次 chat 即按新策略。
 	up.SetEffortPolicy(effortPolicyOf(newCfg))
+	p.SetScopeSeparation(newCfg.Pool.ScopeSeparation)
+		p.SetScopeAssign(newCfg.Pool.ScopeAssign)
 	p.SetBreaker(newCfg.Pool.BreakerThreshold, newCfg.BreakerCooldownDur, newCfg.BreakerCooldownMaxD)
 	p.SetMaxInFlight(newCfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(newCfg.Pool.MaxInFlightGlobal)

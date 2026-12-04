@@ -12,7 +12,7 @@ import (
 // 单账号池里「该模型无号可服务」= 已被停车，所以直接用 ModelBlockedForRealm 观测。
 func TestNoteModelQuotaParksUntilWindowReset(t *testing.T) {
 	const model = "hy4-flash"
-	parked := func(p *Pool) bool { return p.ModelBlockedForRealm(model, "").Blocked }
+	parked := func(p *Pool) bool { return p.ModelBlockedForRealm(model, "", ScopeAny).Blocked }
 
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
@@ -34,7 +34,7 @@ func TestNoteModelQuotaParksUntilWindowReset(t *testing.T) {
 	if !parked(p) {
 		t.Fatal("达到阈值应立即停车")
 	}
-	blk := p.ModelBlockedForRealm(model, "")
+	blk := p.ModelBlockedForRealm(model, "", ScopeAny)
 	if blk.Reason != QuotaWindowReasonPrefix+"90% used" {
 		t.Fatalf("Reason=%q want %q", blk.Reason, QuotaWindowReasonPrefix+"90% used")
 	}
@@ -42,7 +42,7 @@ func TestNoteModelQuotaParksUntilWindowReset(t *testing.T) {
 		t.Fatalf("Until=%v want %v", blk.Until, reset)
 	}
 	// 只停这个模型：同号别的模型照常可用（与 6004 同口径）。
-	if p.ModelBlockedForRealm("glm-5.3", "").Blocked {
+	if p.ModelBlockedForRealm("glm-5.3", "", ScopeAny).Blocked {
 		t.Fatal("模型级停车不得波及同号其它模型")
 	}
 
@@ -51,7 +51,7 @@ func TestNoteModelQuotaParksUntilWindowReset(t *testing.T) {
 	p2.Add(&auth.Auth{UID: "u1"})
 	p2.SetModelQuotaSkipPercent(50)
 	p2.NoteModelQuota("u1", model, 60, time.Now().Add(-time.Second))
-	if p2.ModelBlockedForRealm(model, "").Blocked {
+	if p2.ModelBlockedForRealm(model, "", ScopeAny).Blocked {
 		t.Fatal("已结束的窗口不该停车")
 	}
 }

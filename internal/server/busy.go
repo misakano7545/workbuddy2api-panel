@@ -22,6 +22,7 @@ import (
 	"net/http"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/session"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 // busyLevel 取值与官方一致：idle / busy / unknown。
@@ -55,7 +56,7 @@ func (h *Handler) chatBusy(w http.ResponseWriter, r *http.Request) {
 		realm, bare := resolveModel(m)
 		lvl := busyLevelUnknown
 		if _, ok := known[bare]; ok {
-			if h.cfg.Pool != nil && h.cfg.Pool.ModelBlockedForRealm(bare, realm).Blocked {
+			if h.cfg.Pool != nil && h.cfg.Pool.ModelBlockedForRealm(bare, realm, pool.ScopeText).Blocked {
 				lvl = busyLevelBusy
 			} else {
 				lvl = busyLevelIdle

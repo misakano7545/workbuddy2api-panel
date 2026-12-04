@@ -16,41 +16,139 @@ import (
 // Pick 单一选号入口（无请求级轮换、无 realm 过滤，模型感知缺省账号级）。
 // 需要请求级轮换（tried）或分池（realm）时用 PickExcludingForRealm。
 func (p *Pool) Pick() *auth.Auth {
-	return p.pick(nil, "", "")
+	return p.pick(nil, "", "", ScopeAny)
 }
 
 // PickExcluding 同上，但跳过 tried 中的 uid（请求级轮换）。
 // 挑选策略：healthy 账号中按权重取前 5 名，再在 Top5 内按同一权重加权随机抽签，
 // 意图是打散热点，避免永远打同一个账号。
 func (p *Pool) PickExcluding(tried map[string]bool) *auth.Auth {
-	return p.pick(tried, "", "")
+	return p.pick(tried, "", "", ScopeAny)
 }
 
 // PickExcludingForModel 模型感知选号：等同 PickExcluding，但对「6004 模型级冷却中的
 // 账号」进行模型豁免——请求模型与其 trigger 模型不同时视为可用（issue #31）。
 // reqModel 为空时即普通 PickExcluding（不影响既有调用语义）。
 func (p *Pool) PickExcludingForModel(tried map[string]bool, reqModel string) *auth.Auth {
-	return p.pick(tried, reqModel, "")
+	return p.pick(tried, reqModel, "", ScopeAny)
 }
 
 // PickExcludingForRealm 模型感知 + 分池选号：候选集先按 Realm()==realm 过滤
 // （realm 空 = 不过滤，退化为 PickExcludingForModel），再按模型健康口径判定。
 // 供 handler 在 global/cn 双域下分流（global 模型请求只路由 global 账号）。
 func (p *Pool) PickExcludingForRealm(tried map[string]bool, reqModel, realm string) *auth.Auth {
-	return p.pick(tried, reqModel, realm)
+	return p.pick(tried, reqModel, realm, ScopeAny)
+}
+
+
+// PickForScope 供 server 层按请求类别选号（媒体 / 文本）。
+// 语义等同 PickScoped([]string{} 版)，省得每个调用点都写全长参数。
+func (p *Pool) PickForScope(tried map[string]bool, reqModel, realm string, scope Scope) *auth.Auth {
+	return p.pick(tried, reqModel, realm, scope)
+}
+
+// scopePredicate 返回候选过滤谓词（**调用方必须已持有 p.mu**，或用 scopePredFor 的快照版）。
+//
+// 只在开关打开且请求声明了具体 scope 时才过滤；任一条件不满足都恒真——
+// 这样关闭开关的部署与引入本特性之前行为完全一致（含 Pick() 这类内部调用）。
+func (p *Pool) scopePredicate(scope Scope) func(*entry) bool {
+	return scopePredFor(p.scopeSeparation, scope)
+}
+
+// scopePredFor 用「开关快照」构造谓词，供已持 p.mu 的 hot path 使用。
+//
+// 为什么要单独一个：pick() 全程持 p.mu，若在里面调 scopePredicate（读 p.scopeSeparation）
+// 就构成对同一把 RWMutex 的二次加锁——sync.RWMutex 不可重入，且一旦有人在等写锁就会自死锁。
+func scopePredFor(on bool, scope Scope) func(*entry) bool {
+	if !on || scope == ScopeAny {
+		return func(*entry) bool { return true }
+	}
+	return func(e *entry) bool { return e.scope.serves(scope) }
+}
+
+// SetScopeSeparation 开关号池分区（config pool.scope_separation，热生效）。
+// 关的时候不清理任何号上的 scope 标注——重新打开立刻恢复分区，不用重配。
+func (p *Pool) SetScopeSeparation(on bool) {
+	p.mu.Lock()
+	changed := p.scopeSeparation != on
+	p.scopeSeparation = on
+	p.mu.Unlock()
+	if changed {
+		p.dirty.Store(true)
+	}
+}
+
+// ScopeSeparation 报告号池分区是否打开（面板/status 用）。
+func (p *Pool) ScopeSeparation() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.scopeSeparation
+}
+
+// SetPoolScope 设置某账号的号池分区，返回该 uid 是否存在。
+// 非法值归一为空（通用）而不是报错：坏数据不该让账号从池里消失。
+func (p *Pool) SetPoolScope(uid string, scope Scope) bool {
+	norm := normalizeScope(string(scope))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	if e.scope == norm {
+		return true
+	}
+	e.scope = norm
+	p.dirty.Store(true)
+	return true
+}
+
+// SetScopeAssign 按配置批量应用 scope 标注（config pool.scope_assign，热生效）。
+//
+// 语义与 account_priority 一致：配置是唯一来源——不在表里的号一律回到「通用」，
+// 这样从配置里删掉一行就等于撤销隔离，不用另外记「哪些号曾经标过」。
+// 非法值经 normalizeScope 归一为通用（坏数据不该让账号从池里消失）。
+func (p *Pool) SetScopeAssign(assign map[string]string) {
+	norm := make(map[string]Scope, len(assign))
+	for uid, v := range assign {
+		norm[uid] = normalizeScope(v)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.scopeAssign = norm
+	apply := func(m map[string]*entry) {
+		for uid, e := range m {
+			want := norm[uid] // 不在表里 → 零值 ScopeAny
+			if e.scope == want {
+				continue
+			}
+			e.scope = want
+			p.dirty.Store(true)
+		}
+	}
+	apply(p.byUID)
+	// parked 也要一起刷新：账号文件被移走期间配置文件改了 scope，复活时
+	// 若沿用旧值，就会出现「byUID 以配置为准、parked 以 state.json 为准」的双源裂缝。
+	apply(p.parked)
 }
 
 // pick 在 healthy 候选集中按权重加权随机选出账号，并记录 lastUsed（防并发撞号）。
 // reqModel 非空时把健康口径换成 healthyForModel（6004 模型豁免生效）。
 // realm 非空时候选过滤叠加 Realm()==realm 谓词（分池选号域）。
-func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
+// scope 非空且号池分区开关打开时再叠加 scope 谓词（见 scopePredicate）。
+func (p *Pool) pick(tried map[string]bool, reqModel, realm string, scope Scope) *auth.Auth {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
 	realmOK := func(e *entry) bool { return realm == "" || e.a.Realm() == realm }
+	// scopeOK 号池分区谓词：开关关闭或请求为 ScopeAny 时恒真（零回归）。
+	// 快照读开关（本函数已持 p.mu，不能再调会读锁的 scopePredicate）。
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	// 不健康 / 在途占满 / 保留积分停牌：都不接单（判据统一在 Pool.selectable；
 	// reqModel 非空时用 healthyForModel 口径）。
-	selectableOf := func(e *entry) bool { return realmOK(e) && p.selectable(e, now, reqModel) }
+	selectableOf := func(e *entry) bool {
+		return realmOK(e) && scopeOK(e) && p.selectable(e, now, reqModel)
+	}
 	// floorBlocked 积分保底拦截判定（实现在 floorBlockedForRealmModel，与粘性路径共用）：
 	// 触底 + 收费（本地实测台账 或 上游目录倍率）即拦；免费/未知倍率不受限。
 	floorBlocked := func(e *entry) bool { return p.floorBlockedForRealmModel(e, reqModel, realm, now) }
@@ -85,7 +183,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 	if len(cands) == 0 {
 		// 全冷却兜底：无 healthy 候选时，从冷却账号里选 until 最早到期的一个
 		// （熔断/冷却共用 expiry 口径，取较早截止者）。禁用的账号永不参与兜底。
-		return p.pickEarliestExpiryLocked(tried, now, realm, reqModel)
+		return p.pickEarliestExpiryLocked(tried, now, realm, reqModel, scope)
 	}
 	// 账号优先级（issue #62）：配了优先级的号构成「先烧层」，层内有号可用时其余号一律
 	// 不接单——「优先消耗某个账号的余额」是一条硬语义，加权排序做不到（排序只改抽签
@@ -371,7 +469,7 @@ func (p *Pool) exclusiveBlockedForRealmModel(e *entry, model, realm string) bool
 // 这里，若兜底不看保底，触底号会被「捞回来」继续接收费模型——表现为同一条
 // floor WARN 反复刷同一个号（实测：credits=1 < floor=150 仍持续中选）。
 // 兜底是**最后一道**选号路径，保底在它之前挡不住就等于没挡。
-func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, realm, model string) *auth.Auth {
+func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, realm, model string, scope Scope) *auth.Auth {
 	var best *entry
 	for uid, e := range p.byUID {
 		if tried != nil && tried[uid] {
@@ -379,6 +477,11 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		}
 		if realm != "" && e.a.Realm() != realm {
 			continue // 域过滤：池内跨 realm 的冷却账号不参与本 realm 兜底
+		}
+		// 号池分区：兜底也绝不跨池。媒体请求打到文本号上正是本特性要防的连坐，
+		// 「全都冷却了」不是破例的理由——宁可回 503 让调用方稍后重试。
+		if !scopePredFor(p.scopeSeparation, scope)(e) {
+			continue
 		}
 		if e.disabled || e.paused {
 			continue // 禁用/暂停选号的账号永不参与兜底

@@ -590,6 +590,16 @@ type Config struct {
 		// 只对 6004 生效；11102/11101/普通 429/5xx 都不降级。
 		// 缺省 nil = 不降级（对老配置零影响）。
 		ModelFallback map[string]string `json:"model_fallback"`
+
+		// ScopeSeparation 号池分区开关（见 internal/pool/scope.go）。
+		// true 时按账号的 pool_scope 分派：text 号不接图片/视频/3D，media 号不接文本。
+		// 默认 false —— 打开前请先把要隔离的号显式标 scope，否则未标注的号仍是通用。
+		// 热生效（SetScopeSeparation），不进 restartRequiredFields。
+		ScopeSeparation bool `json:"scope_separation"`
+		// ScopeAssign 号池分区按 uid 指定（{"<uid>": "text"|"media"}，空值/未列出=通用）。
+		// 与 account_priority 同口径：配置文件是唯一来源，面板改它即持久化。
+		// 只在该开关打开时生效；关掉不清理标注，重新打开立刻恢复分区。
+		ScopeAssign map[string]string `json:"scope_assign"`
 	} `json:"pool"`
 
 	SessionSticky struct {

@@ -30,7 +30,7 @@ func TestModelRateCooldownsIndependentAndPersisted(t *testing.T) {
 		t.Fatalf("reload status=%+v", s)
 	}
 	for _, m := range []string{"kimi", "deepseek"} {
-		if q.PickExcludingForModel(nil, m) != nil || q.PickByUIDForModel("u1", m) != nil {
+		if q.PickExcludingForModel(nil, m) != nil || q.PickByUIDForModel("u1", m, ScopeAny) != nil {
 			t.Fatalf("%s cooldown bypassed", m)
 		}
 	}

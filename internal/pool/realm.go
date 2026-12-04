@@ -38,13 +38,19 @@ const (
 
 // AvailableUIDsForRealm 同 AvailableUIDs，但仅返回 Realm()==realm 的账号。
 // realm=="" 退化为 AvailableUIDs（现状语义）。
-func (p *Pool) AvailableUIDsForRealm(realm string) []string {
+func (p *Pool) AvailableUIDsForRealm(realm string, scope Scope) []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	// 会话粘性的可用集必须跟着分区走：否则媒体号会被绑进文本会话，
+	// 每个新会话都要被 PickByUIDForModel demote 一次（抖动 + 日志噪音）。
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	uids := make([]string, 0, len(p.byUID))
 	for uid, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if !scopeOK(e) {
 			continue
 		}
 		if !e.healthy(now) {
@@ -103,13 +109,17 @@ func (p *Pool) WeightedAvailableUIDsForModelRealm(model, realm string) []string 
 
 // AvailableUIDsForModelRealm 同 AvailableUIDsForModel，但仅返回 Realm()==realm 的账号
 // （6004 模型豁免照常生效）。realm=="" 退化为 AvailableUIDsForModel。
-func (p *Pool) AvailableUIDsForModelRealm(model, realm string) []string {
+func (p *Pool) AvailableUIDsForModelRealm(model, realm string, scope Scope) []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	uids := make([]string, 0, len(p.byUID))
 	for uid, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if !scopeOK(e) {
 			continue
 		}
 		if !e.healthyForModel(now, model) {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 // TestStatusCreditFloor /status 透出 pool 层的 credit_floor 生效值：
@@ -98,7 +99,7 @@ func TestCreditFloorAllowsFreeRequest(t *testing.T) {
 		t.Fatalf("触底号打免费模型应选到号，got %v", a)
 	}
 	// pool 层与 handler 层口径一致（避免 handler 绕过 pool 的 floor 判定）。
-	if p.PickByUIDForModel("poor", "free-model") == nil {
+	if p.PickByUIDForModel("poor", "free-model", pool.ScopeAny) == nil {
 		t.Error("粘性路径对免费模型不应被 floor 拦")
 	}
 }

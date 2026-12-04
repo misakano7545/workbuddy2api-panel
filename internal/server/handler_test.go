@@ -774,7 +774,7 @@ func TestChatSoftCoolsOnRateLimitBody(t *testing.T) {
 		t.Errorf("calls=%v want bad/good 各 1 次", calls)
 	}
 	assertModelCooling(t, p, "bad", "glm-5.2", soft)
-	if p.PickByUIDForModel("bad", "deepseek-v4.1-flash") == nil {
+	if p.PickByUIDForModel("bad", "deepseek-v4.1-flash", pool.ScopeAny) == nil {
 		t.Fatal("模型侧限流不得阻断同账号的其他模型")
 	}
 
@@ -830,10 +830,10 @@ func TestChat14003StaysModelScopedShortWindow(t *testing.T) {
 		t.Errorf("model until=%v want (0,3m]", d)
 	}
 	// 换模型立刻可用：账号本身健康。
-	if got := p.PickByUIDForModel("bad", "hy3-x"); got == nil {
+	if got := p.PickByUIDForModel("bad", "hy3-x", pool.ScopeAny); got == nil {
 		t.Error("14003 后该账号对其它模型必须仍可选")
 	}
-	if got := p.PickByUIDForModel("bad", "glm-5.2"); got != nil {
+	if got := p.PickByUIDForModel("bad", "glm-5.2", pool.ScopeAny); got != nil {
 		t.Errorf("该 (号,模型) 应被停车，不该还能选中：%+v", got)
 	}
 }
@@ -1220,10 +1220,10 @@ func TestChat14003StaysModelScoped(t *testing.T) {
 		t.Fatalf("rate-limited models=%+v, want row for deepseek-v4.1-flash", bad.RateLimitedModels)
 	}
 	// 换模型立刻可用：该号对别的模型仍健康，但对该模型被停。
-	if got := p.PickByUIDForModel("bad", "glm-5.3"); got == nil {
+	if got := p.PickByUIDForModel("bad", "glm-5.3", pool.ScopeAny); got == nil {
 		t.Error("14003 后该账号对其它模型必须仍可选")
 	}
-	if got := p.PickByUIDForModel("bad", "deepseek-v4.1-flash"); got != nil {
+	if got := p.PickByUIDForModel("bad", "deepseek-v4.1-flash", pool.ScopeAny); got != nil {
 		t.Errorf("该 (号,模型) 应被停车，不该还能选中：%+v", got)
 	}
 }
@@ -1376,7 +1376,7 @@ func TestChatModelForbiddenByAccountTypeReturns400(t *testing.T) {
 	if !strings.Contains(resp.Error.Message, "11158") {
 		t.Errorf("响应应透传上游 11158 原文: %q", resp.Error.Message)
 	}
-	if st := p.ModelBlockedForRealm("gpt-5.6-sol", "global"); !st.Blocked || st.Count != 1 {
+	if st := p.ModelBlockedForRealm("gpt-5.6-sol", "global", pool.ScopeAny); !st.Blocked || st.Count != 1 {
 		t.Fatalf("global 账号应写入模型级避让: %+v", st)
 	}
 }

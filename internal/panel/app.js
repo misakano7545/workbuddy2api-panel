@@ -715,6 +715,12 @@ function renderAccounts(list) {
                 : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(s.uid) + '">恢复选号</button>'
                             : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (personal ? '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额' : '退出选号，但照常保活 / 刷新额度') + '">暂停选号</button>')),
         (s.disabled ? '' : '<button class="xs ghost" data-a="disable" data-u="' + esc(s.uid) + '">禁用</button>'),
+        // 号池分区选择（issue 见 PR #325）：空 = 通用（两类请求都服务）。
+        // 固定占一槽，不随是否有值增删 —— 列宽对齐同其它动作。
+        '<select class="xs scope-sel" data-u="' + esc(s.uid) + '" title="号池分区：通用=文本与媒体都接；文本=只接对话；媒体=只接图片/视频/3D">' +
+          ['', 'text', 'media'].map(v => '<option value="' + v + '"' + ((s.pool_scope || '') === v ? ' selected' : '') + '>' +
+            (v === '' ? '通用' : v === 'text' ? '文本' : '媒体') + '</option>').join('') +
+        '</select>',
         '<button class="xs ghost" data-a="remark" data-u="' + esc(s.uid) + '" title="给这个账号起个本机备注（只存浏览器）">备注</button>',
         '<button class="xs ghost danger" data-a="remove" data-u="' + esc(s.uid) + '">移除</button>',
       ].filter(html => html !== null).map(html => html || '<span class="slot" aria-hidden="true"></span>').join('') +
@@ -6009,6 +6015,23 @@ $('accBody').addEventListener('focusin', ev => {
 });
 $('accBody').addEventListener('change', async ev => {
   const select = ev.target;
+  // 号池分区选择（PR #325）：与代理选择共用同一个委托，靠 data 属性区分。
+  // 空值 = 通用（两类请求都服务），后端 normalizeScope 会把非法值也归一成通用。
+  if (select.matches('.scope-sel')) {
+    const uid = select.dataset.u;
+    select.disabled = true;
+    try {
+      await api('accounts/' + encodeURIComponent(uid) + '/pool_scope',
+                { method: 'POST', body: JSON.stringify({ scope: select.value }) });
+      toast('号池分区已保存', 'ok');
+    } catch (e) {
+      toast('保存失败：' + e.message, 'err');
+      await loadOverview(true);   // 失败时把下拉退回服务端的真值
+    } finally {
+      select.disabled = false;
+    }
+    return;
+  }
   if (!select.matches('[data-proxy-uid]')) return;
   const uid = select.dataset.proxyUid, value = select.value;
   const hadFocus = document.activeElement === select;

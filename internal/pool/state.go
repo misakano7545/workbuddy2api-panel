@@ -520,12 +520,18 @@ func (p *Pool) AvailableUIDsForModel(model string) []string {
 // CapacityForModel reports healthy accounts for model and across the pool.
 // In-flight requests are intentionally ignored because request admission is
 // handled independently by the caller.
-func (p *Pool) CapacityForModel(model, realm string) (modelAvailable, poolAvailable int) {
+func (p *Pool) CapacityForModel(model, realm string, scope Scope) (modelAvailable, poolAvailable int) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
+	// 容量读数同样限定分区：否则媒体池的健康号会让 /v1/capacity 与告警
+	// 显示「文本还能接」，实际文本池已空。
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	now := time.Now()
 	for _, e := range p.byUID {
+		if !scopeOK(e) {
+			continue
+		}
 		if e.healthy(now) {
 			poolAvailable++
 		}
@@ -539,9 +545,11 @@ func (p *Pool) CapacityForModel(model, realm string) (modelAvailable, poolAvaila
 
 // PickByUIDForModel 同 PickByUID，但用 healthyForModel 校验：绑定号在当前模型被
 // 6004 限流时返回 nil，让调用方（handler）解绑并回落普通轮换。
+// scope 语义同 pick()：开关关闭时恒真（零回归）。
+//
 // 这是粘性能"换得动"的关键：绑定只记 uid，若只按账号级 healthy 校验，
 // 被模型级限额的号（账号整体仍健康）会被持续选中直到轮换次数耗尽。
-func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
+func (p *Pool) PickByUIDForModel(uid, model string, scope Scope) *auth.Auth {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e, ok := p.byUID[uid]
@@ -550,6 +558,12 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 	}
 	now := time.Now()
 	if !p.selectable(e, now, model) {
+		return nil
+	}
+	// 号池分区：粘性命中也要过一次谓词。媒体请求被钉在文本号上就是跨池——
+	// 这条路径完全绕过 pick() 的候选过滤，是本特性最容易漏的一处（codex review D）。
+	// 失配返回 nil，handler 侧按「当前模型不可用」同样处理（回落普通轮换）。
+	if !scopePredFor(p.scopeSeparation, scope)(e) {
 		return nil
 	}
 	// 积分保底（粘性路径）：与 pick 的 floorBlocked 同判据——触底 + 收费即拦
@@ -796,18 +810,22 @@ func (p *Pool) selectable(e *entry, now time.Time, model string) bool {
 // 不看 inFlight；ServableNow 额外叠加在途维度，与 chat 的真实可达性（Pick 会跳过 inFlightFull 账号）对齐。
 // 专供 /healthz 用，避免"全账号 healthy 但都占满"时探活误报 200 而 chat 返回 503 的口径裂缝。
 func (p *Pool) ServableNow() bool {
-	return p.ServableForRealm("")
+	return p.ServableForRealm("", ScopeAny)
 }
 
 // ServableForRealm 报告某 realm 是否可服务：存在至少一个该 realm 的 healthy 且未占满在途名额的账号。
 // 与 ServableNow 同口径（healthy 或模型豁免、排除 inFlightFull），仅叠加 Realm()==realm 谓词。
 // realm=="" 退化为 ServableNow（现状语义）。供 /healthz 按 realm 暴露 CN/global 各自可达性。
-func (p *Pool) ServableForRealm(realm string) bool {
+func (p *Pool) ServableForRealm(realm string, scope Scope) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	for _, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if !scopeOK(e) {
 			continue
 		}
 		if p.inFlightFull(e) {
@@ -902,6 +920,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		DisabledAt:           disabledAtRFC3339(e),
 		Paused:               e.paused,
 		Group:                e.group,
+		PoolScope:            e.scope.String(),
 		SuccessCount:         e.successCount,
 		ErrTotal:             e.errTotal,
 		CheckinDone:          e.lastCheckinDay == cst.Day(now),

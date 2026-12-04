@@ -31,19 +31,19 @@ func TestAvailableUIDsForRealm(t *testing.T) {
 	p := realmPool(t)
 
 	// 全部 healthy → cn 集合只有 cn1/cn2，global 集合只有 g1/g2。
-	got := p.AvailableUIDsForRealm("cn")
+	got := p.AvailableUIDsForRealm("cn", ScopeAny)
 	want := []string{"cn1", "cn2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AvailableUIDsForRealm(cn)=%v want %v", got, want)
 	}
-	got = p.AvailableUIDsForRealm("global")
+	got = p.AvailableUIDsForRealm("global", ScopeAny)
 	want = []string{"g1", "g2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AvailableUIDsForRealm(global)=%v want %v", got, want)
 	}
 
 	// realm=="" 退化为现状（等价 AvailableUIDs：全部 healthy）。
-	got = p.AvailableUIDsForRealm("")
+	got = p.AvailableUIDsForRealm("", ScopeAny)
 	want = []string{"cn1", "cn2", "g1", "g2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AvailableUIDsForRealm()=%v want %v", got, want)
@@ -56,17 +56,17 @@ func TestAvailableUIDsForModelRealm(t *testing.T) {
 	// 但 cn 集合至少还保底 cn-2；global 集合不受 cn 冷却影响。
 	p.CooldownSoftForModel("cn1", 10*time.Minute, time.Now().Add(30*time.Minute), "glm-5.2", "model 6004")
 
-	got := p.AvailableUIDsForModelRealm("glm-5.2", "cn")
+	got := p.AvailableUIDsForModelRealm("glm-5.2", "cn", ScopeAny)
 	if len(got) != 1 || got[0] != "cn2" {
 		t.Errorf("AvailableUIDsForModelRealm(glm-5.2,cn)=%v want [cn2]", got)
 	}
-	got = p.AvailableUIDsForModelRealm("glm-5.2", "global")
+	got = p.AvailableUIDsForModelRealm("glm-5.2", "global", ScopeAny)
 	want := []string{"g1", "g2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AvailableUIDsForModelRealm(glm-5.2,global)=%v want %v", got, want)
 	}
 	// realm=="" → 等价 AvailableUIDsForModel（模型豁免照常：cn1 仍被该模型冷却排除）。
-	got = p.AvailableUIDsForModelRealm("glm-5.2", "")
+	got = p.AvailableUIDsForModelRealm("glm-5.2", "", ScopeAny)
 	want = []string{"cn2", "g1", "g2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AvailableUIDsForModelRealm(glm-5.2)=%v want %v", got, want)
