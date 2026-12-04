@@ -14,6 +14,7 @@ package scheduler
 import (
 	"context"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
@@ -25,6 +26,9 @@ const (
 	// quotaScanGap 同一轮内两条线之间的间隔。串行 + 间隔：扫描是后台行为，不该
 	// 和真实请求抢上游，也不该在日志里连成一片。
 	quotaScanGap = 1 * time.Second
+	// quotaScanBatchPause 扫过一批之后的冷却。比 idle 短（说明还有活要干），
+	// 但绝不是 0：同一轮里可能还有别的到期线，立刻回去等于把上游打穿。
+	quotaScanBatchPause = 30 * time.Second
 	// quotaScanIdle 没有到期线时的巡检间隔。到期时刻精确到秒没意义（周期以小时
 	// 计），用固定间隔轮询足够，也免得为它维护一套「最近到期」索引。
 	quotaScanIdle = 5 * time.Minute
@@ -43,10 +47,15 @@ func (s *Scheduler) StartQuotaScan(ctx context.Context) {
 	go func() {
 		for {
 			n := s.RunQuotaScanOnce(ctx)
+			// 不论这轮扫了多少条，都要等一会儿再进下一轮。
+			//
+			// 曾经的写法是「扫过就 continue」——那会变成死循环：一批线扫完
+			// next_due 只推到一个周期之后，但同一轮里若还有别的到期线，立刻
+			// 回去又能取到新的，于是一秒钟几百次打上游。扫描是后台旁路，
+			// 宁可慢一轮，也不能把上游打穿。
 			wait := quotaScanIdle
 			if n > 0 {
-				// 刚扫过一批，说明还有到期的线，立刻回去干活。
-				continue
+				wait = quotaScanBatchPause
 			}
 			timer := time.NewTimer(wait)
 			select {
@@ -153,8 +162,10 @@ func (s *Scheduler) probeQuotaLine(ctx context.Context, row quotascan.Row) bool 
 		return true
 	default:
 		// 网络/解析/5xx/401：**绝不写冷却**。这类失败只说明这次没问出来。
+		// detail 形如 "HTTP 401: ..."（见 fireWindowProbe）。带空格匹配而不是裸
+		// "401"，否则 body 里的 "14012" 之类会被误判成鉴权失败。
 		kind := quotascan.ResultTransient
-		if detail != "" && (contains(detail, "401") || contains(detail, "403")) {
+		if strings.Contains(detail, "HTTP 401") || strings.Contains(detail, "HTTP 403") {
 			kind = quotascan.ResultDenied
 		}
 		rec.Record(row.UID, row.Model, kind, detail, time.Time{})
@@ -162,18 +173,6 @@ func (s *Scheduler) probeQuotaLine(ctx context.Context, row quotascan.Row) bool 
 	}
 }
 
-// contains 小工具：避免为一次子串判断引入 strings 依赖或写内联循环。
-func contains(s, sub string) bool {
-	if len(sub) == 0 || len(s) < len(sub) {
-		return false
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}
 
 // SetQuotaScanInterval 热改扫描周期（0 = 关闭）。仿 SetBalanceInterval。
 func (s *Scheduler) SetQuotaScanInterval(d time.Duration) {
