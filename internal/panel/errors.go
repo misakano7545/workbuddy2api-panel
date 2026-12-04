@@ -149,6 +149,10 @@ func kindOf(line string) (kind, code string, sev string) {
 			// 上游回的是 200 + finish_reason=length，链路本身成功，所以既不是 bad 也不是
 			// 上游故障——单独成一类，运维才能把「回答写到一半停了」与真正的失败分开看。
 			kind, sev = "正文截断（finish=length）", sevWarn
+		case strings.Contains(line, "工具调用流在末帧 usage 前结束"):
+			// 工具调用分片发完就没了末帧 usage：客户端拿着半截 JSON 参数只能拒跑。
+			// 链路 200，但这一回合实际没跑成——与「上游断流（已补截断终态）」分开计数。
+			kind, sev = "工具调用被剪断（无 usage）", sevWarn
 		case strings.Contains(line, "上游未给终态就结束"):
 			// 上游连接说到一半断开（无 finish_reason、无 [DONE]）。网关已补截断终态，
 			// 客户端知道被截断，但这是上游侧的真故障，值得单独一类盯。

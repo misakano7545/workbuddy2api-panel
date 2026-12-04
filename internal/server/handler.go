@@ -2458,6 +2458,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
+			// 末帧 usage 缺失 + 见过工具调用分片 = 上游把流剪在 usage 之前结束，客户端拿到的
+			// 参数可能半截（客户端侧报「action arrived cut off partway through」就是它）。
+			// 状态码仍是 200（客户端可见语义不动），但记账不能再记 success，否则这块
+			// 发生率在面板里永远是 0。
+			_, hasUsage := stats.Tokens()
 			switch {
 			case upstream.IsEmptyStreamError(sErr):
 				// 上游 200 但空流（0 有效帧）：只有「注释/心跳行已先写出、响应头已提交」
@@ -2474,6 +2479,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeInterrupted
 			case stats.SawErrorFrame():
 				st.outcome = reqlog.OutcomeStreamError
+			case stats.SawToolCalls() && !hasUsage && usageRequested(body):
+				st.outcome = reqlog.OutcomeInterrupted
+				log.Printf("WARN: [server] stream acct=%s model=%s: 工具调用流在末帧 usage 前结束（finish=%q，客户端拿到的参数可能半截）",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, stats.FinishReason())
 			default:
 				st.outcome = reqlog.OutcomeSuccess
 			}
