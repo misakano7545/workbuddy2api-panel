@@ -412,9 +412,21 @@ func (r *Router) Demote(key, uid string) bool {
 	demoted = append(demoted, uid)
 	r.entries[key] = entry{uids: demoted, lastActive: now}
 	lead := demoted[0]
+	// 新首位此刻如果本身也不可用（典型：两个暖号同时进软冷却），就别把它镜像成
+	// "该用的号"——否则 Redis 里存着一个死号，且下一个请求的 Resolve 又会把真正的
+	// 可用号提回首位再写一次，一个请求两次 SetBind，列表在 Redis 里来回抖。
+	// 内存里的顺序照常后移（无害），只是不落镜像。
+	mirror := true
+	if r.cfg.Available != nil {
+		avail := r.availableSet("")
+		if !avail[lead] {
+			mirror = false
+		}
+	}
 	r.mu.Unlock()
-	// 镜像写新首位：重启后恢复的绑定应当指向"当前该用的号"。
-	r.cfg.Store.SetBind(key, lead, r.cfg.TTL)
+	if mirror {
+		r.cfg.Store.SetBind(key, lead, r.cfg.TTL)
+	}
 	return true
 }
 
