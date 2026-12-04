@@ -1243,6 +1243,20 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		Model  string `json:"model"`
 	}
 	_ = json.Unmarshal(body, &peek)
+	if strings.TrimSpace(peek.Model) == "" {
+		// OpenAI-compatible clients sometimes omit model when only one model is
+		// configured. Fall back to the upstream "auto" router instead of sending
+		// an empty model id and turning a harmless omission into 400
+		// model_unavailable. Requests that name a model are untouched.
+		peek.Model = "auto"
+		var obj map[string]any
+		if json.Unmarshal(body, &obj) == nil {
+			obj["model"] = "auto"
+			if nb, merr := json.Marshal(obj); merr == nil {
+				body = nb
+			}
+		}
+	}
 	// 会话上下文（面板「请求事件日志」展开看）：/messages 与 /responses 都先转成
 	// chat 体再进来，所以这一处就覆盖三条入站协议。开关关时为零值 nil，不落盘。
 	if h.loadLive().RecordContext {
@@ -2567,7 +2581,19 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeStreamError
 				log.Printf("WARN: [server] stream acct=%s model=%s: empty upstream stream (200+0 frames)", logfmt.Label(acct.UID, acct.Nickname), bareModel)
 			case sErr != nil:
-				st.outcome = reqlog.OutcomeInterrupted
+				if r.Context().Err() != nil {
+					st.outcome = reqlog.OutcomeInterrupted
+				} else {
+					// Client is still here, so the upstream/egress broke the
+					// stream. Record it as a 502 observation instead of
+					// "interrupted"; do not penalize the account because a
+					// mid-stream break cannot be attributed reliably and one
+					// flaky link would otherwise degrade the whole pool.
+					st.status = http.StatusBadGateway
+					st.outcome = reqlog.OutcomeStreamError
+					log.Printf("WARN: [server] stream acct=%s model=%s: upstream stream broke after 200: %v",
+						logfmt.Label(acct.UID, acct.Nickname), bareModel, sErr)
+				}
 			case stats.SawErrorFrame():
 				st.outcome = reqlog.OutcomeStreamError
 			case stats.SawToolCalls() && !hasUsage && usageRequested(body):
