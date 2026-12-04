@@ -663,22 +663,26 @@ func main() {
 	if cfg.Schedule.WindowProbeEnabled {
 		sch.StartModelWindowProbe(ctx)
 	}
+	// 告警监视器恒建：认证审计的 Notify 也走它；Enabled=false 时 Run/Notify 都是空操作。
+	mon := alert.New(alert.Config{
+		Enabled:          cfg.Alerting.Enabled,
+		WebhookURL:       cfg.Alerting.WebhookURL,
+		Secret:           cfg.Alerting.Secret,
+		Interval:         time.Duration(cfg.Alerting.IntervalSeconds) * time.Second,
+		Timeout:          time.Duration(cfg.Alerting.TimeoutSeconds) * time.Second,
+		StartupGrace:     time.Duration(cfg.Alerting.StartupGraceSeconds) * time.Second,
+		MinHealthyCN:     cfg.Alerting.MinHealthyCN,
+		MinHealthyGlobal: cfg.Alerting.MinHealthyGlobal,
+		RecoverHealthy:   cfg.Alerting.RecoverHealthy,
+		BreakerThreshold: cfg.Alerting.BreakerThreshold,
+		ForTicks:         cfg.Alerting.ForTicks,
+		ClearTicks:       cfg.Alerting.ClearTicks,
+		SendResolve:      cfg.Alerting.SendResolve,
+	}, alertSource{pool: p, h: gw})
+	// 认证债务审计：5 分钟一次，状态变化才打日志/推送。重登、封禁、RT 失效倒计时
+	// 都从这里出，不再要求运维盯面板。
+	go authAudit(ctx, p, mon)
 	if cfg.Alerting.Enabled {
-		mon := alert.New(alert.Config{
-			Enabled:          true,
-			WebhookURL:       cfg.Alerting.WebhookURL,
-			Secret:           cfg.Alerting.Secret,
-			Interval:         time.Duration(cfg.Alerting.IntervalSeconds) * time.Second,
-			Timeout:          time.Duration(cfg.Alerting.TimeoutSeconds) * time.Second,
-			StartupGrace:     time.Duration(cfg.Alerting.StartupGraceSeconds) * time.Second,
-			MinHealthyCN:     cfg.Alerting.MinHealthyCN,
-			MinHealthyGlobal: cfg.Alerting.MinHealthyGlobal,
-			RecoverHealthy:   cfg.Alerting.RecoverHealthy,
-			BreakerThreshold: cfg.Alerting.BreakerThreshold,
-			ForTicks:         cfg.Alerting.ForTicks,
-			ClearTicks:       cfg.Alerting.ClearTicks,
-			SendResolve:      cfg.Alerting.SendResolve,
-		}, alertSource{pool: p, h: gw})
 		go mon.Run(ctx)
 		// 排程轮次结果汇总的推送出口（告警 webhook 同一条管道；未启用则只落面板日志）。
 		pn.SetNotifier(mon.Notify)
