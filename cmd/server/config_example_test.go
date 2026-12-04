@@ -71,4 +71,9 @@ func TestConfigExampleIsValid(t *testing.T) {
 	if c.Security.IPBlacklist == nil {
 		t.Error("security.ip_blacklist 示例应存在（空数组即可）")
 	}
+	// session_sticky.history_depth / max_messages（#321 / PR #322）：两个旋钮都会改变
+	// 会话粘性的行为（候选深度、超长不钉），示例里必须看得见默认值。
+	if c.SessionSticky.HistoryDepth != 3 || c.SessionSticky.MaxMessages != 0 {
+		t.Errorf("session_sticky 示例应为 history_depth=3 / max_messages=0: %+v", c.SessionSticky)
+	}
 }

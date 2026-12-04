@@ -161,7 +161,9 @@
   "session_sticky": {
     "enabled": true,
     "ttl": "30m",
-    "gc_interval": "5m"
+    "gc_interval": "5m",
+    "history_depth": 3,
+    "max_messages": 0
   },
   "admin": {
     "enabled": false,
