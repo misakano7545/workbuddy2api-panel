@@ -87,6 +87,10 @@
       "deepseek-v4-flash": 600
     },
     "idle_timeout_seconds": 300,
+    "_comment_connpool": "出站连接池按账号凭据隔离：同一上游主机下两个账号绝不共用一条 TCP/TLS（连接层身份隔离，不是性能调优）。关掉即回落单池。",
+    "conn_pool_per_credential": true,
+    "conn_pool_max_identities": 512,
+    "conn_pool_idle_seconds": 300,
     "user_agent": "",
     "client_version": "",
     "cli_version": "",
@@ -162,7 +166,13 @@
     "credit_floor": 100,
     "model_quota_skip_percent": 0,
     "reserve_credits": 10,
-    "model_fallback": {}
+    "model_fallback": {},
+    "_comment_quotascan": "主动配额扫描：真计费请求（每条线一次最小对话），默认关闭。只扫每个账号近期实测过的模型，每轮最多 quota_scan_batch 条。",
+    "quota_scan_enabled": false,
+    "quota_scan_interval_minutes": 360,
+    "quota_scan_batch": 4,
+    "quota_scan_models": [],
+    "quota_scan_max_fails": 3
   },
   "session_sticky": {
     "enabled": true,
