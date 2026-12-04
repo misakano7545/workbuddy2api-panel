@@ -17,9 +17,10 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
 	"github.com/misakano7545/workbuddy2api-panel/internal/session"
-	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 // Config 调度器依赖。
@@ -32,15 +33,23 @@ type Config struct {
 	CheckinHours []int // 默认 [9, 21]
 	// Balance 余额采样记录器（可为 nil = 不采样）。
 	// 采样动作挂在 RunBalanceRefreshNow 之后：那里已拿到新鲜余额，不额外打上游。
-	Balance        *balance.Recorder
+	Balance *balance.Recorder
 	// Tasks 任务历史记录器（可为 nil = 不记录）。见 internal/taskhist。
 	// 只记真实尝试：签到/每日活跃/旅行/成长任务/清扫的终态各一行，
 	// 门控跳过与纯读轮询不入表（否则一天下来全是噪声，真失败反而被淹）。
 	Tasks *taskhist.Store
-	TravelHours    []int // 默认 [9,21]：一趟派出 + 一趟领奖闭环
-	ActivityHours  []int // 默认 [10]
-	KeepaliveHours []int // 默认 [22]
-	GrowthHours    []int // 默认 [11]：成长任务队列（任务中心待办）每日自动跑一遍
+
+	// QuotaScan 主动配额扫描状态机（nil = 关闭）。见 internal/quotascan。
+	// 与 windowprobe 的分工：探针管「已知满了、等开窗」，扫描管「不知道满没满，去打一枪」。
+	QuotaScan           *quotascan.Recorder
+	QuotaScanModels     []string // 空 = 用每个账号近期观测到的模型
+	QuotaScanBatch      int      // 每轮最多发几条，0 = 用状态机默认
+	QuotaScanMaxFails   int      // 连续失败几次推到下一周期，0 = 默认
+	QuotaScanMaxPerAcct int      // 每账号最多扫多少个模型，0 = 默认 8
+	TravelHours         []int    // 默认 [9,21]：一趟派出 + 一趟领奖闭环
+	ActivityHours       []int    // 默认 [10]
+	KeepaliveHours      []int    // 默认 [22]
+	GrowthHours         []int    // 默认 [11]：成长任务队列（任务中心待办）每日自动跑一遍
 
 	// ExpiringSoonWindow 快过期积分窗口：签到/余额刷新查余额时，把到期时间
 	// <= now+window 的套餐余额标记为"快过期"（pool 据此做最早到期优先，见
@@ -122,6 +131,9 @@ type Scheduler struct {
 	// SetBalanceInterval 可任意时刻热改（面板保存配置）。sweepInterval 同款，用于补领清扫。
 	balanceInterval atomic.Int64
 	sweepInterval   atomic.Int64
+	// quotaScanInterval 主动配额扫描周期（纳秒，0=关闭）。与 balanceInterval 同款：
+	// 执行循环每轮读当前值，SetQuotaScanInterval 可热改。
+	quotaScanInterval atomic.Int64
 
 	// balanceJitter/sweepJitter 周期抖动比例（千分比 0-500 = 0-50%，atomic 读写）。
 	// >0 时余额刷新/补领清扫的下一轮间隔在 ±frac×interval 内随机偏移（见 humanize.go），
