@@ -174,10 +174,12 @@ func main() {
 	}
 	if cfg.SessionSticky.Enabled {
 		sessRouter = session.New(session.Config{
-			TTL:        cfg.SessionTTL,
-			GCInterval: cfg.SessionGCInterval,
-			Store:      store,
-			Available:  p.AvailableUIDs,
+			TTL:          cfg.SessionTTL,
+			GCInterval:   cfg.SessionGCInterval,
+			HistoryDepth: cfg.SessionSticky.HistoryDepth,
+			MaxMessages:  cfg.SessionSticky.MaxMessages,
+			Store:        store,
+			Available:    p.AvailableUIDs,
 			// realm 感知闭包：带前缀模型名按 realm 过滤可用账号（跨 realm 不泄漏）；
 			// 裸名走 cn（现状零回归）。闭包内部 resolveModel 剥前缀，再按 realm 过滤。
 			AvailableForModel: realmAwareAvailableForModel(p),
@@ -574,9 +576,10 @@ func main() {
 		Pool:         p,
 		Upstream:     up,
 		APIKey:       cfg.APIKey,
-		Session:      sessRouter,
-		StickyCount:  sessCount,
-		RedisMode:    redisMode,
+		Session:           sessRouter,
+		StickyCount:       sessCount,
+		StickyMaxMessages: cfg.SessionSticky.MaxMessages,
+		RedisMode:         redisMode,
 		SoftCooldown: cfg.SoftRateDur,
 		Panel:        pn,
 		Live:         live,

@@ -596,6 +596,12 @@ type Config struct {
 		Enabled    bool   `json:"enabled"`     // 默认 true
 		TTL        string `json:"ttl"`         // 会话绑定 TTL，默认 "30m"
 		GCInterval string `json:"gc_interval"` // 会话 GC 周期，默认 "5m"
+		// HistoryDepth 每个会话保留的候选账号数（MRU 列表长度），默认 3。
+		// 1 = 退回单值绑定（与引入本字段前行为一致）。见 session.Config.HistoryDepth。
+		HistoryDepth int `json:"history_depth"`
+		// MaxMessages 消息条数超过该值的请求不参与粘性绑定（池内轮换），默认 0 = 不限。
+		// 只给「超大 body 稳定复现断连」的部署用；开启后这类对话每轮 miss 前缀缓存。
+		MaxMessages int `json:"max_messages"`
 	} `json:"session_sticky"`
 
 	// Jitter 在 schedule 里。下面几段缺省关闭，旧配置行为不变。
@@ -929,6 +935,9 @@ func Default() *Config {
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
+	// 每会话保留 3 个候选号（暖号复用）；超长不钉默认关（0）。
+	c.SessionSticky.HistoryDepth = 3
+	c.SessionSticky.MaxMessages = 0
 	c.Admin.AuditFile = "./data/admin_audit.log"
 	c.Alerting.IntervalSeconds = 30
 	c.Alerting.TimeoutSeconds = 5
@@ -1387,6 +1396,13 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionGCInterval, err = time.ParseDuration(c.SessionSticky.GCInterval); err != nil {
 		return fmt.Errorf("session_sticky.gc_interval: %w", err)
+	}
+	// 负值视为「用默认」：HistoryDepth 0/负 → session.New 内取 3；MaxMessages 负 → 不限。
+	if c.SessionSticky.HistoryDepth < 0 {
+		c.SessionSticky.HistoryDepth = 0
+	}
+	if c.SessionSticky.MaxMessages < 0 {
+		c.SessionSticky.MaxMessages = 0
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {
