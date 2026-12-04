@@ -40,6 +40,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/updater"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 	"github.com/misakano7545/workbuddy2api-panel/internal/usage"
+	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
 )
 
 // appVersion 面板版本，透出到 /panel/api/overview。
@@ -306,6 +307,15 @@ func main() {
 
 	// 余额采样记录器：与 state 文件同目录（路径由 state 推出，不加配置项）。
 	// 采样动作挂在余额刷新之后（见 internal/scheduler），这里只管装配与落盘生命周期。
+	// 主动配额扫描状态机：只在开关打开时装配（真计费，必须显式 opt-in）。
+	// 路径与 state 同目录；关掉时不建实例，各调用点判 nil 即静默跳过。
+	var quotaScan *quotascan.Recorder
+	if cfg.Pool.QuotaScanEnabled {
+		quotaScan = quotascan.Open(stateSibling(cfg.StateFile, "quota_scan.json"))
+		defer quotaScan.Close()
+		log.Printf("[quotascan] 主动配额扫描已启用: %s（%s）",
+			stateSibling(cfg.StateFile, "quota_scan.json"), quotaScan.Describe())
+	}
 	balPath := stateSibling(cfg.StateFile, "balance_history.json")
 	bal := balance.New(balPath)
 	bal.Start()
@@ -322,6 +332,12 @@ func main() {
 		GrowthHours:    cfg.Schedule.GrowthHours,
 		// 余额采样记录器：挂在余额刷新之后（scheduler 内），nil = 不采样。
 		Balance: bal,
+		// 主动配额扫描：nil = 关闭。周期由 SetQuotaScanInterval 在下面设（0 = 关闭）。
+		QuotaScan:           quotaScan,
+		QuotaScanModels:     cfg.Pool.QuotaScanModels,
+		QuotaScanBatch:      cfg.Pool.QuotaScanBatch,
+		QuotaScanMaxFails:   cfg.Pool.QuotaScanMaxFails,
+		QuotaScanMaxPerAcct: 8,
 		// 快过期积分优先消耗：签到/余额刷新按此窗口分桶（issue:积分过期）。
 		ExpiringSoonWindow:  cfg.ExpiringSoonDur,
 		CheckinDisabled:     !cfg.Schedule.CheckinEnabled,
@@ -341,6 +357,13 @@ func main() {
 		// 启动补跑去重：与 state.json 同目录，重启多次只在当天补一轮。
 		RunStampFile: filepath.Join(filepath.Dir(cfg.StateFile), "task-runs.json"),
 	})
+	// 扫描周期：0 = 关闭（开关关着时也不启动）。热改走同一入口。
+	if cfg.Pool.QuotaScanEnabled {
+		sch.SetQuotaScanInterval(time.Duration(cfg.Pool.QuotaScanIntervalMinutes) * time.Minute)
+		schedulerCtx, cancelScheduler := context.WithCancel(context.Background())
+		defer cancelScheduler()
+		sch.StartQuotaScan(schedulerCtx)
+	}
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")
