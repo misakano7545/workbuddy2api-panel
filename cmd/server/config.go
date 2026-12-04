@@ -291,6 +291,10 @@ type Config struct {
 		TLSFingerprint string `json:"tls_fingerprint"`
 		// HeaderTimeoutSeconds 聊天 SSE 首字节前（响应头）上限；<=0 回落 TimeoutSeconds。
 		HeaderTimeoutSeconds int `json:"header_timeout_seconds"`
+		// ModelHeaderTimeoutSeconds 按模型覆盖首字节上限（秒）。键可带 realm: 前缀
+		// （"cn:glm-5.3-flash"）也可写裸名；命中优先于 header_timeout_seconds。
+		// 用途：慢推理模型给 600s，快模型压到 240s，坏号/坏节点更早换，不搞一刀切。
+		ModelHeaderTimeoutSeconds map[string]int `json:"model_header_timeout_seconds"`
 		// IdleTimeoutSeconds 聊天 SSE 流中空闲上限（活跃吐数据续命不掐）；<=0 回落默认 300。
 		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
 		// UserAgent 出站 User-Agent 显式覆盖（非空时全路径生效，优先于默认三段式）。
@@ -1507,6 +1511,17 @@ func (c *Config) normalize() error {
 	if c.Upstream.HeaderTimeoutSeconds <= 0 {
 		c.Upstream.HeaderTimeoutSeconds = c.Upstream.TimeoutSeconds
 	}
+	if len(c.Upstream.ModelHeaderTimeoutSeconds) > 0 {
+		clean := make(map[string]int, len(c.Upstream.ModelHeaderTimeoutSeconds))
+		for k, v := range c.Upstream.ModelHeaderTimeoutSeconds {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "" || v <= 0 || v > 3600 {
+				return fmt.Errorf("upstream.model_header_timeout_seconds[%q]: 须为 1..3600 秒", k)
+			}
+			clean[key] = v
+		}
+		c.Upstream.ModelHeaderTimeoutSeconds = clean
+	}
 	if c.Upstream.IdleTimeoutSeconds <= 0 {
 		c.Upstream.IdleTimeoutSeconds = 300
 	}
@@ -1631,6 +1646,21 @@ func (c *Config) normalize() error {
 // 悄悄按 max 跑，用户无从判断策略是否生效。thinking.model_defaults 的 val 为
 // "" 或 "inherit" 表示「不覆盖」（等价于删除该键），用于面板「恢复全局默认」；
 // val 可以是 off（该模型在网关侧固定关闭思考），全局 default_effort 不允许 off。
+// ModelHeaderTimeoutDurations 把按模型的首字节秒表转成 duration 表。
+// 键在 normalize() 里已归一为小写裸名/带前缀形式，这里直接透传。
+func (c *Config) ModelHeaderTimeoutDurations() map[string]time.Duration {
+	if len(c.Upstream.ModelHeaderTimeoutSeconds) == 0 {
+		return nil
+	}
+	out := make(map[string]time.Duration, len(c.Upstream.ModelHeaderTimeoutSeconds))
+	for k, v := range c.Upstream.ModelHeaderTimeoutSeconds {
+		if v > 0 {
+			out[k] = time.Duration(v) * time.Second
+		}
+	}
+	return out
+}
+
 func (c *Config) normalizeThinking() error {
 	c.Thinking.DefaultEffort = strings.ToLower(strings.TrimSpace(c.Thinking.DefaultEffort))
 	if c.Thinking.DefaultEffort == "" {
