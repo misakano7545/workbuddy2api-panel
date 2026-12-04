@@ -35,6 +35,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/reqlog"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 	"github.com/misakano7545/workbuddy2api-panel/internal/usage"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 // defaultImageModel 请求未带 model 时的缺省图像模型（国内版；realm 由前缀决定）。
@@ -133,7 +134,7 @@ func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
 	tried := map[string]bool{}
 	var lastErr error
 	for attempt := 0; attempt < imageAttempts; attempt++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, bare, realm)
+		a := h.cfg.Pool.PickForScope(tried, bare, realm, pool.ScopeMedia)
 		if a == nil {
 			break
 		}
@@ -265,7 +266,7 @@ func (h *Handler) imageGenerate(ctx context.Context, req map[string]any) ([]byte
 			lastErr = err
 			break
 		}
-		a := h.cfg.Pool.PickExcludingForRealm(tried, bare, realm)
+		a := h.cfg.Pool.PickForScope(tried, bare, realm, pool.ScopeMedia)
 		if a == nil {
 			break
 		}

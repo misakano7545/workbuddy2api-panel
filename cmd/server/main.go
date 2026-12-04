@@ -165,6 +165,8 @@ func main() {
 	p.SetAccountShare(cfg.Pool.AccountShare)
 	// 选号策略（pool.selection_strategy）：weighted 缺省 / round_robin / sequential。
 	p.SetStrategy(cfg.Pool.SelectionStrategy)
+	p.SetScopeSeparation(cfg.Pool.ScopeSeparation)
+	p.SetScopeAssign(cfg.Pool.ScopeAssign)
 
 	// 会话粘性路由（可配关闭）。
 	var sessRouter *session.Router
@@ -1089,6 +1091,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	}
 	// 思考档位策略热生效：改默认档 / 切换客户端优先或作用域后，下一次 chat 即按新策略。
 	up.SetEffortPolicy(effortPolicyOf(newCfg))
+	p.SetScopeSeparation(newCfg.Pool.ScopeSeparation)
+		p.SetScopeAssign(newCfg.Pool.ScopeAssign)
 	p.SetBreaker(newCfg.Pool.BreakerThreshold, newCfg.BreakerCooldownDur, newCfg.BreakerCooldownMaxD)
 	p.SetMaxInFlight(newCfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(newCfg.Pool.MaxInFlightGlobal)

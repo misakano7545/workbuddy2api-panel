@@ -158,6 +158,9 @@ type Status struct {
 	// 账号本身健康，只是暂不接流量。（吸收上游 fd835df）
 	Paused          bool      `json:"paused,omitempty"`
 	Group           string    `json:"group,omitempty"` // 运维分组标签（空 = 未分组），见 entry.group
+	// PoolScope 号池分区（text / media / 空=通用），见 scope.go。
+	// 只在 pool.scope_separation 打开时影响选号；透出来是为了让开关自证生效。
+	PoolScope string `json:"pool_scope,omitempty"`
 	SuccessCount    int64     `json:"success_count,omitempty"`
 	ErrTotal        int64     `json:"err_total,omitempty"`
 	LastSuccessTime time.Time `json:"last_success,omitempty"`
@@ -292,6 +295,9 @@ type entry struct {
 	// group 运维自定义分组标签（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权，
 	// 只用于面板按组筛选与组内批量操作）。空 = 未分组。持久化（state.json）。
 	group  string
+	// scope 号池分区（见 scope.go）。空 = 通用（两类都服务）。持久化（state.json）。
+	// 只在「号池分区」开关打开时参与选号谓词；关闭时完全忽略。
+	scope Scope
 	reason string
 	// 模型规则（面板「模型规则」页）：一批模型的黑/白名单，挂到账号上即刻影响选号。
 	// ruleIDs 是持久化的引用（落 state.json）；*Deny/*Allow 是 recomputeRulesLocked
@@ -612,6 +618,10 @@ type stateAccount struct {
 	Disabled         bool    `json:"disabled"`
 	Paused           bool    `json:"paused,omitempty"`
 	Group            string  `json:"group,omitempty"`
+	// PoolScope 号池分区（text/media/空=通用）。持久化在 state.json 而不是账号文件：
+	// 账号文件的三种形态（嵌套/扁平/$wbEncrypted）都会在 token 刷新时被客户端或
+	// SaveAtomic 整体重写，多一个键随时可能被洗掉。
+	PoolScope Scope `json:"pool_scope,omitempty"`
 	// ModelRules 该账号挂的模型规则 id（持久化；规则本体在 stateFile.ModelRules）。
 	ModelRules   []string  `json:"model_rules,omitempty"`
 	Reason       string    `json:"reason,omitempty"`

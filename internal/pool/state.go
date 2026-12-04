@@ -902,6 +902,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		DisabledAt:           disabledAtRFC3339(e),
 		Paused:               e.paused,
 		Group:                e.group,
+		PoolScope:            e.scope.String(),
 		SuccessCount:         e.successCount,
 		ErrTotal:             e.errTotal,
 		CheckinDone:          e.lastCheckinDay == cst.Day(now),
