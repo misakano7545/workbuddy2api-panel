@@ -42,7 +42,7 @@ func TestSoftRatePolicyIsolatesEveryResponseForm(t *testing.T) {
 			h := NewHandler(Config{Pool: p, SoftCooldown: time.Minute})
 			h.applyErrorPolicy("u1", upstream.ErrSoftRate, tc.body, "kimi-k3.1-pro", &upstream.Error{RetryAfter: tc.retry})
 			assertModelCooling(t, p, "u1", "kimi-k3.1-pro", tc.want)
-			if p.PickByUIDForModel("u1", "deepseek-v4.1-flash") == nil {
+			if p.PickByUIDForModel("u1", "deepseek-v4.1-flash", pool.ScopeAny) == nil {
 				t.Fatal("unrelated model must remain selectable through sticky path")
 			}
 			if p.PickExcludingForModel(nil, "kimi-k3.1-pro") != nil {

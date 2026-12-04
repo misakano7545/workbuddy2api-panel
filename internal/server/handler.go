@@ -1803,7 +1803,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if quotaExcluded[stickyUID] {
 				unbindSticky()
 			} else {
-				acct = h.cfg.Pool.PickByUIDForModel(stickyUID, curModel)
+				// 主 chat 路径是文本请求：粘性命中也要过 scope 谓词（媒体号若被误绑到 
+				// 这条会话上，此处返回 nil，下面走 demoteSticky 回落轮换）。
+				acct = h.cfg.Pool.PickByUIDForModel(stickyUID, curModel, pool.ScopeText)
 			}
 			if !accountBudgetSpent && (acct == nil || (realm != "" && acct.Realm() != realm)) {
 				// 粘性号在当前模型不可用（冷却/占满/该模型被 6004 限额）或 realm 不符 → 解绑，

@@ -539,9 +539,11 @@ func (p *Pool) CapacityForModel(model, realm string) (modelAvailable, poolAvaila
 
 // PickByUIDForModel 同 PickByUID，但用 healthyForModel 校验：绑定号在当前模型被
 // 6004 限流时返回 nil，让调用方（handler）解绑并回落普通轮换。
+// scope 语义同 pick()：开关关闭时恒真（零回归）。
+//
 // 这是粘性能"换得动"的关键：绑定只记 uid，若只按账号级 healthy 校验，
 // 被模型级限额的号（账号整体仍健康）会被持续选中直到轮换次数耗尽。
-func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
+func (p *Pool) PickByUIDForModel(uid, model string, scope Scope) *auth.Auth {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e, ok := p.byUID[uid]
@@ -550,6 +552,12 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 	}
 	now := time.Now()
 	if !p.selectable(e, now, model) {
+		return nil
+	}
+	// 号池分区：粘性命中也要过一次谓词。媒体请求被钉在文本号上就是跨池——
+	// 这条路径完全绕过 pick() 的候选过滤，是本特性最容易漏的一处（codex review D）。
+	// 失配返回 nil，handler 侧按「当前模型不可用」同样处理（回落普通轮换）。
+	if !scopePredFor(p.scopeSeparation, scope)(e) {
 		return nil
 	}
 	// 积分保底（粘性路径）：与 pick 的 floorBlocked 同判据——触底 + 收费即拦
