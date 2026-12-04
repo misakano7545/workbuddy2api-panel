@@ -47,16 +47,6 @@ func (p *Pool) PickForScope(tried map[string]bool, reqModel, realm string, scope
 	return p.pick(tried, reqModel, realm, scope)
 }
 
-// PickScoped 号池分区感知选号（scope 语义见 scope.go）。
-//
-// 分区开关关闭时 scope 被完全忽略（与 PickExcludingForRealm 逐字节一致）；
-// 打开后候选集只保留「能服务该 scope」的号，且**不跨 scope 兜底**——包括下方
-// 「全部冷却」那条路。跨池兜底会让隔离形同虚设：媒体请求打到文本号上，正是
-// 这个特性要防的连坐。
-func (p *Pool) PickScoped(tried map[string]bool, reqModel, realm string, scope Scope) *auth.Auth {
-	return p.pick(tried, reqModel, realm, scope)
-}
-
 // scopePredicate 返回候选过滤谓词（**调用方必须已持有 p.mu**，或用 scopePredFor 的快照版）。
 //
 // 只在开关打开且请求声明了具体 scope 时才过滤；任一条件不满足都恒真——
@@ -125,14 +115,21 @@ func (p *Pool) SetScopeAssign(assign map[string]string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for uid, e := range p.byUID {
-		want := norm[uid] // 不在表里 → 零值 ScopeAny
-		if e.scope == want {
-			continue
+	p.scopeAssign = norm
+	apply := func(m map[string]*entry) {
+		for uid, e := range m {
+			want := norm[uid] // 不在表里 → 零值 ScopeAny
+			if e.scope == want {
+				continue
+			}
+			e.scope = want
+			p.dirty.Store(true)
 		}
-		e.scope = want
-		p.dirty.Store(true)
 	}
+	apply(p.byUID)
+	// parked 也要一起刷新：账号文件被移走期间配置文件改了 scope，复活时
+	// 若沿用旧值，就会出现「byUID 以配置为准、parked 以 state.json 为准」的双源裂缝。
+	apply(p.parked)
 }
 
 // pick 在 healthy 候选集中按权重加权随机选出账号，并记录 lastUsed（防并发撞号）。

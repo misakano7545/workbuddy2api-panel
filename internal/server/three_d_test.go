@@ -17,6 +17,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 	"github.com/misakano7545/workbuddy2api-panel/internal/usage"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 // threeDFakeClient 带临时凭证的假上游（没有凭证的用例直接用 videoFake.client()）。
@@ -161,7 +162,7 @@ func TestThreeDAutoCredentialRESTAndFailureIsolation(t *testing.T) {
 	if f.count(threeDProxyPathForTest) != 2 {
 		t.Fatalf("upstream calls=%d", f.count(threeDProxyPathForTest))
 	}
-	available := len(p.AvailableUIDsForRealm("cn"))
+	available := len(p.AvailableUIDsForRealm("cn", pool.ScopeAny))
 	h.cfg.Upstream.ThreeDCredential = upstream.NewAutoThreeDCredentials(func(context.Context, *auth.Auth) (string, time.Time, error) {
 		fetchCalls++
 		return "", time.Time{}, fmt.Errorf("%w: fake Bearer oauth-secret", upstream.ErrThreeDNoCredential)
@@ -170,7 +171,7 @@ func TestThreeDAutoCredentialRESTAndFailureIsolation(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || f.count(threeDProxyPathForTest) != 2 || fetchCalls != 2 {
 		t.Fatalf("credential failure code=%d upstream=%d fetch=%d", rec.Code, f.count(threeDProxyPathForTest), fetchCalls)
 	}
-	if len(p.AvailableUIDsForRealm("cn")) != available {
+	if len(p.AvailableUIDsForRealm("cn", pool.ScopeAny)) != available {
 		t.Fatal("credential failure cooled or rotated the account")
 	}
 	combined := rec.Body.String() + logBuf.String()
@@ -531,7 +532,7 @@ func TestThreeDProbe429PausesWithoutCoolingAccounts(t *testing.T) {
 		Pool: p, Upstream: threeDFakeClient(f, map[string]string{"*": "ck_t_test"}),
 		ThreeDEnabled: true,
 	})
-	avail := len(p.AvailableUIDsForRealm("cn"))
+	avail := len(p.AvailableUIDsForRealm("cn", pool.ScopeAny))
 
 	if r := threeDQuery(t, h, "ghost-429"); r.Code != http.StatusTooManyRequests {
 		t.Fatalf("code=%d want 429 body=%s", r.Code, r.Body)
@@ -539,7 +540,7 @@ func TestThreeDProbe429PausesWithoutCoolingAccounts(t *testing.T) {
 	if n := f.count(threeDProxyPathForTest); n != 1 {
 		t.Fatalf("遇到限流应立即停手，实际探测 %d 次", n)
 	}
-	if n := len(p.AvailableUIDsForRealm("cn")); n != avail {
+	if n := len(p.AvailableUIDsForRealm("cn", pool.ScopeAny)); n != avail {
 		t.Errorf("探测 429 不该让账号进冷却：可用 %d → %d", avail, n)
 	}
 	threeDQuery(t, h, "ghost-other")

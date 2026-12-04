@@ -34,6 +34,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 type fetchRequest struct {
@@ -93,7 +94,7 @@ func (h *Handler) fetch(w http.ResponseWriter, r *http.Request) {
 		if realm == "global" {
 			alt = "cn"
 		}
-		if h.cfg.Pool.ServableForRealm(alt) {
+		if h.cfg.Pool.ServableForRealm(alt, pool.ScopeText) {
 			log.Printf("fetch realm=%s: 域名被上游路由策略拒绝（15021），改试 %s 域", realm, alt)
 			lastErr, handled = h.fetchInRealm(w, r, target, alt, tried)
 			if handled {
@@ -130,7 +131,7 @@ func (h *Handler) fetch(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) fetchInRealm(w http.ResponseWriter, r *http.Request, target, realm string, tried map[string]bool) (error, bool) {
 	var lastErr error
 	for attempt := 0; attempt < searchAttempts; attempt++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, "", realm)
+		a := h.cfg.Pool.PickForScope(tried, "", realm, pool.ScopeText)
 		if a == nil {
 			break
 		}

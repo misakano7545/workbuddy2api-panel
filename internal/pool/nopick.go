@@ -36,13 +36,19 @@ func (n NoPick) String() string {
 // 判据顺序必须与 pick 一致，否则「选不到」与「归到哪一类」会自相矛盾：
 // disabled/paused → 在途占满 → 保留积分 → 规则拒绝 → 健康（模型感知）→ 积分保底 → 可选。
 // 规则单列出来是因为它与冷却的处置完全相反：冷却会自愈，规则不会，且规则是运维自己的意图。
-func (p *Pool) NoPickForRealm(model, realm string, tried map[string]bool) NoPick {
+func (p *Pool) NoPickForRealm(model, realm string, tried map[string]bool, scope Scope) NoPick {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	// 计数口径必须跟着分区走：否则文本池全空时会把「本分区没号」误报成
+	// pool_busy/429，而真实原因是媒体号不该接这一单（应为 503）。
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	var n NoPick
 	for uid, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if !scopeOK(e) {
 			continue
 		}
 		n.Total++

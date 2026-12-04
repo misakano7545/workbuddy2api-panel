@@ -467,13 +467,13 @@ type ModelBlockStatus struct {
 // 口径必须与选号一致：用 modelCooled 而非直接查 map，这样 AuditOnly 条目
 // （只审计不拦截）不会被误报成阻塞。
 func (p *Pool) ModelBlocked(model string) ModelBlockStatus {
-	return p.ModelBlockedForRealm(model, "")
+	return p.ModelBlockedForRealm(model, "", ScopeAny)
 }
 
 // ModelBlockedForRealm 与 ModelBlocked 同口径，但只统计指定 realm 的可选账号。
 // 模型请求已按 realm 分池时（如 global:gpt-5.6-sol 只走 global 账号），另一域的
 // 未冷却账号不构成“还能服务”的证明，否则会把本域全锁误报成 no_healthy_account。
-func (p *Pool) ModelBlockedForRealm(model, realm string) ModelBlockStatus {
+func (p *Pool) ModelBlockedForRealm(model, realm string, scope Scope) ModelBlockStatus {
 	if model == "" {
 		return ModelBlockStatus{}
 	}
@@ -481,8 +481,14 @@ func (p *Pool) ModelBlockedForRealm(model, realm string) ModelBlockStatus {
 	defer p.mu.Unlock()
 	now := time.Now()
 
+	// 「还有号能服务该模型」的证明必须限定在同一分区内：媒体池健康的号
+	// 掩盖不了文本池被 6004 全锁的事实。
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	var st ModelBlockStatus
 	for _, e := range p.byUID {
+		if !scopeOK(e) {
+			continue
+		}
 		// 命中 realm 之外的账号、以及禁用/暂停号，都不构成「还能服务」的证明：
 		// realm 分池后另一域的健康号掩盖不了本域全锁。
 		if realm != "" && e.a.Realm() != realm {

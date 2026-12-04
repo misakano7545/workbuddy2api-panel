@@ -18,6 +18,9 @@ type Pool struct {
 	// scopeSeparation 号池分区开关（config pool.scope_separation，热生效）。
 	// false = 忽略一切 scope，行为与引入本特性之前逐字节一致。
 	scopeSeparation bool
+	// scopeAssign 配置给的 uid→scope 映射（原样保留）。新账号入池时按它初始化，
+	// 否则「配置里已标 scope 的号」在入池那一刻会先用通用口径服务一轮请求。
+	scopeAssign map[string]Scope
 	// rules 模型规则表（id → 规则）。面板「模型规则」页维护，随 state.json 落盘。
 	rules map[string]ModelRule
 	// parked 被账号目录热重载移出池的条目（uid → 原条目，见 ParkMany）。文件回来时原样复活，
@@ -629,7 +632,7 @@ func (p *Pool) upsertLocked(a *auth.Auth) {
 		p.dirty.Store(true)
 		return
 	}
-	p.byUID[a.UID] = &entry{a: a}
+	p.byUID[a.UID] = &entry{a: a, scope: p.scopeAssign[a.UID]}
 }
 
 // maxParked 暂存条目上限：外部脚本反复轮换大批账号时不让内存无界增长；满了就不再暂存（照旧删）。

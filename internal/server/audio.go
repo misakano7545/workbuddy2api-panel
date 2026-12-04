@@ -31,6 +31,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/reqlog"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 )
 
 // audioAttempts 失败换号上限（与 search/embeddings 同量级）。
@@ -141,7 +142,7 @@ func (h *Handler) speech(w http.ResponseWriter, r *http.Request) {
 	tried := map[string]bool{}
 	var lastErr error
 	for attempt := 0; attempt < audioAttempts; attempt++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, "", realm)
+		a := h.cfg.Pool.PickForScope(tried, "", realm, pool.ScopeText)
 		if a == nil {
 			break
 		}
@@ -260,7 +261,7 @@ func (h *Handler) transcriptions(w http.ResponseWriter, r *http.Request) {
 	tried := map[string]bool{}
 	var lastErr error
 	for attempt := 0; attempt < audioAttempts; attempt++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, "", realm)
+		a := h.cfg.Pool.PickForScope(tried, "", realm, pool.ScopeText)
 		if a == nil {
 			break
 		}

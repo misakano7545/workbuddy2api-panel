@@ -93,14 +93,14 @@ func TestCapacityCountsHealthyModelAccountsWithoutInFlightFiltering(t *testing.T
 	if rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("capacity must not be stored in shared caches")
 	}
-	otherModel, all := p.CapacityForModel("other-model", "cn")
+	otherModel, all := p.CapacityForModel("other-model", "cn", pool.ScopeAny)
 	if otherModel != 4 || all != 4 {
 		t.Fatalf("other model capacity=%d pool=%d want 4/4", otherModel, all)
 	}
 	for _, uid := range []string{"available", "model-off", "model-cooling", "in-flight-full"} {
 		p.Pause(uid)
 	}
-	model, all := p.CapacityForModel("gpt-4", "cn")
+	model, all := p.CapacityForModel("gpt-4", "cn", pool.ScopeAny)
 	if model != 0 || all != 0 {
 		t.Fatalf("paused pool capacity=%d/%d want 0/0", model, all)
 	}

@@ -472,8 +472,8 @@ func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 	// realm_servable 域可服务维度：不改判活语义（存在性探活保持不变），
 	// 只新增 CN/global 各自可达性供双域部署运维观察（任一域不可用单独告警）。
 	realmServable := map[string]bool{
-		"cn":     h.cfg.Pool.ServableForRealm("cn"),
-		"global": h.cfg.Pool.ServableForRealm("global"),
+		"cn":     h.cfg.Pool.ServableForRealm("cn", pool.ScopeText),
+		"global": h.cfg.Pool.ServableForRealm("global", pool.ScopeText),
 	}
 	// 恒无鉴权（负载均衡/编排探活只需 2xx/503 语义），身份靠 service 字段 + X-Service 头双保险。
 	w.Header().Set("X-Service", ServiceName)
@@ -501,6 +501,9 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	exploreEvents, exploreLast := h.cfg.Pool.CostExploreStatus()
 	budgetUsed, budgetLimit, budgetRejected, budgetLastReject := h.budget.snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
+		// 号池分区开关：面板/运维据此判断"隔离是否真的生效"（配置改了但没重载
+		// 时，这里仍是旧值，比翻配置文件可靠）。零回归只增键。
+		"scope_separation": h.cfg.Pool.ScopeSeparation(),
 		"accounts":       h.cfg.Pool.List(),
 		"total":          total,
 		"healthy":        healthy,
@@ -590,7 +593,7 @@ func (h *Handler) capacity(w http.ResponseWriter, r *http.Request) {
 	if target, ok := h.modelAlias(realm, bareModel); ok && target != "" {
 		realm, bareModel = resolveModel(target)
 	}
-	modelAvailable, poolAvailable := h.cfg.Pool.CapacityForModel(bareModel, realm)
+	modelAvailable, poolAvailable := h.cfg.Pool.CapacityForModel(bareModel, realm, pool.ScopeText)
 	if h.hiddenModel(realm, bareModel) {
 		modelAvailable = 0
 	}
@@ -1027,7 +1030,7 @@ func (h *Handler) paidVariantEntries() []map[string]any {
 // FetchGlobalModels 共享缓存，不会触发第二次上游探测）。
 // GlobalEnabled=false 时 modelList 已不进入本分支（逃生门在调用方 gate）。
 func (h *Handler) fetchGlobalModels() ([]string, *auth.Auth) {
-	acct := h.cfg.Pool.PickExcludingForRealm(nil, "", "global")
+	acct := h.cfg.Pool.PickForScope(nil, "", "global", pool.ScopeText)
 	if acct == nil {
 		return nil, nil
 	}
@@ -1036,7 +1039,7 @@ func (h *Handler) fetchGlobalModels() ([]string, *auth.Auth) {
 
 // fetchDynamicModels 从第一个可用 CN 账号拉模型列表（含 contextWindow/maxTokens），
 // 缓存 10min。
-// 选号与 /panel/api/models 完全同口径（AvailableUIDsForRealm("cn") 首个 + AuthByUID），
+// 选号与 /panel/api/models 完全同口径（AvailableUIDsForRealm("cn", pool.ScopeText) 首个 + AuthByUID），
 // 而非 Pool.Pick()：Pick 无 realm 过滤，混合池里可能选中 global 号去打 CN 端点，
 // 表现为偶发失败/面板与 /v1/models 两套目录（PR #38 报告并给出的选号修复）。
 // 缓存 + 5min 负缓存按既有语义**保留**（#38 原案整体删除缓存被拒）：公开端点逐请求
@@ -1057,7 +1060,7 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	}
 	dynamicModelsCache.RUnlock()
 
-	uids := h.cfg.Pool.AvailableUIDsForRealm("cn")
+	uids := h.cfg.Pool.AvailableUIDsForRealm("cn", pool.ScopeText)
 	if len(uids) == 0 {
 		return nil
 	}
@@ -1761,7 +1764,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	accountTries := 0
 	accountBudgetSpent := false
 	tryPoolQuotaFallback := func(to string) bool {
-		if !poolQuotaPair(to) || !modelBlockAllQuota(h.cfg.Pool.ModelBlockedForRealm(curModel, realm)) {
+		if !poolQuotaPair(to) || !modelBlockAllQuota(h.cfg.Pool.ModelBlockedForRealm(curModel, realm, pool.ScopeText)) {
 			return false
 		}
 		log.Printf("model fallback: %s -> %s (all accounts model quota limited, realm=%s)", curModel, to, realm)
@@ -1830,7 +1833,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					pickSkip[uid] = true
 				}
 			}
-			acct = h.cfg.Pool.PickExcludingForRealm(pickSkip, curModel, realm)
+			acct = h.cfg.Pool.PickForScope(pickSkip, curModel, realm, pool.ScopeText)
 		}
 		if acct != nil {
 			// 去重表跟着当前账号走：A 试过的降级目标不能挡住 B；同一账号内
@@ -1890,7 +1893,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 一种全满；全部账号被 6004/其他上游限流挡住时也要给 429，而不是 503。
 			if tr := h.cfg.ModelLimits; tr != nil {
 				if row, ok := tr.RowOf(realm, curModel); ok && row.OnHit == ratelimit.OnHitHold {
-					blk := h.cfg.Pool.ModelBlockedForRealm(curModel, realm)
+					blk := h.cfg.Pool.ModelBlockedForRealm(curModel, realm, pool.ScopeText)
 					if row.LimitState == "locked" || blk.Blocked {
 						retry := row.RetryAfterSec
 						if retry <= 0 && !blk.Until.IsZero() {
@@ -1916,7 +1919,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 而三个号的冷却叠在一起会把间歇放大成整段黑障。
 			// 只等一次、不占在途名额；超过上限（冷却已被连续命中拉长）仍按 503 报。
 			if !busyWaited {
-				if blk := h.cfg.Pool.ModelBlockedForRealm(curModel, realm); blk.Blocked {
+				if blk := h.cfg.Pool.ModelBlockedForRealm(curModel, realm, pool.ScopeText); blk.Blocked {
 					if d := busyWaitFor(blk, time.Now(), busyWaitCap); d > 0 {
 						w := waitPast(d)
 						log.Printf("busy-wait: model=%s realm=%q %d account(s) busy, waiting %s then retry once (issue #46)", bareModel, realm, blk.Count, w.Round(time.Millisecond))
@@ -1953,8 +1956,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 两者此前都报 no_healthy_account，导致「模型不可用」被读成「号全挂了」。
 			// 在这里取一次快照，供下方错误构造区分；按 realm 统计，否则另一域的
 			// 健康号会把「本域全被模型级冷却挡住」掩盖成还有号可服务。
-			modelBlock = h.cfg.Pool.ModelBlockedForRealm(curModel, realm)
-			noPick = h.cfg.Pool.NoPickForRealm(curModel, realm, triedFor(curModel))
+			modelBlock = h.cfg.Pool.ModelBlockedForRealm(curModel, realm, pool.ScopeText)
+			noPick = h.cfg.Pool.NoPickForRealm(curModel, realm, triedFor(curModel), pool.ScopeText)
 			noPickFailed = true
 			break
 		}
@@ -2855,7 +2858,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 503 model_busy + Retry-After，走轮转耗尽却是 429 rate_limit_exceeded 且没有
 	// Retry-After（MaxRotate=1 时必现）。
 	if !modelBlock.Blocked {
-		modelBlock = h.cfg.Pool.ModelBlockedForRealm(curModel, realm)
+		modelBlock = h.cfg.Pool.ModelBlockedForRealm(curModel, realm, pool.ScopeText)
 	}
 	if ue == nil && h.cfg.Pool != nil && h.cfg.Pool.AllHardCreditForRealm(realm) {
 		// 池里一个可试的号都没有，且挡路的全是余额耗尽冷却：把笼统的「无可用账号」
@@ -3742,7 +3745,7 @@ func (h *Handler) noHealthyHint(routeModel, realm, bareModel string) string {
 	if realm == "global" {
 		other = "cn"
 	}
-	if len(h.cfg.Pool.AvailableUIDsForModelRealm(bareModel, other)) > 0 {
+	if len(h.cfg.Pool.AvailableUIDsForModelRealm(bareModel, other, pool.ScopeText)) > 0 {
 		return upstream.NoHealthyAccountHintForModel(bareModel, other)
 	}
 	return upstream.NoHealthyAccountHint()

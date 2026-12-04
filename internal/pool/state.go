@@ -520,12 +520,18 @@ func (p *Pool) AvailableUIDsForModel(model string) []string {
 // CapacityForModel reports healthy accounts for model and across the pool.
 // In-flight requests are intentionally ignored because request admission is
 // handled independently by the caller.
-func (p *Pool) CapacityForModel(model, realm string) (modelAvailable, poolAvailable int) {
+func (p *Pool) CapacityForModel(model, realm string, scope Scope) (modelAvailable, poolAvailable int) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
+	// 容量读数同样限定分区：否则媒体池的健康号会让 /v1/capacity 与告警
+	// 显示「文本还能接」，实际文本池已空。
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	now := time.Now()
 	for _, e := range p.byUID {
+		if !scopeOK(e) {
+			continue
+		}
 		if e.healthy(now) {
 			poolAvailable++
 		}
@@ -804,18 +810,22 @@ func (p *Pool) selectable(e *entry, now time.Time, model string) bool {
 // 不看 inFlight；ServableNow 额外叠加在途维度，与 chat 的真实可达性（Pick 会跳过 inFlightFull 账号）对齐。
 // 专供 /healthz 用，避免"全账号 healthy 但都占满"时探活误报 200 而 chat 返回 503 的口径裂缝。
 func (p *Pool) ServableNow() bool {
-	return p.ServableForRealm("")
+	return p.ServableForRealm("", ScopeAny)
 }
 
 // ServableForRealm 报告某 realm 是否可服务：存在至少一个该 realm 的 healthy 且未占满在途名额的账号。
 // 与 ServableNow 同口径（healthy 或模型豁免、排除 inFlightFull），仅叠加 Realm()==realm 谓词。
 // realm=="" 退化为 ServableNow（现状语义）。供 /healthz 按 realm 暴露 CN/global 各自可达性。
-func (p *Pool) ServableForRealm(realm string) bool {
+func (p *Pool) ServableForRealm(realm string, scope Scope) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	scopeOK := scopePredFor(p.scopeSeparation, scope)
 	for _, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if !scopeOK(e) {
 			continue
 		}
 		if p.inFlightFull(e) {

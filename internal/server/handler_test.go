@@ -1376,7 +1376,7 @@ func TestChatModelForbiddenByAccountTypeReturns400(t *testing.T) {
 	if !strings.Contains(resp.Error.Message, "11158") {
 		t.Errorf("响应应透传上游 11158 原文: %q", resp.Error.Message)
 	}
-	if st := p.ModelBlockedForRealm("gpt-5.6-sol", "global"); !st.Blocked || st.Count != 1 {
+	if st := p.ModelBlockedForRealm("gpt-5.6-sol", "global", pool.ScopeAny); !st.Blocked || st.Count != 1 {
 		t.Fatalf("global 账号应写入模型级避让: %+v", st)
 	}
 }
