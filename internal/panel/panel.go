@@ -318,6 +318,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/resume", p.accountResume)
 	// 账号分组标签（issue #159）：纯管理维度，落 state.json，供面板按组筛选与组内批量。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/group", p.accountGroup)
+	// 号池分区（文本 / 媒体）：本机路由策略，落 state.json，不写账号文件。
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/pool_scope", p.accountPoolScope)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.accountCheckin)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.accountBalance)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.accountRemove)
@@ -1198,6 +1200,36 @@ func (p *Panel) accountResume(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("panel: resume uid=%s（恢复参与选号）", uid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// accountPoolScope 设置账号的号池分区（body: {"scope":"text"|"media"|""}，空串 = 通用）。
+//
+// 语义与 pool.scope_assign 配置一致，只是从面板改。落 state.json（entry.PoolScope），
+// 不写账号文件——分区是本机路由策略，不是账号属性。
+// 开关（pool.scope_separation）关着时也能设置，只是不生效：先把号标好再开开关，
+// 比「开关一开就全池乱套」安全。
+func (p *Panel) accountPoolScope(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	var req struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if !p.cfg.Pool.SetPoolScope(uid, pool.Scope(req.Scope)) {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	scope := ""
+	if st, ok := p.cfg.Pool.Status(uid); ok {
+		scope = st.PoolScope
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"pool_scope":       scope,
+		"scope_separation": p.cfg.Pool.ScopeSeparation(),
+	})
 }
 
 // accountGroup 设置 / 清除账号分组标签（body: {"group":"..."}，空串 = 取消分组）。
