@@ -60,14 +60,17 @@ func TestAuthSummaryCounts(t *testing.T) {
 	// 1 个 RT 已死、AT 还剩 5 天 → 进 7d，不进 3d
 	p.Add(&auth.Auth{UID: "renewdead", ExpiresAt: now.Add(5 * 24 * time.Hour).Unix()})
 	p.MarkRenewDead("renewdead")
+	p.SetCredits("renewdead", 1000, 0) // 排除额度分层干扰
 
 	// 1 个 RT 已死、AT 还剩 2 天 → 7d 和 3d 都进
 	p.Add(&auth.Auth{UID: "renewdead3d", ExpiresAt: now.Add(2 * 24 * time.Hour).Unix()})
 	p.MarkRenewDead("renewdead3d")
+	p.SetCredits("renewdead3d", 1000, 0)
 
 	// 1 个未禁用但累计了 401
 	p.Add(&auth.Auth{UID: "session"})
 	p.NoteSessionDead("session")
+	p.SetCredits("session", 1000, 0)
 
 	// 额度分层：0 分 / 49 分 / 50 分
 	p.Add(&auth.Auth{UID: "zero"})
@@ -97,7 +100,7 @@ func TestAuthSummaryCounts(t *testing.T) {
 		t.Errorf("session_dead=%d want 1", s.SessionDead)
 	}
 	if s.ZeroCredit != 1 {
-		t.Errorf("zero_credit=%d want 1", s.ZeroCredit)
+		t.Errorf("zero_credit=%d want 1（只有显式 0 分那个）", s.ZeroCredit)
 	}
 	if s.LowCredit != 1 {
 		t.Errorf("low_credit=%d want 1 (49 分算低分，50 分不算)", s.LowCredit)
