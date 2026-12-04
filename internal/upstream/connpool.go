@@ -73,8 +73,8 @@ type credPools struct {
 
 // 派生池的空闲预算（见 transport() 里的说明）。
 const (
-	derivedMaxIdleConns      = 4
-	derivedMaxIdlePerHost    = 2
+	derivedMaxIdleConns   = 4
+	derivedMaxIdlePerHost = 2
 )
 
 func newCredPools(base *http.Transport) *credPools {
