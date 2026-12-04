@@ -2,12 +2,14 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"math/rand/v2"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
+	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -52,6 +54,13 @@ func (s *Scheduler) checkinOne(a *auth.Auth, uid string) (bool, error) {
 	if actErr == nil && act.TodayCheckedIn {
 		s.cfg.Pool.NoteCheckinDone(uid)
 		log.Printf("checkin %s: 上游显示今天已签到（连登 %d 天，活动至 %s）", label, act.StreakDays, act.EndTime)
+		// 这是「事实查询」得到的既成状态，不是本次发起的写操作：用 RecordOnce
+		// 保证同一天多轮巡检只留一行，否则 9:00/21:00 各刷一条同样的记录。
+		_ = s.cfg.Tasks.RecordOnce(taskhist.Entry{
+			UID: uid, Nickname: a.Nickname, Realm: a.Realm(), Task: taskhist.TaskCheckin,
+			Trigger: taskhist.TriggerSchedule, OK: true, Status: "already",
+			Note: fmt.Sprintf("上游显示今天已签到（连登 %d 天）", act.StreakDays),
+		})
 		return true, nil
 	}
 	if err := s.cfg.Upstream.DailyCheckin(a); err != nil {
@@ -59,15 +68,31 @@ func (s *Scheduler) checkinOne(a *auth.Auth, uid string) (bool, error) {
 		if upstream.IsAlreadyCheckin(err) {
 			s.cfg.Pool.NoteCheckinDone(uid)
 			log.Printf("checkin %s: 今天已签到（幂等）", label)
+			_ = s.cfg.Tasks.RecordOnce(taskhist.Entry{
+				UID: uid, Nickname: a.Nickname, Realm: a.Realm(), Task: taskhist.TaskCheckin,
+				Trigger: taskhist.TriggerSchedule, OK: true, Status: "already",
+				Note: "上游返回今天已签到（幂等）",
+			})
 			return true, nil
 		}
 		log.Printf("WARN: checkin %s: %v", label, err)
+		// 每一次失败都记（不用 RecordOnce）：失败次数本身就是信号，
+		// 一天失败三次和失败一次是两件事。
+		_ = s.cfg.Tasks.Record(taskhist.Entry{
+			UID: uid, Nickname: a.Nickname, Realm: a.Realm(), Task: taskhist.TaskCheckin,
+			Trigger: taskhist.TriggerSchedule, OK: false, Status: "failed",
+			Note: taskhist.SanitizeNote(err.Error()),
+		})
 		return false, err
 	}
 	// 首次签到成功此前静默——排查「签到到底跑没跑」时无迹可循（幂等行只在重复触发时
 	// 出现），成功也落一行。
 	s.cfg.Pool.NoteCheckinDone(uid)
 	log.Printf("checkin %s: 签到成功", label)
+	_ = s.cfg.Tasks.Record(taskhist.Entry{
+		UID: uid, Nickname: a.Nickname, Realm: a.Realm(), Task: taskhist.TaskCheckin,
+		Trigger: taskhist.TriggerSchedule, OK: true, Status: "ok", Note: "签到成功",
+	})
 	return true, nil
 }
 

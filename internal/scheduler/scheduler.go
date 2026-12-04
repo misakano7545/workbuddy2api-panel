@@ -19,6 +19,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/session"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
+	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
 )
 
 // Config 调度器依赖。
@@ -32,6 +33,10 @@ type Config struct {
 	// Balance 余额采样记录器（可为 nil = 不采样）。
 	// 采样动作挂在 RunBalanceRefreshNow 之后：那里已拿到新鲜余额，不额外打上游。
 	Balance        *balance.Recorder
+	// Tasks 任务历史记录器（可为 nil = 不记录）。见 internal/taskhist。
+	// 只记真实尝试：签到/每日活跃/旅行/成长任务/清扫的终态各一行，
+	// 门控跳过与纯读轮询不入表（否则一天下来全是噪声，真失败反而被淹）。
+	Tasks *taskhist.Store
 	TravelHours    []int // 默认 [9,21]：一趟派出 + 一趟领奖闭环
 	ActivityHours  []int // 默认 [10]
 	KeepaliveHours []int // 默认 [22]
