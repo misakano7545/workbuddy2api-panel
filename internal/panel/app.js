@@ -7725,9 +7725,9 @@ function renderQuotaScan(d) {
     const ok = qsRows.filter(r => r.last_kind === 'ok').length;
     const blocked = qsRows.filter(r => r.last_kind === 'quota').length;
     st.innerHTML =
-      '<div class="stat"><b>' + total + '</b><span>配额线</span></div>' +
-      '<div class="stat"><b>' + ok + '</b><span>可用</span></div>' +
-      '<div class="stat"><b>' + blocked + '</b><span>已满</span></div>';
+      '<div class="st"><span class="k">配额线</span><b>' + total + '</b></div>' +
+      '<div class="st"><span class="k">可用</span><b>' + ok + '</b></div>' +
+      '<div class="st"><span class="k">已满</span><b>' + blocked + '</b></div>';
   }
   const q = (($('qsQ') || {}).value || '').trim().toLowerCase();
   const rows = !q ? qsRows : qsRows.filter(r =>
@@ -7783,8 +7783,9 @@ async function runQuotaScan() {
     if (note) note.textContent = '触发失败：' + (e.message || e);
     if (btn) { btn.disabled = false; btn.textContent = '立即扫描一次'; }
   }
+}
+
 /* 事件绑定放在本块末尾：前端测试会按函数边界切片跑 node 校验，
    绑定写在别人切片里会引用到尚未定义的函数（实测 packages 用例 ReferenceError）。 */
 if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
 if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
-}
