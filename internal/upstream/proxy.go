@@ -55,5 +55,6 @@ func (c *Client) do(req *http.Request, a *auth.Auth, chat bool) (*http.Response,
 	if c.ProxyPool == nil || a == nil {
 		return client.Do(req)
 	}
-	return c.ProxyPool.Do(client, req, a.UID, a.Realm())
+	// 代理池也要按凭据分池：同一节点上两个账号共用一条 TCP 同样是身份泄漏。
+	return c.ProxyPool.Do(client, req, a.UID, a.Realm(), credKey(a))
 }

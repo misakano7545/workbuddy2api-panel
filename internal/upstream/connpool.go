@@ -71,6 +71,12 @@ type credPools struct {
 	idle    time.Duration // 池级空转淘汰；0 = 不淘汰（连接本身仍由 IdleConnTimeout 回收）
 }
 
+// 派生池的空闲预算（见 transport() 里的说明）。
+const (
+	derivedMaxIdleConns      = 4
+	derivedMaxIdlePerHost    = 2
+)
+
 func newCredPools(base *http.Transport) *credPools {
 	return &credPools{base: base, entries: map[string]*credPoolEntry{}, enabled: true}
 }
@@ -93,10 +99,13 @@ func (p *credPools) SetEnabled(on bool) {
 }
 
 // SetLimits 热改容量与空转淘汰阈值。
+// 改上限后立刻按新值裁剪：否则把 512 调到 64 时，已有的 512 个池会一直留到
+// 下次有新账号出现才被淘汰（面板上改了但看不出效果）。
 func (p *credPools) SetLimits(max int, idle time.Duration) {
 	p.mu.Lock()
 	p.max, p.idle = max, idle
 	p.mu.Unlock()
+	p.evict()
 }
 
 // SetBase 换基座（SetDNSDialer / SetTLSFingerprint 改完拨号闭包后调用）并丢弃
@@ -131,15 +140,21 @@ func (p *credPools) transport(key string) *http.Transport {
 		return tr
 	}
 	tr := p.base.Clone()
+	// 派生池继承基座的 100/20 空闲预算，N 个账号就会放大 N 倍（容器 nofile 常是
+	// 1024，而本网关照例跑几百上千号）。单账号并发聊天的真实需求是 1~2 条，
+	// 按账号压到 4/2：够并发，又不至于把 fd 吃光。
+	tr.MaxIdleConns = derivedMaxIdleConns
+	tr.MaxIdleConnsPerHost = derivedMaxIdlePerHost
 	p.entries[key] = &credPoolEntry{tr: tr, used: now}
 	p.mu.Unlock()
 	// 建完再做淘汰：新键刚放进去，不能被自己挤掉。
-	p.evictLocked()
+	p.evict()
 	return tr
 }
 
 // evictLocked 按容量与超龄淘汰派生池。只关空闲连接，在途请求继续跑完。
-func (p *credPools) evictLocked() {
+// evict 按容量与超龄淘汰派生池（内部自行加锁；调用方不要持锁进来）。
+func (p *credPools) evict() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
@@ -198,6 +213,13 @@ func (p *credPools) closeKey(key string) {
 	if e != nil {
 		e.tr.CloseIdleConnections()
 	}
+}
+
+// baseTransport 读基座（transport()/SetBase 可能并发改它，故统一走锁内读）。
+func (p *credPools) baseTransport() *http.Transport {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.base
 }
 
 // size 返回当前派生池数量（供 /status 与测试断言）。
