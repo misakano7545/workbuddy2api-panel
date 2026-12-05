@@ -1883,7 +1883,9 @@ function reqModelText(e) {
 /* ── 请求记录 CSV 导出 ───────────────────────────────────────────────
    导出的是**当前筛选后的列表**（与表格可见行一致，受「最近 N 条」上限），
    不是归档全量；转义与公式注入防护口径同 kiro2cc 的 usage CSV 导出。 */
-const REQ_CSV_HEADER = ['time', 'result', 'model', 'account', 'client_ip', 'user_agent', 'duration_ms', 'total_tokens', 'credit', 'request_id'];
+/* 列名 time_local：时间按浏览器本地时区输出（与表格、文件名时间戳同口径），
+   不是 RFC3339 带 offset 的 UTC 时间；导出后跨机分析需自行换算。 */
+const REQ_CSV_HEADER = ['time_local', 'result', 'model', 'account', 'client_ip', 'user_agent', 'duration_ms', 'total_tokens', 'credit', 'request_id'];
 
 /* reqCsvField RFC 4180 字段转义。guardFormula 用于模型 / UA / 账号这类来自客户端或
    上游的文本：以 = + - @ 或制表/回车开头时前置单引号，避免被 Excel / WPS 当公式执行。 */
@@ -1908,11 +1910,14 @@ function reqCsvText(rows) {
   for (const e of rows || []) {
     const model = (e && e.model) || '';
     const eff = (e && e.model_eff) || '';
+    const outcome = (e && e.outcome) || '';
+    // status 为 0（归档旧行缺字段）时仍保留 outcome 标签，与表格 reqOutcomeTag 同口径。
+    const resultLabel = labels[outcome] || outcome;
     const total = Number(e && e.total_tokens || 0) ||
       (Number(e && e.prompt_tokens || 0) + Number(e && e.completion_tokens || 0));
     lines.push([
       reqCsvField(reqCsvTime(e && e.time), false),
-      reqCsvField(e && e.status ? String(e.status) + ' ' + (labels[e && e.outcome] || e.outcome || '') : '', false),
+      reqCsvField(e && e.status ? String(e.status) + ' ' + resultLabel : resultLabel, false),
       reqCsvField(!model ? '' : (eff && eff !== model ? model + '->' + eff : model), true),
       reqCsvField(e && e.account, true),
       reqCsvField(e && e.client_ip, true),
