@@ -478,3 +478,96 @@ func TestToolOnlySettleRules(t *testing.T) {
 		})
 	}
 }
+
+// TestToolOnlyDisabledNoRescue 验证 features.toolonly_enabled=false 时整条安全续写关闭。
+func TestToolOnlyDisabledNoRescue(t *testing.T) {
+	old := rescueTrace
+	rescueTrace = true
+	defer func() { rescueTrace = old }()
+
+	up, reqs := fakeContinueUpstream(t, func(int) (int, string) { return 200, segToolOnlyToolCall })
+	r := newToolOnlyReader(t, up, toolLoopBody, segToolOnlyStop)
+	r.toolOnlyOff = true
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(*reqs) != 0 {
+		t.Fatalf("toolonly 关闭后不应发起上游续写，实际 %d 次", len(*reqs))
+	}
+	if !strings.Contains(strings.Join(r.rescueWhy, " "), "toolonly=disabled") {
+		t.Errorf("缺少 toolonly=disabled 诊断码，实际 why=%v", r.rescueWhy)
+	}
+	if !strings.Contains(string(out), "先看完整表单。") {
+		t.Fatalf("首段正文应原样保留:\n%s", out)
+	}
+}
+
+// TestToolOnlySkipsUserDeliveryTool 声明了 SendToUser 的 Agent 自主管理送达与静默回合，
+// 不应追加合成 user 续写指令；而仅在对话正文提及 SendToUser 或使用 SendMessage 时仍按原判据处理。
+func TestToolOnlySkipsUserDeliveryTool(t *testing.T) {
+	old := rescueTrace
+	rescueTrace = true
+	defer func() { rescueTrace = old }()
+
+	sendToUserChatBody := `{"model":"cn:deepseek-v4.1-flash","max_tokens":8192,` +
+		`"tools":[{"type":"function","function":{"name":"SendToUser","parameters":{"type":"object"}}},` +
+		`{"type":"function","function":{"name":"read_file","parameters":{"type":"object"}}}],` +
+		`"messages":[{"role":"user","content":"巡检一次"},` +
+		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"c1","content":"ok"}]}`
+
+	sendToUserFlatBody := `{"model":"cn:deepseek-v4.1-flash","max_tokens":8192,` +
+		`"tools":[{"name":"SendToUser","parameters":{"type":"object"}}],` +
+		`"messages":[{"role":"user","content":"巡检一次"},` +
+		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"SendToUser","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"c1","content":"ok"}]}`
+
+	for name, reqJSON := range map[string]string{
+		"chat_function_shape": sendToUserChatBody,
+		"flat_tool_shape":     sendToUserFlatBody,
+	} {
+		t.Run(name, func(t *testing.T) {
+			up, reqs := fakeContinueUpstream(t, func(int) (int, string) { return 200, segToolOnlyToolCall })
+			r := newToolOnlyReader(t, up, reqJSON, segToolOnlyStop)
+			if _, err := io.ReadAll(r); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if len(*reqs) != 0 {
+				t.Fatalf("声明 SendToUser 的会话不应触发 toolonly 续写，实际 %d 次", len(*reqs))
+			}
+			if !strings.Contains(strings.Join(r.rescueWhy, " "), "toolonly=user_delivery_tool") {
+				t.Errorf("缺少 toolonly=user_delivery_tool 诊断码，实际 why=%v", r.rescueWhy)
+			}
+		})
+	}
+
+	proseMentionBody := `{"model":"cn:deepseek-v4.1-flash","max_tokens":8192,` +
+		`"tools":[{"type":"function","function":{"name":"read_file","parameters":{"type":"object"}}}],` +
+		`"messages":[{"role":"user","content":"不要把 SendToUser 当成工具名"},` +
+		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"c1","content":"ok"}]}`
+
+	sendMessageBody := `{"model":"cn:deepseek-v4.1-flash","max_tokens":8192,` +
+		`"tools":[{"type":"function","function":{"name":"SendMessage","parameters":{"type":"object"}}},` +
+		`{"type":"function","function":{"name":"read_file","parameters":{"type":"object"}}}],` +
+		`"messages":[{"role":"user","content":"继续排查"},` +
+		`{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"c1","content":"ok"}]}`
+
+	for name, reqJSON := range map[string]string{
+		"prose_mention_only": proseMentionBody,
+		"send_message_tool":  sendMessageBody,
+	} {
+		t.Run(name, func(t *testing.T) {
+			up, reqs := fakeContinueUpstream(t, func(int) (int, string) { return 200, segToolOnlyToolCall })
+			r := newToolOnlyReader(t, up, reqJSON, segToolOnlyStop)
+			if _, err := io.ReadAll(r); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if len(*reqs) != 1 {
+				t.Fatalf("%s 仍应按原判据救一次，实际 %d 次", name, len(*reqs))
+			}
+		})
+	}
+}

@@ -156,3 +156,37 @@ func TestResponsesReasoningWithToolCallNotFailed(t *testing.T) {
 		t.Fatalf("应 completed：types=%v", types)
 	}
 }
+
+// TestResponsesReasoningOnlyAllowedForUserDeliveryTool 声明了 SendToUser 的 Responses 会话允许
+// 仅思考 + 零正文 + stop（流式返回 response.completed，非流式返回 200），不再误判成 empty_reasoning_only。
+func TestResponsesReasoningOnlyAllowedForUserDeliveryTool(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		t.Run(map[bool]string{true: "stream", false: "non_stream"}[stream], func(t *testing.T) {
+			up := newFakeUpstream(t, func(string) (int, string, bool) { return 200, sseReasoningOnly, true })
+			p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
+			h := NewHandler(Config{Pool: p, Upstream: up})
+			rec := httptest.NewRecorder()
+			payload := `{"model":"glm-5.2","input":"巡检一次","stream":` +
+				map[bool]string{true: "true", false: "false"}[stream] +
+				`,"tools":[{"type":"function","name":"SendToUser","parameters":{"type":"object"}}]}`
+			req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(payload))
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("stream=%v code=%d want 200 body=%s", stream, rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "empty_reasoning_only") {
+				t.Fatalf("stream=%v SendToUser 合法静默收尾不应报 empty_reasoning_only:\n%s", stream, rec.Body.String())
+			}
+			if stream {
+				types := sseTypes(rec.Body.String())
+				if !containsStr(types, "response.completed") {
+					t.Fatalf("stream 应 completed：types=%v\n%s", types, rec.Body.String())
+				}
+				if containsStr(types, "response.failed") {
+					t.Fatalf("stream 不应 failed：types=%v\n%s", types, rec.Body.String())
+				}
+			}
+		})
+	}
+}
