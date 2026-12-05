@@ -21,6 +21,7 @@ type travelStub struct {
 	buddy       string // /buddy/info 的 data.buddy 原文（"null" 或对象）
 	state       string // /travel/status 的 data 原文
 	firstStatus int    // /buddy/first 的 HTTP 状态码（非 0 时按业务错误返回）
+	claimStatus int    // /travel/claim 的 HTTP 状态码（>=400 时按失败返回）
 	quota       int    // /buddy/quota 的 data.affordable（0 = 能量不足，不开盲盒）
 	energy      int    // /buddy/quota 的 data.balance
 
@@ -49,6 +50,11 @@ func (s *travelStub) handler() http.Handler {
 			w.Write([]byte(`{"code":0,"msg":"ok","data":{}}`))
 		case "/activity/growth/buddy/travel/claim":
 			s.claimCalls.Add(1)
+			if s.claimStatus >= 400 {
+				w.WriteHeader(s.claimStatus)
+				w.Write([]byte(`{"code":500,"msg":"boom"}`))
+				return
+			}
 			var body struct {
 				RecordID int64 `json:"record_id"`
 			}
@@ -546,8 +552,8 @@ func TestRunTravelNowOpensBlindBox(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			fastTravel(t)
-			// 有猫且在途：跳过派出/领奖，只看盲盒。
-			stub := &travelStub{buddy: `{"id":1,"name":"档案喵"}`, state: `{"state":"traveling","record_id":7}`,
+			// 有猫且 idle 但今日已派满：派出跳过，只看盲盒（开盒不再依赖 traveling 状态）。
+			stub := &travelStub{buddy: `{"id":1,"name":"档案喵"}`, state: `{"state":"idle","daily_limit_reached":true}`,
 				quota: c.quota, energy: c.energy}
 			srv := stub.server()
 			defer srv.Close()
@@ -558,6 +564,87 @@ func TestRunTravelNowOpensBlindBox(t *testing.T) {
 			if n := stub.openCalls.Load(); n != c.wantOpen {
 				t.Errorf("buddy/open calls=%d want %d", n, c.wantOpen)
 			}
+			if n := stub.departCalls.Load(); n != 0 {
+				t.Errorf("depart calls=%d want 0（已达当日上限）", n)
+			}
 		})
+	}
+}
+
+// TestRunTravelNowSkipsBlindBoxUnlessIdle 盲盒只在确认 idle 时开：traveling / arrived 领奖失败 /
+// 未知状态一律不开。上游开盒会覆盖尚未领取的旅行记录（signin.py run_growth §6 / issue #26）。
+func TestRunTravelNowSkipsBlindBoxUnlessIdle(t *testing.T) {
+	cases := []struct {
+		name        string
+		state       string
+		claimStatus int
+		wantClaim   int32
+	}{
+		{"traveling 不开", `{"state":"traveling","record_id":7}`, 0, 0},
+		{"arrived 领奖失败不开", `{"state":"arrived","record_id":7}`, 500, 1},
+		{"未知状态不开", `{"state":"teleporting"}`, 0, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fastTravel(t)
+			stub := &travelStub{buddy: `{"id":1,"name":"档案喵"}`, state: c.state,
+				claimStatus: c.claimStatus, quota: 5, energy: 55}
+			srv := stub.server()
+			defer srv.Close()
+
+			s, _ := newTravelScheduler(t, srv, "u1")
+			s.RunTravelNow()
+
+			if n := stub.openCalls.Load(); n != 0 {
+				t.Errorf("buddy/open calls=%d want 0（非 idle 不开盒）", n)
+			}
+			if n := stub.claimCalls.Load(); n != c.wantClaim {
+				t.Errorf("claim calls=%d want %d", n, c.wantClaim)
+			}
+		})
+	}
+}
+
+// TestRunTravelNowOpensBlindBoxAfterClaim 到站领奖成功 = 回到 idle：领完这一趟再开盒。
+func TestRunTravelNowOpensBlindBoxAfterClaim(t *testing.T) {
+	fastTravel(t)
+	stub := &travelStub{buddy: `{"id":1,"name":"档案喵"}`,
+		state: `{"state":"arrived","record_id":42}`, quota: 2, energy: 25}
+	srv := stub.server()
+	defer srv.Close()
+
+	s, _ := newTravelScheduler(t, srv, "u1")
+	s.RunTravelNow()
+
+	if n := stub.claimCalls.Load(); n != 1 {
+		t.Errorf("claim calls=%d want 1", n)
+	}
+	if n := stub.record.Load(); n != 42 {
+		t.Errorf("record_id=%d want 42", n)
+	}
+	if n := stub.openCalls.Load(); n != 2 {
+		t.Errorf("buddy/open calls=%d want 2（领奖成功后才开盒）", n)
+	}
+	if n := stub.departCalls.Load(); n != 0 {
+		t.Errorf("depart calls=%d want 0（本轮只领奖 + 开盒）", n)
+	}
+}
+
+// TestRunTravelNowSkipsBlindBoxWhenClaimFails 领奖失败绝不开盒：这条记录还没领，开盒会覆盖它。
+func TestRunTravelNowSkipsBlindBoxWhenClaimFails(t *testing.T) {
+	fastTravel(t)
+	stub := &travelStub{buddy: `{"id":1,"name":"档案喵"}`,
+		state: `{"state":"arrived","record_id":42}`, claimStatus: 500, quota: 5, energy: 55}
+	srv := stub.server()
+	defer srv.Close()
+
+	s, _ := newTravelScheduler(t, srv, "u1")
+	s.RunTravelNow()
+
+	if n := stub.claimCalls.Load(); n != 1 {
+		t.Errorf("claim calls=%d want 1", n)
+	}
+	if n := stub.openCalls.Load(); n != 0 {
+		t.Errorf("buddy/open calls=%d want 0（领奖失败不覆盖记录）", n)
 	}
 }

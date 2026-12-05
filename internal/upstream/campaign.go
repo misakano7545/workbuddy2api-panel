@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -168,6 +169,13 @@ func (e *CampaignError) Error() string {
 // campaignNotMetCode 「条件不满足」：任务未达标，属预期分支而非故障。
 const campaignNotMetCode = 12304
 
+// campaignBannerPath 官方活动横幅（小程序首页 banner）：当期活动的 activity_id 与
+// 落地链接都在这里，是「活动码每期都换」时唯一不用改代码的来源。
+const campaignBannerPath = "/v2/activity/workbuddy/banner"
+
+// campaignCodeRe 活动码形状：这个值会拼进上游 URL 的查询串，长得不对就当没发现。
+var campaignCodeRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 // IsCampaignNotMet 报告 err 是否为「任务未达标」（claim 的正常拒绝）。
 func IsCampaignNotMet(err error) bool {
 	var ce *CampaignError
@@ -271,6 +279,46 @@ func (c *Client) CampaignTasks(a *auth.Auth, module, code string) (CampaignSnaps
 		}
 	}
 	return snap, nil
+}
+
+// CampaignBannerCodes 从官方横幅发现当期活动码（只读，小程序口径）。
+//
+// 活动码每期一换，写死常量就得跟着改代码；banner 的 data.activity_id 与
+// data.action.url / fallback_url 里的 activity_code 才是当期活动码。
+// 返回去重后的候选（activity_id 在前，链接里的按出现顺序补）。无横幅 → 空切片 + nil；
+// 请求/解析失败 → 错误，调用方据此决定要不要退回缺省码。
+func (c *Client) CampaignBannerCodes(a *auth.Auth) ([]string, error) {
+	var resp struct {
+		ActivityID string `json:"activity_id"`
+		Action     struct {
+			URL         string `json:"url"`
+			FallbackURL string `json:"fallback_url"`
+		} `json:"action"`
+	}
+	if err := c.campaignJSON(a, http.MethodGet, campaignBannerPath, &resp); err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := make(map[string]bool, 2)
+	add := func(code string) {
+		code = strings.TrimSpace(code)
+		if !campaignCodeRe.MatchString(code) || seen[code] {
+			return
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	add(resp.ActivityID)
+	for _, link := range []string{resp.Action.URL, resp.Action.FallbackURL} {
+		u, err := url.Parse(strings.TrimSpace(link))
+		if err != nil {
+			continue
+		}
+		for _, code := range u.Query()["activity_code"] {
+			add(code)
+		}
+	}
+	return out, nil
 }
 
 // CampaignTaskReady 报告任务是否已达标且还没领。已领的（claimed_at 有值 / status=claimed）不算：

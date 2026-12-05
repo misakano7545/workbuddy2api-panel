@@ -195,3 +195,49 @@ func TestCampaignRequestsUseModuleLessPath(t *testing.T) {
 		t.Fatalf("请求数=%d want 3 (config/tasks/vouchers)", len(paths))
 	}
 }
+
+// TestCampaignBannerCodes 活动码每期都换：从官方横幅的 activity_id 与落地链接里的
+// activity_code 取当期值，去重保序，形状不合规的丢掉（这值会拼进上游查询串）。
+func TestCampaignBannerCodes(t *testing.T) {
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/v2/activity/workbuddy/banner" {
+			t.Errorf("path=%s want /v2/activity/workbuddy/banner", r.URL.Path)
+		}
+		if got := r.Header.Get("X-Client-Platform"); got != "miniprogram" {
+			t.Errorf("X-Client-Platform=%q want miniprogram（活动在小程序内打开）", got)
+		}
+		return jsonResp(200, `{"code":0,"msg":"OK","data":{"activity_id":"campaign_new_2026",
+		 "action":{"url":"https://www.workbuddy.cn/act?activity_code=campaign_new_2026",
+		 "fallback_url":"https://www.workbuddy.cn/act?activity_code=campaign_fallback_2026"}}}`), nil
+	})
+	codes, err := c.CampaignBannerCodes(&auth.Auth{UID: "u1", AccessToken: "at"})
+	if err != nil {
+		t.Fatalf("CampaignBannerCodes: %v", err)
+	}
+	if strings.Join(codes, ",") != "campaign_new_2026,campaign_fallback_2026" {
+		t.Fatalf("codes=%v want [campaign_new_2026 campaign_fallback_2026]", codes)
+	}
+}
+
+// TestCampaignBannerCodesRejectsBadShape 横幅里的 activity_id 形状不对（含空格/斜杠）当没发现；
+// 空横幅返回空切片而不是错误，调用方据此退回缺省码。
+func TestCampaignBannerCodesRejectsBadShape(t *testing.T) {
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		return jsonResp(200, `{"code":0,"msg":"OK","data":{"activity_id":"../billing/x",
+		 "action":{"url":"https://www.workbuddy.cn/act?activity_code=ok_code_2026"}}}`), nil
+	})
+	codes, err := c.CampaignBannerCodes(&auth.Auth{UID: "u1", AccessToken: "at"})
+	if err != nil {
+		t.Fatalf("CampaignBannerCodes: %v", err)
+	}
+	if strings.Join(codes, ",") != "ok_code_2026" {
+		t.Fatalf("codes=%v want [ok_code_2026]（非法形状被丢掉）", codes)
+	}
+
+	empty := testClient(func(r *http.Request) (*http.Response, error) {
+		return jsonResp(200, `{"code":0,"msg":"OK","data":{}}`), nil
+	})
+	if codes, err := empty.CampaignBannerCodes(&auth.Auth{UID: "u1", AccessToken: "at"}); err != nil || len(codes) != 0 {
+		t.Fatalf("空横幅: codes=%v err=%v want 空 + nil", codes, err)
+	}
+}

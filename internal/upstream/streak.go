@@ -34,11 +34,16 @@ func clientToken() string {
 
 // StreakFull 连登完整状态（GET /activity/growth/streak）。
 type StreakFull struct {
-	Streak struct {
+	// LaunchDate 活动上线日（YYYY-MM-DD）：补签窗口的硬下界之一。
+	// 缺失/格式异常时必须停止补签，不能按「月初」猜（注册前的日子同样是 0 分）。
+	LaunchDate string `json:"launch_date"`
+	Streak     struct {
 		Days              int    `json:"days"`
 		MonthTotalDays    int    `json:"month_total_days"`
 		NextTier          string `json:"next_tier"`
 		NextTierRemaining int    `json:"next_tier_remaining"`
+		// MakeupDates 已补登日期（YYYY-MM-DD）：是历史记录，不是待办清单。
+		MakeupDates []string `json:"makeup_dates"`
 	} `json:"streak"`
 	MakeupCards struct {
 		Balance int `json:"balance"`
