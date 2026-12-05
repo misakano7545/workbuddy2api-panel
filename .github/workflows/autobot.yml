@@ -132,12 +132,18 @@ jobs:
           echo "HTTP $code"; head -c 400 /tmp/probe.json; echo
           [ "$code" = "200" ] || { echo "网关不可用：$LLM_BASE_URL / $LLM_MODEL"; exit 1; }
           # agent 走流式；流式挂住时会静默等到超时，一个字都不打印。
-          # 预算必须与上面那条非流式探活同档（都 -m 90）：网关排队时首个 chunk 会晚于
-          # 60 秒才到，-m 60 会把「慢但能用」误判成「挂了」（2026-12-05 实测 TTFB ~60s）。
-          stream=$(curl -sN -m 90 -X POST "$LLM_BASE_URL/chat/completions" \
-            -H "Authorization: Bearer $LLM_API_KEY" -H 'Content-Type: application/json' \
-            -d "{\"model\":\"$LLM_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"stream\":true,\"max_tokens\":4}" \
-            -w '\nTTFB=%{time_starttransfer}s total=%{time_total}s\n' | head -c 300)
+          # 网关排队时首个 data: 会晚到（实测 90s 内只有 `: keepalive`），一次慢就判死会
+          # 白烧一整片，所以探三次；预算与非流式探活同档。
+          stream=""
+          for try in 1 2 3; do
+            stream=$(curl -sN -m 90 -X POST "$LLM_BASE_URL/chat/completions" \
+              -H "Authorization: Bearer $LLM_API_KEY" -H 'Content-Type: application/json' \
+              -d "{\"model\":\"$LLM_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"stream\":true,\"max_tokens\":4}" \
+              -w '\nTTFB=%{time_starttransfer}s total=%{time_total}s\n' | head -c 300)
+            case "$stream" in *data:*) break;; esac
+            echo "流式第 $try 次没有 data:（$(echo "$stream" | tr '\n' ' ')），20s 后重试"
+            [ "$try" = 3 ] || sleep 20
+          done
           echo "流式: $stream"
           case "$stream" in *data:*) ;; *) echo "流式无输出，agent 会一直挂着"; exit 1;; esac
 
