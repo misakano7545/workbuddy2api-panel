@@ -33,7 +33,7 @@ const ctx = {
   GROWTH_TITLES: {}, ST_WORDS: {done: '已完成', claim_pending: '待领取', error: '出错'}, taskProgressLabel: s => s || '',
   view: 'accounts', TITLES: {taskscenter: 't'}, navSet(){}, accCloseLayer(){}, renderAccBulk(){}, resetLogWindow(){}, logRows: [],
   loadModels(){}, loadModelRules(){}, loadConfig(){}, loadProxies(){}, loadEvents(){}, loadLogs(){}, loadUsage(){}, loadKeys(){},
-  loadDiagnostics(){}, loadSched(){}, loadPackages(){}, loadBalance(){}, openTasks(){},
+  loadDiagnostics(){}, loadSched(){}, loadPackages(){}, openTasks(){},
   taskCenterOwner: 'jobs', loadTaskJobs(){}, queueTimer: null, lastQueueSeq: 0, startQueuePolling(){},
   setInterval: (fn, ms) => { const id = ++tick; timers.set(id, {fn, ms}); return id; },
   clearInterval: id => timers.delete(id), setTimeout: (fn, ms) => { const id = ++tick; timeouts.set(id, {fn, ms}); return id; }, clearTimeout: id => timeouts.delete(id),

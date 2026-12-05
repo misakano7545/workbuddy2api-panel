@@ -25,13 +25,11 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
-	"github.com/misakano7545/workbuddy2api-panel/internal/balance"
 	"github.com/misakano7545/workbuddy2api-panel/internal/credithist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
-	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
 	"github.com/misakano7545/workbuddy2api-panel/internal/ratelimit"
 	"github.com/misakano7545/workbuddy2api-panel/internal/reqlog"
 	"github.com/misakano7545/workbuddy2api-panel/internal/scheduler"
@@ -79,12 +77,6 @@ type Config struct {
 	// Tasks 任务历史读取源（见 internal/taskhist）；nil 时 /panel/api/tasks 返回 501。
 	// 只读：写入在 scheduler，面板只管展示。
 	Tasks *taskhist.Store
-	// 主动配额扫描（见 internal/quotascan）：全部可为零值，视图随之降级。
-	QuotaScan                *quotascan.Recorder
-	RunQuotaScan             func() int
-	QuotaScanEnabled         func() bool
-	QuotaScanIntervalMinutes int
-	QuotaScanBatch           int
 
 	// RescueToday 今日各类救援次数（narration/toolonly/starved）；nil 时不上报。
 	// 用来把「今天怎么突然多花了钱」变成面板上一眼能看到的数（issue #273）。
@@ -102,8 +94,6 @@ type Config struct {
 	// 写入；空或文件不存在 = model_probes 端点返回空集，面板不显示任何实测标注）。
 	// 只读展示：网关不解析、不依赖其内容做任何路由/出站决策。
 	ProbeFile string
-	// Balance 余额趋势采样记录器（nil = 该视图返回 501）
-	Balance *balance.Recorder
 	// ModelFallback 模型降级路由表（读 live 快照，支持热更）。nil = 未配置。
 	// 面板据它在限流提示里标注「已路由至 X」—— 否则用户看到「v4.1 限流」
 	// 会以为服务断了，实际请求已被自动改道到等价模型继续服务。
@@ -142,9 +132,6 @@ type Panel struct {
 	// poll 成功或超时（loginTTL）后剔除；面板常驻进程，容量天然有界。
 	loginMu sync.Mutex
 	logins  map[string]loginSession
-
-	// quotaScanRun 手动触发的运行态（见 quotascan.go）。
-	qsRun quotaScanRunState
 
 	// taskMu/taskLocks 一键完成任务的 per-account 互斥：同一账号的任务动作
 	// （单任务 / 全量）同时只允许一条在跑。重复点击直接返回 409"仍在执行"，
@@ -303,8 +290,6 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/request_logs/clear", p.requestLogsClear)
 	p.mux.HandleFunc("GET /panel/api/credit_history", p.creditHistory)
 	p.mux.HandleFunc("GET /panel/api/tasks", p.taskHistory)
-	p.mux.HandleFunc("GET /panel/api/quotascan", p.quotaScan)
-	p.mux.HandleFunc("POST /panel/api/quotascan/run", p.quotaScanRun)
 	p.mux.HandleFunc("GET /panel/api/models", p.models)
 	// (账号 × 模型) 手动开关：运维显式禁用某账号的某模型（永久语义，仅手动解）。
 	// 与上游触发的临时冷却（6004/11102）正交，且手动优先。
@@ -357,7 +342,6 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/keepalive_all", p.keepaliveAll)
 	p.mux.HandleFunc("POST /panel/api/balance_all", p.balanceAll)
 	p.mux.HandleFunc("GET /panel/api/packages", p.packages)
-	p.mux.HandleFunc("GET /panel/api/balance_history", p.balanceHistory)
 	p.mux.HandleFunc("GET /panel/api/school/vouchers", p.schoolVouchers)
 	// 运营活动（星巴克等）：批量读进度 + 批量领已达标的奖励。
 	// 只做「读 + 领」——任务本身要客户端真实会话，服务端侧伪造不计数（见 docs/campaign-probe.md）。
@@ -1738,45 +1722,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
-}
-
-// balanceHistory 返回余额采样序列，供「余额趋势」视图画折线。
-// days 查询参数控制窗口（默认 30，上限 30 = detailedKeep；更早的数据已折叠为日粒度，
-// 传更大值也只能拿到日粒度点）。
-func (p *Panel) balanceHistory(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Balance == nil {
-		writeErr(w, http.StatusNotImplemented, "balance recorder not available")
-		return
-	}
-	days := 30
-	if v := r.URL.Query().Get("days"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			days = n
-		}
-	}
-	if days > 30 {
-		days = 30
-	}
-	since := time.Now().AddDate(0, 0, -days)
-	// 昵称仅用于展示，取自池快照（不含任何凭证）；实时值优先，历史值兜底。
-	// 昵称与域仅用于展示，取自池快照（不含任何凭证）；实时值优先，历史值兜底。
-	// realm 必须在 Snapshot 前注入：cn 与 global 的积分不同源、不可互换，
-	// 跨域求和语义不成立，前端需按域分组渲染。
-	for _, st := range p.cfg.Pool.List() {
-		if st.Nickname != "" {
-			p.cfg.Balance.SetName(st.UID, st.Nickname)
-		}
-		if st.Realm != "" {
-			p.cfg.Balance.SetRealm(st.UID, st.Realm)
-		}
-	}
-	series, now := p.cfg.Balance.Snapshot(since)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"now":    now.Format(time.RFC3339),
-		"days":   days,
-		"series": series,
-	})
 }
 
 // modelToggle 手动开关某 (账号, 模型) 组合。

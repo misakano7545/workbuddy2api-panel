@@ -20,21 +20,20 @@ const escEnd = src.indexOf('function ago(');
 const cacheStart = src.indexOf('function cacheRateText');
 const cacheEnd = src.indexOf('function fmtBytes');
 const kpiStart = src.indexOf('function fmtTok(n)');
-const kpiEnd = src.indexOf('/* renderUsageChart');
+const kpiEnd = src.indexOf('/* renderUsageHours');
 if ([escStart, escEnd, cacheStart, cacheEnd, kpiStart, kpiEnd].some(v => v < 0))
   throw new Error('usage overview helpers not found');
 const els = {};
 const $ = id => (els[id] || (els[id] =
   { innerHTML: '', textContent: '', title: '', dataset: {}, addEventListener() {}, onchange: null }));
-const ctx = { Date, Number, String, Math, RegExp, isNaN, parseFloat, parseInt, JSON, $ };
+const ctx = { Date, Number, String, Math, RegExp, isNaN, parseFloat, parseInt, JSON, Map, Set, Array, Object, $ };
 vm.createContext(ctx);
-// 切片外的依赖以桩代之：模块级状态、时区/备注/图表与两个缓存格式化函数。
+// 切片外的依赖以桩代之：模块级状态、时区/备注与两个缓存格式化函数。
 vm.runInContext(
-  'let usDim="account", usCreditDim="account", usSort="total", usageData=null;' +
+  'let usTab="model", usSort="total", usageData=null;' +
   'function trangeLabel(){ return "近7天"; }' +
   'function remarkName(u, h){ return h; }' +
-  'function renderUsageChart(){ }' +
-  // renderUsage 末尾还会填按小时表，那个函数在切片之外（切片止于 renderUsageChart 注释）。
+  // renderUsage 末尾还会填按小时表，那个函数在切片之外（切片止于 renderUsageHours 注释）。
   'function renderUsageHours(){ }' +
   'function fmtHit(){ return "—"; }' +
   'function cacheRateCell(){ return "—"; }' +
@@ -107,8 +106,8 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 	if !strings.Contains(stats, "90%") {
 		t.Fatalf("命中率 7200/8000 应显示 90%%:\n%s", stats)
 	}
-	if !strings.Contains(stats, "命中 7.2k · 未命中 800") {
-		t.Fatalf("副标题应回显命中/未命中 token:\n%s", stats)
+	if !strings.Contains(stats, "命中 7.2k") {
+		t.Fatalf("副标题应回显命中 token:\n%s", stats)
 	}
 	// 积分卡：按窗口累计 upstream usage.credit，样本数一并回显，缺样本时不伪造 0。
 	if !strings.Contains(stats, ">总积分<") || !strings.Contains(stats, "1.23") {
@@ -117,14 +116,16 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 	if !strings.Contains(stats, "3 条样本") {
 		t.Fatalf("积分卡副标题应回显 usage.credit 样本数:\n%s", stats)
 	}
-	// 位置：请求数 → 总 token → 积分 → 平均缓存命中率 → prompt（主指标同排）。
+	// 位置：请求数 → 总 token → 总积分 → 平均缓存命中率（4 张核心卡片一行）。
 	iReq := strings.Index(stats, ">请求数<")
 	iTotal := strings.Index(stats, ">总 token<")
 	iCredit := strings.Index(stats, ">总积分<")
 	iHit := strings.Index(stats, ">平均缓存命中率<")
-	iPrompt := strings.Index(stats, ">prompt<")
-	if !(iReq >= 0 && iReq < iTotal && iTotal < iCredit && iCredit < iHit && iHit < iPrompt) {
-		t.Fatalf("卡片顺序应为 请求数 → 总 token → 积分 → 平均缓存命中率 → prompt:\n%s", stats)
+	if !(iReq >= 0 && iReq < iTotal && iTotal < iCredit && iCredit < iHit) {
+		t.Fatalf("卡片顺序应为 请求数 → 总 token → 总积分 → 平均缓存命中率:\n%s", stats)
+	}
+	if strings.Contains(stats, ">prompt<") || strings.Contains(stats, ">平均延迟<") {
+		t.Fatalf("精简后总览应只保留 4 张核心 KPI 卡，不再渲染独立 prompt / 平均延迟卡片:\n%s", stats)
 	}
 
 	if !strings.Contains(out.EmptyStats, "无样本") {
@@ -139,20 +140,20 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 	}
 }
 
-// TestUsageOverviewK8Grid 钉住 index.html：usStats 用 k8 栅格（八卡一行）。
+// TestUsageOverviewK8Grid 钉住 index.html：精简后的 usStats 用 k4 栅格（4 张核心卡片一行）。
 func TestUsageOverviewK8Grid(t *testing.T) {
 	raw, err := os.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	html := string(raw)
-	if !strings.Contains(html, `class="kpis k8" id="usStats"`) {
-		t.Fatal("usStats 容器应使用 kpis k8 栅格")
+	if !strings.Contains(html, `class="kpis k4" id="usStats"`) {
+		t.Fatal("usStats 容器应使用 kpis k4 栅格")
 	}
-	if !strings.Contains(html, ".kpis.k8 { grid-template-columns: repeat(8") {
-		t.Fatal("缺少 .kpis.k8 八列栅格规则")
+	if !strings.Contains(html, ".kpis.k4 { grid-template-columns: repeat(4") {
+		t.Fatal("缺少 .kpis.k4 四列栅格规则")
 	}
 	if !strings.Contains(html, "@media (max-width: 700px) { .kpis, .kpis.k4, .kpis.k8 {") {
-		t.Fatal("窄屏断点应把 k8 一并折成 2 列")
+		t.Fatal("窄屏断点应把 k4/k8 一并折成 2 列")
 	}
 }

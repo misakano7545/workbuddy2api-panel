@@ -25,13 +25,11 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/alert"
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
-	"github.com/misakano7545/workbuddy2api-panel/internal/balance"
 	"github.com/misakano7545/workbuddy2api-panel/internal/credithist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/panel"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
-	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
 	"github.com/misakano7545/workbuddy2api-panel/internal/redisstore"
 	"github.com/misakano7545/workbuddy2api-panel/internal/reqlog"
 	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
@@ -310,22 +308,10 @@ func main() {
 	auth.SetGlobalEnabled(cfg.Global.Enabled)
 	// model.json 本地缓存接线（context_length/max_output_tokens 四级查找链第 3 级）：
 	// 数据目录与 state.json 同风格（Docker volume 持久化路径）。首次缺失/损坏自动
+	// 主动拉取模型目录：只落本地 data/model.json；失败保持内置种子不动。
 	// 回落仓库内嵌种子；models.dev 按需拉取成功后原子写回。
 	upstream.SetModelCatalogPath(stateSibling(cfg.StateFile, "model.json"))
 
-	// 余额采样记录器：与 state 文件同目录（路径由 state 推出，不加配置项）。
-	// 采样动作挂在余额刷新之后（见 internal/scheduler），这里只管装配与落盘生命周期。
-	// 主动配额扫描状态机：只在开关打开时装配（真计费，必须显式 opt-in）。
-	// 路径与 state 同目录；关掉时不建实例，各调用点判 nil 即静默跳过。
-	var quotaScan *quotascan.Recorder
-	if cfg.Pool.QuotaScanEnabled {
-		quotaScan = quotascan.Open(stateSibling(cfg.StateFile, "quota_scan.json"))
-		defer quotaScan.Close()
-		log.Printf("[quotascan] 主动配额扫描已启用: %s（%s）",
-			stateSibling(cfg.StateFile, "quota_scan.json"), quotaScan.Describe())
-	}
-	balPath := stateSibling(cfg.StateFile, "balance_history.json")
-	bal := balance.New(balPath)
 	// 任务历史：一行一次真实尝试（见 internal/taskhist）。与 state.json 同目录，
 	// 改 state_file 时历史目录跟着走，不需要额外配置项。
 	taskHistPath := stateSibling(cfg.StateFile, "task-history")
@@ -333,9 +319,6 @@ func main() {
 	if taskHist != nil {
 		log.Printf("[taskhist] 任务历史已启用: %s（保留 %d 天）", taskHistPath, taskhist.DefaultDays)
 	}
-	bal.Start()
-	defer bal.Stop()
-	log.Printf("[balance] 余额趋势采样已启用: %s 每 %v 一点（%s）", balPath, balance.Interval(), bal.Describe())
 
 	sch := scheduler.New(scheduler.Config{
 		Pool:           p,
@@ -345,15 +328,7 @@ func main() {
 		ActivityHours:  cfg.Schedule.ActivityHours,
 		KeepaliveHours: cfg.Schedule.KeepaliveHours,
 		GrowthHours:    cfg.Schedule.GrowthHours,
-		// 余额采样记录器：挂在余额刷新之后（scheduler 内），nil = 不采样。
-		Balance: bal,
-		Tasks:   taskHist,
-		// 主动配额扫描：nil = 关闭。周期由 SetQuotaScanInterval 在下面设（0 = 关闭）。
-		QuotaScan:           quotaScan,
-		QuotaScanModels:     cfg.Pool.QuotaScanModels,
-		QuotaScanBatch:      cfg.Pool.QuotaScanBatch,
-		QuotaScanMaxFails:   cfg.Pool.QuotaScanMaxFails,
-		QuotaScanMaxPerAcct: 8,
+		Tasks:          taskHist,
 		// 快过期积分优先消耗：签到/余额刷新按此窗口分桶（issue:积分过期）。
 		ExpiringSoonWindow:  cfg.ExpiringSoonDur,
 		CheckinDisabled:     !cfg.Schedule.CheckinEnabled,
@@ -373,13 +348,6 @@ func main() {
 		// 启动补跑去重：与 state.json 同目录，重启多次只在当天补一轮。
 		RunStampFile: filepath.Join(filepath.Dir(cfg.StateFile), "task-runs.json"),
 	})
-	// 扫描周期：0 = 关闭（开关关着时也不启动）。热改走同一入口。
-	if cfg.Pool.QuotaScanEnabled {
-		sch.SetQuotaScanInterval(time.Duration(cfg.Pool.QuotaScanIntervalMinutes) * time.Minute)
-		schedulerCtx, cancelScheduler := context.WithCancel(context.Background())
-		defer cancelScheduler()
-		sch.StartQuotaScan(schedulerCtx)
-	}
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")
@@ -528,23 +496,8 @@ func main() {
 		ModelFallback: func() map[string]string { return live.Load().ModelFallback },
 		// 模型限流映射 tracker（与网关共用同一个实例）。
 		ModelLimits: modelLimits,
-		// 余额趋势采样记录器：nil 时该视图返回 501。
-		Balance: bal,
 		// 任务历史（签到/活跃/旅行等一行一次真实尝试）：nil 时 /panel/api/tasks 返回 501。
 		Tasks: taskHist,
-		// 主动配额扫描：nil 时视图降级为「未启用」，手动触发返回 501。
-		QuotaScan: quotaScan,
-		// RunQuotaScan 手动跑一轮（面板按钮）。sch 为 nil 时返回 0，不报错——
-		// 面板只管展示「跑了 0 条」，不必区分「没调度器」和「没有到期线」。
-		RunQuotaScan: func() int {
-			if sch == nil {
-				return 0
-			}
-			return sch.RunQuotaScanOnce(context.Background())
-		},
-		QuotaScanEnabled:         func() bool { return quotaScan != nil },
-		QuotaScanIntervalMinutes: cfg.Pool.QuotaScanIntervalMinutes,
-		QuotaScanBatch:           cfg.Pool.QuotaScanBatch,
 		// 后台任务的自动触发开关与成长任务排程共用热配置（schedule.growth_enabled）。
 		AutoTasksEnabled: sch.GrowthEnabled,
 		AuthDir:          cfg.AuthDir,
@@ -1156,11 +1109,6 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetSoftRateMax(newCfg.SoftRateMaxDur)
 	p.SetCostExploreInterval(newCfg.CostExploreIntervalDur) // costTier 探索窗口热生效（0 关停）
 	p.SetBalanceWindow(newCfg.BalanceWindowDur)             // 窗口用量调度热生效（0 关停）
-	// 主动配额扫描周期热生效：0 = 关闭。开关本身要重启（要建/销毁状态机），
-	// 周期与批量只改节流，随时可改。
-	if newCfg.Pool.QuotaScanEnabled {
-		sch.SetQuotaScanInterval(time.Duration(newCfg.Pool.QuotaScanIntervalMinutes) * time.Minute)
-	}
 	p.SetCreditFloor(newCfg.Pool.CreditFloor)               // 积分保底热生效（0 = 关闭）
 	p.SetCreditFloorMaxRate(newCfg.Pool.CreditFloorMaxRate) // 保底倍率上限热生效（0 = 严格模式）
 	p.SetWeights(newCfg.Pool.IdleWeightPerHour, newCfg.Pool.IdleWeightMax)

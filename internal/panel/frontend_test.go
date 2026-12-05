@@ -114,7 +114,7 @@ try {
 		t.Fatal(err)
 	}
 	hf.Close()
-	for _, hash := range []string{"#taskscenter", "#accounts", "#usage", "#models", "#config", "#logs", "#packages", "#modelrules"} {
+	for _, hash := range []string{"#taskscenter", "#accounts", "#usage", "#models", "#config", "#logs", "#events", "#packages", "#modelrules"} {
 		cmd := exec.Command(node, hf.Name(), "app.js")
 		cmd.Dir = "." // 测试工作目录 = internal/panel
 		cmd.Env = append(os.Environ(), "SMOKE_HASH="+hash)
@@ -566,7 +566,7 @@ func TestAppJSRequestMatch(t *testing.T) {
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('function reqMatch');
-const end = src.indexOf('function reqOutcomeTag');
+const end = src.indexOf('function reqModelText');
 if (start < 0 || end < 0) throw new Error('reqMatch not found');
 const ctx = {};
 vm.createContext(ctx);
@@ -741,150 +741,6 @@ process.stdout.write(JSON.stringify({
 	const want = `{"cn":null,"unknown":"unknown","denied":"denied","missing":"missing","partial":"partial","starved":"starved","rate":"rate","upstream":"upstream","ok":"ok","effBare":"ok","effPrefixed":"ok","cnBare":"unknown","noRealmBare":"unknown","globalBare":"ok","fallbackFrom":"unknown","fallbackTo":"ok","deniedTag":true}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("model availability=%s want %s", out, want)
-	}
-}
-
-// 用量时序图的柱体类名不得叫 bar：账号池的积分条是 .bar{height:3px}，而 SVG2 里
-// height 是 rect 的 CSS 几何属性——同名类会把每根柱子压成 3px 高，图看起来"没数据"。
-// 这个坑只能在浏览器里看出来，所以在这里钉住类名。
-func TestAppJSUsageChartBarClass(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; usage chart test skipped")
-	}
-	script := `const fs = require('fs');
-const vm = require('vm');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('function parsePointTime');
-const end = src.indexOf('function fmtTokTip');
-const escStart = src.indexOf('function esc(');
-const escEnd = src.indexOf('function ago(');
-const fmtStart = src.indexOf('function fmtTok(');
-const fmtEnd = src.indexOf('function usStat(');
-if ([start, end, escStart, escEnd, fmtStart, fmtEnd].some(v => v < 0)) throw new Error('usage chart helpers not found');
-const host = { innerHTML: '', textContent: '' };
-const ctx = {
-  Date, Number, String, Math, RegExp, isNaN, Set, Array, Object, Infinity,
-  document: { getElementById: () => host },
-  $: () => host,
-};
-vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(fmtStart, fmtEnd) + src.slice(start, end) +
-  '\nthis.renderUsageChart=renderUsageChart;', ctx);
-const series = [
-  { t: '2026-09-30T09', scope: 'hour', prompt_tokens: 35, completion_tokens: 16, total_tokens: 51, requests: 1 },
-  { t: '2026-09-30T11', scope: 'hour', prompt_tokens: 978324, completion_tokens: 20621, total_tokens: 998945, requests: 39 },
-  { t: '2026-09-30T13', scope: 'hour', prompt_tokens: 27400952, completion_tokens: 104913, total_tokens: 27505865, requests: 200 },
-];
-ctx.renderUsageChart(series);
-const svg = host.innerHTML;
-process.stdout.write(JSON.stringify({
-  hasUsbar: svg.includes('class="usbar"'),
-  hasBareBar: /class="bar"/.test(svg),
-  hasGradient: svg.includes('usGradP') && svg.includes('usGradC'),
-  barCount: (svg.match(/class="usbar"/g) || []).length,
-  hasPeak: svg.includes('峰值'),
-  hasAvg: svg.includes('均值'),
-  // 每根柱子一条自己的 <title>，且每条都是该点的数据（悬停不再全部显示最后一条）。
-  barTitles: (svg.match(/<g><title>/g) || []).length,
-  bareTitles: (svg.match(/<title>/g) || []).length - (svg.match(/<g><title>/g) || []).length,
-  titleHasOwnReq: (function () {
-    const ts = [...svg.matchAll(/<g><title>([^<]*)<\/title>/g)].map(m => m[1]);
-    return ts.length === 3 && ts.some(x => x.includes('1 次')) && ts.some(x => x.includes('39 次')) && ts.some(x => x.includes('200 次'));
-  })(),
-  emptyState: (function () { ctx.renderUsageChart([]); return host.innerHTML.includes('us-empty'); })(),
-}));`
-	f, err := os.CreateTemp(t.TempDir(), "usage-chart-*.cjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(script); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
-	if err != nil {
-		t.Fatalf("usage chart node test failed: %v\n%s", err, out)
-	}
-	const want = `{"hasUsbar":true,"hasBareBar":false,"hasGradient":true,"barCount":6,"hasPeak":true,"hasAvg":true,` +
-		`"barTitles":3,"bareTitles":0,"titleHasOwnReq":true,"emptyState":true}`
-	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("usage chart=%s\nwant %s", out, want)
-	}
-}
-
-// 「每日变化」柱状图：每根柱子必须自带 <title> 子节点。
-// 挂在 <svg> 根下（兄弟节点）时浏览器把它当整图说明，所有柱子共用第一条 ——
-// 表现是「悬停任意柱子永远是同一行」（issue #289）。故断言标题数 == 柱子数、
-// 互不相同、且全部出现在 <rect> 开闭标签之间。
-func TestAppJSDailyBarsTitlePerBar(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; daily bars test skipped")
-	}
-	script := `const fs = require('fs');
-const vm = require('vm');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const escStart = src.indexOf('function esc(');
-const escEnd = src.indexOf('function ago(');
-const deadStart = src.indexOf('function bhIsDead(');
-const deadEnd = src.indexOf('function disabledAge(');
-const mwStart = src.indexOf('function measureWidth(');
-const mwEnd = src.indexOf('function lineWidthFor(');
-const numStart = src.indexOf('function fmtNum(');
-const numEnd = src.indexOf('function fmtTokens(');
-const start = src.indexOf('function renderDailyBars(');
-const end = src.indexOf('function dayChangeOf(');
-if ([escStart, escEnd, deadStart, deadEnd, mwStart, mwEnd, numStart, numEnd, start, end].some(v => v < 0)) {
-  throw new Error('daily bars helpers not found');
-}
-const host = { innerHTML: '', clientWidth: 760 };
-const legendHost = { innerHTML: '' };
-const ctx = {
-  Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON,
-  CHART_FALLBACK_W: 760,
-  BH_COLORS: ['#111', '#222', '#333'],
-  overviewData: { accounts: [] },
-  getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }),
-  document: { getElementById: id => (id === 'bhDailyLegend' ? legendHost : host) },
-  $: id => (id === 'bhDailyLegend' ? legendHost : host),
-};
-vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(deadStart, deadEnd) +
-  src.slice(mwStart, mwEnd) + src.slice(numStart, numEnd) + src.slice(start, end) +
-  '\nthis.renderDailyBars=renderDailyBars;', ctx);
-ctx.renderDailyBars([
-  { uid: 'a', name: 'A', daily: [{ day: '2026-11-16', change: -455, full: false }, { day: '2026-11-17', change: 0, full: true }] },
-  { uid: 'b', name: 'B', daily: [{ day: '2026-11-16', change: 120, full: true }, { day: '2026-11-17', change: -30, full: true }] },
-]);
-const svg = host.innerHTML;
-const titles = [...svg.matchAll(/<title>([\s\S]*?)<\/title>/g)].map(m => m[1]);
-process.stdout.write(JSON.stringify({
-  barCount: (svg.match(/<rect/g) || []).length,
-  closedRects: (svg.match(/<\/rect>/g) || []).length,
-  titleCount: titles.length,
-  uniqueTitles: new Set(titles).size,
-  aTitles: titles.filter(x => x.startsWith('A ')).length,
-  bTitles: titles.filter(x => x.startsWith('B ')).length,
-  incompleteWarn: titles.filter(x => x.includes('采样不完整')).length,
-}));`
-	f, err := os.CreateTemp(t.TempDir(), "daily-bars-*.cjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(script); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
-	if err != nil {
-		t.Fatalf("daily bars node test failed: %v\n%s", err, out)
-	}
-	// 4 根柱（含 A 的零值底痕）各一条自己的标题；不完整日只有 A/11-16 那一条带警告。
-	const want = `{"barCount":4,"closedRects":4,"titleCount":4,"uniqueTitles":4,` +
-		`"aTitles":2,"bTitles":2,"incompleteWarn":1}`
-	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("daily bars=%s\nwant %s", out, want)
 	}
 }
 
@@ -1258,6 +1114,185 @@ func TestIndexHTMLConfigInputsUnique(t *testing.T) {
 	}
 }
 
+// TestAppJSRealmCreditsSummary 首页按国内版 / 国际版分别汇总当前可用积分与 7 日内到期总量，无到期时显示「7日内到期 0」。
+func TestAppJSRealmCreditsSummary(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; realm credits summary test skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('function summarizeRealmCredits(');
+const e = src.indexOf("$('accBody').addEventListener('click'");
+assert.ok(s >= 0 && e > s, 'summarizeRealmCredits block not found');
+const els = {};
+const $ = id => (els[id] = els[id] || { textContent: '', className: '', style: {} });
+const ctx = { Date, Number, Math, String, Array, Object, isFinite, $ };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(s, e) + '\nthis.sum=summarizeRealmCredits;this.fmt=formatRealmCreditVal;this.exp=formatRealmExpiry;this.tile=renderRealmCreditTile;', ctx);
+
+const nowMs = Date.parse('2026-12-05T12:00:00+08:00');
+const mixed = ctx.sum([
+  { realm: 'cn', credits: 1200, credits_total: 3000, credits_expiry_buckets: [{ date: '2026-12-06', remain: 30 }, { date: '2026-12-10', remain: 40 }, { date: '2026-12-25', remain: 500 }] },
+  { realm: 'cn', credits: 300, credits_total: 1000, credits_expiry_buckets: [{ date: '2026-12-06', remain: 20 }] },
+  { realm: 'global', credits: 500, credits_total: 1000, credits_earliest_expiry: '2026-12-18T10:00:00+08:00', credits_earliest_remaining: 150 },
+  { realm: 'cn', credits: 0, credits_total: -1 },
+], nowMs);
+assert.equal(mixed.cn.count, 3);
+assert.equal(mixed.cn.rem, 1500);
+assert.equal(mixed.cn.unlimited, 1);
+assert.equal(mixed.cn.exp7, 90);
+assert.equal(mixed.cn.earliestDate, '2026-12-06');
+assert.equal(mixed.cn.earliestDays, 1);
+assert.equal(mixed.cn.earliestAmt, 50);
+
+assert.equal(mixed.global.count, 1);
+assert.equal(mixed.global.rem, 500);
+assert.equal(mixed.global.exp7, 0);
+
+assert.equal(mixed.total.rem, 2000);
+assert.equal(mixed.total.exp7, 90);
+
+ctx.tile('cnV', 'cnM', 'cnE', mixed.cn);
+assert.equal(els.cnV.textContent, '1,500 · 含不限量');
+assert.ok(!els.cnV.textContent.includes('/'), 'should not show historical credits_total');
+assert.ok(els.cnM.textContent.includes('3 账号') && els.cnM.textContent.includes('含 1 不限量'));
+assert.equal(els.cnE.textContent, '7日内到期 90（明日 50）');
+assert.equal(els.cnE.className, 'rexp warn');
+
+// 单日到期（7 日后 12-12）应明确写「到期」而不是裸写「7日后」
+const singleDay = ctx.sum([{ realm: 'cn', credits: 100, credits_expiry_buckets: [{ date: '2026-12-12', remain: 31 }] }], nowMs);
+ctx.tile('sdV', 'sdM', 'sdE', singleDay.cn);
+assert.equal(els.sdE.textContent, '7日内到期 31（12-12 到期）');
+assert.equal(els.sdE.className, 'rexp warn');
+
+// 7 日内无到期时固定显示「7日内到期 0」
+ctx.tile('glV', 'glM', 'glE', mixed.global);
+assert.equal(els.glV.textContent, '500');
+assert.equal(els.glE.textContent, '7日内到期 0');
+assert.equal(els.glE.className, 'rexp');
+
+const empty = ctx.sum([], nowMs);
+assert.equal(ctx.fmt(empty.total, true), '0');
+assert.equal(ctx.fmt(empty.global, false), '—');
+ctx.tile('emV', 'emM', 'emE', empty.global);
+assert.equal(els.emE.textContent, '暂无账号');
+console.log('OK');`
+	f, err := os.CreateTemp(t.TempDir(), "realmcred-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("realm credits summary test failed: %v\n%s", err, out)
+	}
+}
+
+// TestAppJSAccountCreditsNoProgressBar 账号池积分列只展示当前积分数字，不渲染进度条。
+func TestAppJSAccountCreditsNoProgressBar(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; account credits bar test skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('function renderAccounts(list) {');
+const e = src.indexOf('// renderModelLocks');
+assert.ok(s >= 0 && e > s, 'renderAccounts block not found');
+const els = {};
+const el = k => (els[k] = els[k] || { textContent: '', value: '', innerHTML: '', querySelectorAll: () => [] });
+const stubs = {
+  document: { activeElement: null },
+  lastAccountsList: [], accRealmFilter: 'all',
+  accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {},
+  esc: x => String(x == null ? '' : x),
+  remarkName: (uid, name) => name,
+  rateLimitRowsHtml: () => '',
+  disabledKind: () => null, disabledAge: () => '',
+  ago: () => '刚刚', dur: () => '12m',
+  formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
+  accountProxyHTML: () => '',
+  $: el,
+  setHTML: (node, html) => { node.innerHTML = html; },
+};
+vm.createContext(stubs);
+vm.runInContext('let lastAccountsList = []; let accRealmFilter = "all";\n' + src.slice(s, e) + '\nthis.render = renderAccounts;', stubs);
+stubs.render([{ uid: 'u1', nickname: 'N1', realm: 'cn', credits: 1234, credits_total: 5000, success_count: 1, err_total: 0, in_flight: 0 }]);
+const html = el('accBody').innerHTML;
+assert.ok(html.includes('<td class="cred"') && html.includes('<div class="n">1,234</div>'), 'expected formatted credits without total');
+assert.ok(!html.includes('class="bar"'), 'credits cell must not render progress bar');
+console.log('OK');`
+	f, err := os.CreateTemp(t.TempDir(), "acccred-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("account credits bar test failed: %v\n%s", err, out)
+	}
+}
+
+// TestIndexHTMLIdsUnique 防止重复拼接弹窗/视图导致 DOM 出现同名 id（如曾重复两份 #remarkVeil / #vcVeil）。
+func TestIndexHTMLIdsUnique(t *testing.T) {
+	raw, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`\sid="([A-Za-z0-9_-]+)"`)
+	seen := map[string]int{}
+	for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+		seen[m[1]]++
+	}
+	if len(seen) == 0 {
+		t.Fatal("未从 index.html 扫到任何 id")
+	}
+	for id, n := range seen {
+		if n > 1 {
+			t.Errorf("index.html 中 id=%q 出现 %d 次（必须唯一）", id, n)
+		}
+	}
+}
+
+// TestAppJSAccountProxyHiddenWhenEmpty 代理池为空且账号为默认随机时，不渲染多余的代理下拉框。
+func TestAppJSAccountProxyHiddenWhenEmpty(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; account proxy test skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('const PROXY_STATES');
+const e = src.indexOf('function populateProxySelect(');
+assert.ok(s >= 0 && e > s, 'accountProxyHTML block not found');
+const ctx = { Array, esc: x => String(x == null ? '' : x), proxyData: null };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(s, e) + '\nthis.accountProxyHTML=accountProxyHTML;', ctx);
+ctx.proxyData = { proxies: [], bindings: {} };
+assert.equal(ctx.accountProxyHTML('u1'), '', 'empty proxies should hide random dropdown');
+ctx.proxyData = { proxies: [], bindings: { u1: { mode: 'direct' } } };
+assert.ok(ctx.accountProxyHTML('u1').includes('<select'), 'explicit direct binding stays visible');
+ctx.proxyData = { proxies: [{ id: 'p1', name: 'P1', status: 'healthy' }], bindings: {} };
+assert.ok(ctx.accountProxyHTML('u1').includes('<select'), 'non-empty proxies renders dropdown');
+console.log('OK');`
+	f, err := os.CreateTemp(t.TempDir(), "accproxy-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("accountProxyHTML test failed: %v\n%s", err, out)
+	}
+}
+
 // TestAppJSIdsExistInHTML 钉住「app.js 里 $('id') 引用的字面 id 必须在 index.html 里存在」。
 // 为什么需要：元素缺失时 $('x').innerHTML = ... 抛 TypeError，而 loadLogs 这类函数把它吞在
 // try/catch 里 —— 症状是整块视图静默空白（运行日志在合并 PR #87 时就丢过一次），
@@ -1280,52 +1315,6 @@ func TestAppJSIdsExistInHTML(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("没有从 app.js 里扫到任何 id 引用，正则可能失效")
-	}
-}
-
-// TestUsageChartSingleLegend 钉住「Token 时序」卡头只有一条图例、四个项目各出现一次。
-//
-// 为什么需要：合并上游 PR #87 时，排版重构版的图例（prompt/completion·均值）与 fork
-// 的图例（prompt/completion/缓存命中率）两条被同时留下 —— 同一张图上并排两套重复条目，
-// 用户读到「prompt completion 缓存命中率」和「prompt completion 均值」两种口径，无从
-// 判断该信哪个。图例是纯静态 HTML：Go 测试与 JS 语法检查全绿，浏览器也不报错，回归
-// 只能靠这条断言拦。
-func TestUsageChartSingleLegend(t *testing.T) {
-	html, err := os.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(html)
-	// 定位「Token 时序」那张图的卡头：页面上有多个 .uschart-hd（余额趋势也用同一套样式），
-	// 只按 class 找会命中第一个（余额水位），导致图例断言永远看到 0 项 ——
-	// 20261021 把「余额趋势」视图插到它前面时即踩到。改用「Token 时序」这个标签文本锚定。
-	start := strings.Index(body, `class="uschart-hd">`)
-	if start < 0 {
-		t.Fatal("index.html 里没有 uschart-hd 卡头")
-	}
-	// 从每个 uschart-hd 开始找，选取其片段里含「Token 时序」的那个
-	for {
-		end := strings.Index(body[start:], "</div>")
-		if end < 0 {
-			t.Fatal("uschart-hd 卡头没有闭合的 </div>")
-		}
-		if strings.Contains(body[start:start+end], "Token 时序") {
-			hd := body[start : start+end]
-			if n := strings.Count(hd, `class="legend"`); n != 1 {
-				t.Errorf("Token 时序卡头应只有 1 条图例，实际 %d 条（重复图例=同一张图两种口径）", n)
-			}
-			for _, item := range []string{"prompt", "completion", "缓存命中率", "均值"} {
-				if n := strings.Count(hd, item); n != 1 {
-					t.Errorf("图例项 %q 在卡头出现 %d 次，应为 1 次", item, n)
-				}
-			}
-			return
-		}
-		next := strings.Index(body[start+1:], `class="uschart-hd">`)
-		if next < 0 {
-			t.Fatal("未找到「Token 时序」卡头")
-		}
-		start = start + 1 + next
 	}
 }
 
@@ -1671,94 +1660,6 @@ vm.runInContext("'use strict';\n" + src.slice(start, src.indexOf('const PROXY_ST
 	}
 }
 
-// 账号池页的到期提醒快照：只吃 /overview 已有的最早到期字段，不发任何上游请求。
-// 钉三件事：按到期升序（最近的排最前）、无未来批次的账号不进表、剩余天数口径与
-// pkExpiryText 一致（ceil 到天）——否则同一条批次在「积分构成」页与账号池页会各说一个数。
-func TestAppJSExpirySnapshot(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; expiry snapshot test skipped")
-	}
-	script := `const fs = require('fs');
-const vm = require('vm');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('function expCSTDate');
-const end = src.indexOf('let lastPackages');
-if (start < 0 || end < 0 || end < start) throw new Error('expiry snapshot region not found');
-const els = {};
-const ctx = {
-  Date, Math, Number, String, isFinite,
-  PK_DAY_MS: 86400000,
-  $: id => (els[id] = els[id] || {
-    innerHTML: '', textContent: '', addEventListener: () => {},
-    querySelector: () => null,   // 无按钮桩 → applyRestToggle 取不到按钮直接返回
-  }),
-  esc: s => String(s == null ? '' : s),
-  fmtTok: v => String(v == null ? 0 : v),
-  pkExpiryDateTime: ms => new Date(ms).toISOString(),   // 只取前 10 位，时区口径由真函数负责
-};
-vm.createContext(ctx);
-// 展开态恢复由 TestAppJSExpiryRestToggleSurvivesRerender 专测；本用例的 tbody 桩没有按钮，
-// applyRestToggle 用 querySelector 取不到按钮会直接返回，不影响渲染断言。
-vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' +
-  src.slice(start, end) + '\nthis.renderExpirySnapshot = renderExpirySnapshot;', ctx);
-const day = n => new Date(Date.now() + n * 86400000).toISOString();
-ctx.renderExpirySnapshot({ accounts: [
-  { uid: 'aaaaaaaa-1', nickname: '秋',     credits_earliest_expiry: day(20), credits_earliest_remaining: 499 },
-  { uid: 'bbbbbbbb-2', nickname: '秋千易', credits_earliest_expiry: day(2),  credits_earliest_remaining: 41 },
-  { uid: 'cccccccc-3', nickname: '长期包', credits_earliest_expiry: null,   credits_earliest_remaining: 0 },
-  { uid: 'dddddddd-4', nickname: '零批次', credits_earliest_expiry: day(5), credits_earliest_remaining: 0 },
-]});
-const html = els['expBody'].innerHTML;
-// 单元格可能含嵌套标签（「最近到期」格里是两行排版），取文本时去标签；
-// 日期换成 <D> 占位（用例不绑定具体哪天，日期是否落在对应行由 datesOK 校验）。
-const strip = h => h.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-const mask = s => s.replace(/20\d\d-\d\d-\d\d/g, '<D>');
-const cells = h => h.split('<tr>').slice(1).map(r =>
-  [...r.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map(m => strip(m[1])));
-const rows = cells(html);
-const note = els['expNote'].textContent;   // 两次渲染前先取，下同
-
-// 5 个将到期账号 → 只展开最近 3 个，其余 2 个收纳成一行且默认收起。
-ctx.renderExpirySnapshot({ accounts: [1,2,3,4,5].map(n => ({ uid: 'u' + n, nickname: 'A' + n,
-  credits_earliest_expiry: day(n), credits_earliest_remaining: 10 * n })) });
-const html2 = els['expBody'].innerHTML;
-process.stdout.write(JSON.stringify({
-  rows: rows.map(c => [c[0], c[2], c[3], c[4]]),
-  when: mask(rows[0][1]),
-  datesOK: mask(rows[0][1]).indexOf('<D>') >= 0 && mask(rows[1][1]).indexOf('<D>') >= 0,
-  note: note,
-  head: cells(html2.split('<tr class="pk-group-summary"')[0]).map(c => [c[0], c[2]]),
-  restHidden: (html2.match(/<tr data-exp-row="rest" hidden>/g) || []).length,
-  label: (html2.match(/data-exp-rest="\d+"[^>]*>([^<]+)</) || ['', ''])[1],
-}));`
-	f, err := os.CreateTemp(t.TempDir(), "expsnap-*.cjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(script); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
-	if err != nil {
-		t.Fatalf("expiry snapshot node test failed: %v\n%s", err, out)
-	}
-	// 41 分 2 天后到期 → 日均需耗 21（ceil 20.5）；499 分 20 天 → 25（ceil 24.95）。
-	// 若把 ceil 改成 floor，这里必须变成 20 / 24。
-	// 「最近到期」格拆成两行：日期 +（N 天后到期）在第一行，随后批次在第二行；
-	// 单批次时没有随后行，也没有「7 天内合计」。
-	want := `{"rows":[["秋千易","2 天","41","21"],["秋","20 天","499","25"]],` +
-		`"when":"<D>（2 天后到期）",` +
-		`"datesOK":true,` +
-		`"note":` + strconv.Quote("2 个账号有未到期批次 · 未开启后台刷新 · 明细见「积分构成」") + `,` +
-		// 收纳：只展开最近到期的 3 个（A1/A2/A3 按到期升序），其余 2 个 hidden。
-		`"head":[["A1","明天"],["A2","2 天"],["A3","3 天"]],"restHidden":2,"label":"其余 2 个账号，展开"}`
-	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("到期快照渲染不符:\n got=%s\nwant=%s", out, want)
-	}
-}
-
 // 账号备注：键取 uid 前 8 位（与 renderUsageDim 账号维度、积分扣除表的 uid 前缀同源，
 // 三个表格因此能直接 join）；有备注时备注当主标识、原昵称作浅色虚体跟随；备注来自本机
 // 输入，必须转义后才能拼进 innerHTML。
@@ -1854,112 +1755,6 @@ func TestPanelRemarkWiring(t *testing.T) {
 	}
 }
 
-// TestAppJSExpiryRestToggleSurvivesRerender 钉住「其余 N 个账号」的展开态不会被 5s 轮询自动收起。
-//
-// 根因：账号池每 5s 调 loadOverview → renderExpirySnapshot 重建 #expBody.innerHTML；展开状态
-// 原先只写在 DOM（aria-expanded / hidden）上，重建即丢（用户看到「点展开后什么都不点又收起」）。
-// 现在状态存在模块级 restOpen，渲染后由 applyRestToggle 恢复；本测试同时钉住两个渲染函数的
-// 调用接线（只存状态不恢复，行为仍会回退）。
-func TestAppJSExpiryRestToggleSurvivesRerender(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; rest toggle test skipped")
-	}
-	script := `const fs = require('fs');
-const vm = require('vm');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('// 按 restOpen 把指定 tbody 的收纳行');
-const end = src.indexOf("bindRestToggle('expBody');") + "bindRestToggle('expBody');".length;
-if (start < 0 || end < 0) throw new Error('rest toggle block not found');
-
-// 极简 tbody 桩：只实现 applyRestToggle / bindRestToggle 用到的 querySelector(All) 与事件。
-function makeBody(n) {
-  const o = {
-    rows: [], btn: null, handlers: {},
-    addEventListener(ev, fn) { this.handlers[ev] = fn; },
-    querySelector(sel) { return sel === 'button[data-exp-rest]' ? this.btn : null; },
-    querySelectorAll(sel) { return sel === 'tr[data-exp-row="rest"]' ? this.rows : []; },
-  };
-  reset(o, n);
-  return o;
-}
-function reset(o, n) {
-  o.rows = Array.from({ length: n }, () => ({ hidden: true }));
-  o.btn = {
-    dataset: { expRest: String(n) },
-    textContent: '其余 ' + n + ' 个账号，展开',
-    attrs: { 'aria-expanded': 'false' },
-    getAttribute(k) { return this.attrs[k]; },
-    setAttribute(k, v) { this.attrs[k] = v; },
-  };
-}
-const bodies = { expBody: makeBody(7) };
-const $ = id => bodies[id] || null;
-const ctx = { $ };
-vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' + src.slice(start, end) +
-  '\nthis.restOpen = restOpen; this.applyRestToggle = applyRestToggle;', ctx);
-
-function click(body) {
-  body.handlers.click({ target: { closest: sel => (sel === 'button[data-exp-rest]' ? body.btn : null) } });
-}
-const exp = bodies.expBody;
-click(exp);
-const opened = { hidden: exp.rows.map(r => r.hidden), aria: exp.btn.attrs['aria-expanded'], text: exp.btn.textContent };
-// 模拟 5s 轮询重建 tbody：行/按钮回到折叠默认态，渲染函数随后按 restOpen 恢复。
-reset(exp, 7);
-ctx.applyRestToggle(exp, ctx.restOpen.expBody);
-const survived = { hidden: exp.rows.map(r => r.hidden), aria: exp.btn.attrs['aria-expanded'], text: exp.btn.textContent };
-click(exp);
-const collapsed = { hidden: exp.rows.map(r => r.hidden), aria: exp.btn.attrs['aria-expanded'], text: exp.btn.textContent };
-process.stdout.write(JSON.stringify({ opened, survived, collapsed }));`
-	f, err := os.CreateTemp(t.TempDir(), "rest-toggle-*.cjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(script); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
-	if err != nil {
-		t.Fatalf("rest toggle node test failed: %v\n%s", err, out)
-	}
-	const all = "[false,false,false,false,false,false,false]"
-	const none = "[true,true,true,true,true,true,true]"
-	want := `{"opened":{"hidden":` + all + `,"aria":"true","text":"收起其余 7 个账号"},` +
-		`"survived":{"hidden":` + all + `,"aria":"true","text":"收起其余 7 个账号"},` +
-		`"collapsed":{"hidden":` + none + `,"aria":"false","text":"其余 7 个账号，展开"}}`
-	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("收纳行展开/恢复不符:\n got=%s\nwant=%s", strings.TrimSpace(string(out)), want)
-	}
-
-	// 接线：渲染函数必须在重建 innerHTML 之后恢复状态（先恢复会被随后的重建覆盖）。
-	raw, err := os.ReadFile("app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	jsStr := string(raw)
-	for _, fn := range []struct{ name, call string }{
-		{"renderExpirySnapshot", "applyRestToggle($('expBody'), restOpen.expBody);"},
-	} {
-		at := strings.Index(jsStr, "function "+fn.name+"(")
-		if at < 0 {
-			t.Fatalf("app.js 找不到 %s", fn.name)
-		}
-		body := jsStr[at:]
-		if end := strings.Index(body, "\n}\n"); end > 0 {
-			body = body[:end]
-		}
-		rebuild := strings.Index(body, ".innerHTML")
-		restore := strings.Index(body, fn.call)
-		if rebuild < 0 || restore < 0 || restore < rebuild {
-			t.Errorf("%s 未在重建 innerHTML 后恢复收纳展开态（innerHTML@%d restore@%d）",
-				fn.name, rebuild, restore)
-		}
-	}
-}
-
 // TestAppJSModelBusyTag 模型行渲染行为：busy/congested 必须出标签（bad 色），
 // idle/normal 与缺字段必须安静——「模型与档位」是唯一能看到 congested/unavailable 的地方。
 // 行为断言而非字符串断言：后者在 `if (false)` 这种「代码在但永远不跑」下仍会通过。
@@ -2016,138 +1811,7 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// TestAppJSExpirySnapshotBuckets 到期提醒快照必须消费 credits_expiry_buckets：
-// 同日多包取聚合后的该日合计、后续批次列在日期下方、7 天内合计可读、排序稳定，
-// 并在旧 state 无 buckets 时退回最早一批兜底。节奏标注必须来自 overview 的
-// balance_refresh_sec/balance_refreshed_at，而不是界面轮询间隔。
-func TestAppJSExpirySnapshotBuckets(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; expiry snapshot test skipped")
-	}
-	script := `const fs = require('fs');
-const vm = require('vm');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('function expCSTDate');
-const end = src.indexOf('// 收纳行展开/收起');
-if (start < 0 || end < 0) throw new Error('expiry snapshot helpers not found');
-const ctx = {
-  Number, String, Array, Date, Math, JSON, PK_DAY_MS: 86400000,
-  expBody: { innerHTML: '', querySelector: () => null }, expNote: { textContent: '' },
-  expTotalBody: { innerHTML: '' }, expTotalNote: { textContent: '' },
-  esc: s => String(s), fmtTok: n => String(n),
-  pkExpiryDateTime: ms => new Date(ms).toISOString(),
-};
-ctx.$ = id => ctx[id];
-vm.createContext(ctx);
-// 展开态恢复另有专测；这里只断言快照/排序/兜底渲染（桩无按钮 → applyRestToggle 直接返回）。
-vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' +
-  src.slice(start, end) + '\nthis.renderExpirySnapshot=renderExpirySnapshot;', ctx);
-const day = n => {
-  const d = new Date(Date.now() + n * 86400000);
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(d);
-  const p = t => (parts.find(x => x.type === t) || {}).value;
-  return p('year') + '-' + p('month') + '-' + p('day');
-};
-ctx.renderExpirySnapshot({
-  balance_refresh_sec: 300,
-  balance_refreshed_at: new Date().toISOString(),
-  accounts: [
-    { uid: 'b', nickname: 'B', credits_expiry_buckets: [
-      { date: day(5), remain: 300 }, { date: day(3), remain: 120 }] },
-    { uid: 'a', nickname: 'A', credits_expiry_buckets: [{ date: day(3), remain: 150 }] },
-  ],
-});
-const buckets = { html: ctx.expBody.innerHTML, note: ctx.expNote.textContent,
-  tot: ctx.expTotalBody.innerHTML };
-ctx.renderExpirySnapshot({
-  accounts: [{ uid: 'c', nickname: 'C',
-    credits_earliest_expiry: new Date(Date.now() + 3 * 86400000).toISOString(),
-    credits_earliest_remaining: 77 }],
-});
-const fb = ctx.expBody.innerHTML.includes('77');  // 后面还要渲混域快照，先取
-// 跨账号合计（issue #102）：两个号在 day(3) 各自到期 120/150 → 一行 270 / 2 个号；
-// day(5) 只有 B 的 300 → 1 个号。同域不拆，不出现域标签。
-const tot = buckets.tot;
-const rowsOf = html => (html.match(/<tr>/g) || []).length;
-const cellsOf = html => (html.match(/<td/g) || []).length;
-// 主行里的数字加粗了（<b>），断言「7 天内合计 420」时先去掉标签。
-const stripTags = h => h.replace(/<[^>]*>/g, '');
-// 混域：同一份快照里 cn 与 global 必须分行合计，不能加成一笔。
-ctx.renderExpirySnapshot({ accounts: [
-  { uid: 'x', realm: 'cn', credits_expiry_buckets: [{ date: day(3), remain: 100 }] },
-  { uid: 'y', realm: 'global', credits_expiry_buckets: [{ date: day(3), remain: 40 }] },
-] });
-const mixed = ctx.expTotalBody.innerHTML;
-process.stdout.write(JSON.stringify({
-  order: buckets.html.indexOf('>A<') >= 0 && buckets.html.indexOf('>A<') < buckets.html.indexOf('>B<'),
-  hasRest: buckets.html.includes('随后'),
-  weekSum: stripTags(buckets.html).includes('7 天内合计 420'),
-  dayLabel: buckets.html.includes('3 天'),
-  note: buckets.note,
-  fallback: fb,
-  totRows: rowsOf(tot), totCells: cellsOf(tot),
-  totDay3: tot.includes('>270<') && tot.includes('>2<'), totDay5: tot.includes('>300<'),
-  totNoRealm: !tot.includes('国内版'),
-  mixedRows: rowsOf(mixed), mixedSplit: mixed.includes('100') && mixed.includes('40') &&
-    !mixed.includes('140'),
-  totNote: ctx.expTotalNote.textContent,
-}));`
-	f, err := os.CreateTemp(t.TempDir(), "expiry-snapshot-*.cjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(script); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
-	if err != nil {
-		t.Fatalf("expiry snapshot node test failed: %v\n%s", err, out)
-	}
-	got := strings.TrimSpace(string(out))
-	for _, want := range []string{
-		`"order":true`, `"hasRest":true`, `"weekSum":true`, `"dayLabel":true`, `"fallback":true`,
-		`"totRows":2`, `"totCells":8`, `"totDay3":true`, `"totDay5":true`, `"totNoRealm":true`,
-		`"mixedRows":2`, `"mixedSplit":true`, `"totNote":"2 个到期日"`,
-		`每 5 分钟后台刷新`, `2 个账号有未到期批次`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("expiry snapshot 输出缺少 %q: %s", want, got)
-		}
-	}
-}
-
-// TestExpiryTotalCollapsed 跨账号合计必须默认收起：它和按账号的表叠在一起太吵
-// （用户反馈）。<details> 不带 open 才收，写了 open 就等于没做。
-func TestExpiryTotalCollapsed(t *testing.T) {
-	raw, err := os.ReadFile("index.html")
-	if err != nil {
-		t.Fatalf("read index.html: %v", err)
-	}
-	m := regexp.MustCompile(`<details([^>]*)>`).FindAllStringSubmatch(string(raw), -1)
-	found := false
-	for _, g := range m {
-		if !strings.Contains(string(raw), "expTotalBody") {
-			continue
-		}
-		if strings.Contains(g[1], "exp-total") {
-			found = true
-			if strings.Contains(g[1], "open") {
-				t.Fatal("跨账号合计的 details 带 open，等于没收起")
-			}
-		}
-	}
-	if !found {
-		t.Fatal("跨账号合计没有包在 <details class=\"exp-total\"> 里")
-	}
-}
-
-// TestAppJSUsageDimColumnCounts 用量明细三个维度必须「表头格数 = 数据行格数 = 空态 colspan」。
-// issue #32：usRow 一直输出缓存命中率单元格，但 usDimHead 的表头漏了「缓存命中率」，
-// 导致 Completion 及其后所有列整体左移一格。此测试把三方计数钉死，防再次漂移。
+// TestAppJSUsageDimColumnCounts 用量明细两个核心维度必须「表头格数 = 数据行格数 = 空态 colspan」。
 func TestAppJSUsageDimColumnCounts(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -2156,29 +1820,38 @@ func TestAppJSUsageDimColumnCounts(t *testing.T) {
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const hs = src.indexOf('function usRow');
-const he = src.indexOf('/* usTabsHtml');
-if (hs < 0 || he < 0) throw new Error('usRow/usDimHead not found');
-const ctx = { Number, String, RegExp, Math, Array, Object };
+const hs = src.indexOf('const US_DIMS');
+const he = src.indexOf('function setUsTab(');
+if (hs < 0 || he < 0) throw new Error('US_DIMS/renderUsageDim not found');
+const els = {};
+const $ = id => (els[id] = els[id] || { innerHTML: '', textContent: '' });
+const ctx = { Number, String, RegExp, Math, Array, Object, Map, Set, $, usageData: null, usTab: 'model', usSort: 'total' };
 vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + 
+vm.runInContext("'use strict';\n" +
   src.slice(hs, he) +
   '\nconst esc = s => String(s);' +
   '\nconst fmtTok = n => String(n);' +
   '\nconst fmtMs = n => String(n);' +
   '\nconst fmtRate = n => String(n);' +
+  '\nconst fmtCredit = n => String(n);' +
+  '\nconst fmtCreditRatio = () => "1 / 1M";' +
   '\nconst fmtHit = () => "50%";' +
+  '\nconst remarkName = (u, h) => h;' +
   '\nconst usMixBar = () => "";' +
-  '\nthis.usRow = usRow; this.usDimHead = usDimHead; this.US_DIMS = US_DIMS;',
+  '\nthis.renderUsageDim = renderUsageDim; this.usDimHead = usDimHead; this.US_DIMS = US_DIMS;',
   ctx
 );
 const count = html => (html.match(/<(td|th)\b/g) || []).length;
-const a = { requests: 1, errors: 0, prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, avg_latency_ms: 1, avg_tokens_per_second: 1 };
 const out = {};
-for (const dim of ['account', 'model', 'realm']) {
-  const m = ctx.US_DIMS[dim];
-  const row = ctx.usRow('x', '', a, dim === 'account' ? '<td class=\"num\">cn</td>' : '', m.withPerf, '');
-  out[dim] = { head: count(ctx.usDimHead(dim)), row: count(row), span: m.span };
+for (const dim of ['model', 'account']) {
+  ctx.usTab = dim;
+  ctx.usageData = {
+    by_model: [{ key: 'm1', requests: 1, errors: 0, prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, credit_samples: 1, credits: 1 }],
+    by_account: [{ key: 'uid1', realm: 'cn', extra: 'A', requests: 1, errors: 0, prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, credit_samples: 1, credits: 1 }],
+    credit_by_model: [{ key: 'cn:m1', realm: 'cn', rate: '0.5' }],
+  };
+  ctx.renderUsageDim();
+  out[dim] = { head: count(els.usDimHead.innerHTML), row: count(els.usDimBody.innerHTML), span: ctx.US_DIMS[dim].span };
 }
 process.stdout.write(JSON.stringify(out));`
 	f, err := os.CreateTemp(t.TempDir(), "usdim-*.cjs")
@@ -2194,7 +1867,7 @@ process.stdout.write(JSON.stringify(out));`
 		t.Fatalf("usage dim column test failed: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
-	const want = `{"account":{"head":11,"row":11,"span":11},"model":{"head":8,"row":8,"span":8},"realm":{"head":8,"row":8,"span":8}}`
+	const want = `{"model":{"head":8,"row":8,"span":8},"account":{"head":8,"row":8,"span":8}}`
 	if got != want {
 		t.Fatalf("usage dim counts=%s want %s", got, want)
 	}
@@ -2298,89 +1971,6 @@ func TestAppJSAllCalledFunctionsDefined(t *testing.T) {
 			t.Errorf("app.js 调用了 %s() 但本文件里没有定义（调用 %d 次）—— 典型成因：搬代码时漏搬底层工具函数；"+
 				"运行时会在调用点抛 ReferenceError，若被 try/catch 吞掉则表现为「页面空白但无报错」", name, missing[name])
 		}
-	}
-}
-
-// TestAppJSBalanceWindowFilterWired 钉住「余额趋势」的窗口选择器与刷新按钮**真的接了事件**。
-//
-// 为什么需要（issue #186）：这两个控件在 index.html 里一直都在，loadBalance 也会读
-// `#bhWindow.value`，但没人给它们绑事件——只有切视图才会重跑一次。用户改窗口、点刷新
-// 全都没反应，看起来就是「时间筛选器失效」。
-//
-// 判据是行为而非字面：在 node + DOM 桩里调用绑上去的处理函数，看它有没有按当前窗口值
-// 去取数据，而不是 grep 源码里有没有那两行。
-func TestAppJSBalanceWindowFilterWired(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed; balance filter wiring test skipped")
-	}
-	harness := `const fs = require('fs');
-const vm = require('vm');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const inert = new Proxy(function () {}, {
-  get(t, k) { if (k === Symbol.toPrimitive) return () => ''; return inert; },
-  set() { return true; }, apply() { return inert; }, construct() { return inert; }, has() { return true; },
-});
-// 只有这两个控件给真对象：要读回 app.js 绑上去的 onchange/onclick 并调用它们。
-const els = {};
-function el(id) {
-  if (!els[id]) els[id] = { id, value: '', innerHTML: '', textContent: '', style: {}, className: '', setAttribute() {}, getAttribute() { return null; }, querySelectorAll() { return []; }, addEventListener() {}, appendChild() {} };
-  return els[id];
-}
-const fetched = [];
-// 先把两个控件建出来：撤掉接线时 getElementById 不会被子调用，桩里没有它们就会
-// 以「桩没拿到」这种看不清的错失败，而真正想说的是「没绑事件」。
-el('bhWindow'); el('btnBalHist');
-const sandbox = new Proxy({
-  location: { hash: '#accounts' },   // 不要在加载期就落到 balhist，否则请求数是脏的
-  history: { replaceState() {} },
-  localStorage: { getItem: () => null, setItem() {} },
-  navigator: { clipboard: { writeText: () => Promise.resolve() } },
-  document: { getElementById: id => (id === 'bhWindow' || id === 'btnBalHist') ? el(id) : inert,
-    querySelectorAll: () => [], querySelector: () => inert, addEventListener() {},
-    documentElement: inert, head: inert, body: inert, createElement: () => inert, cookie: '' },
-  fetch: u => { fetched.push(String(u)); return new Promise(() => {}); },  // 永不 resolve：只验「有请求发出」
-  addEventListener() {}, removeEventListener() {},
-  matchMedia: () => ({ matches: false, addEventListener() {} }),
-  setInterval, clearInterval, setTimeout, clearTimeout,
-  console, JSON, Math, Date, Number, String, Boolean, Object, Array, Promise, Map, Set, WeakMap, RegExp, Error, TypeError, isNaN, parseInt, parseFloat, encodeURIComponent, decodeURIComponent, URL, Symbol, Proxy, Reflect,
-}, { get(t, k) { return t[k]; }, has() { return true; } });
-sandbox.window = sandbox; sandbox.globalThis = sandbox;
-vm.createContext(sandbox);
-try { vm.runInContext("'use strict';\n" + src, sandbox, { filename: 'app.js' }); }
-catch (e) { console.log('LOAD FAIL: ' + (e && e.stack ? e.stack : e)); process.exit(2); }
-
-function fail(m) { console.log('FAIL: ' + m); process.exit(1); }
-const w = els.bhWindow, b = els.btnBalHist;
-if (!w) fail('桩没拿到 #bhWindow');
-if (typeof w.onchange !== 'function') fail('#bhWindow 没有绑定 onchange —— 改了窗口不会重新取数（issue #186）');
-w.value = '1'; w.onchange();
-if (!fetched.some(u => u.indexOf('/panel/api/balance_history?days=1') >= 0))
-  fail('改窗口后没有按 days=1 取数，实际请求：' + JSON.stringify(fetched));
-if (!b) fail('桩没拿到 #btnBalHist');
-if (typeof b.onclick !== 'function') fail('#btnBalHist 没有绑定 onclick —— 刷新按钮是死的');
-const before = fetched.length;
-w.value = '7'; b.onclick();
-if (fetched.length <= before) fail('点刷新没有重新取数');
-const last = fetched[fetched.length - 1];
-if (last.indexOf('days=7') < 0) fail('刷新用的是过期的窗口值，实际请求：' + last);
-console.log('OK');
-process.exit(0);
-`
-	hf, err := os.CreateTemp(t.TempDir(), "balwire-*.cjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := hf.WriteString(harness); err != nil {
-		t.Fatal(err)
-	}
-	hf.Close()
-	out, err := exec.Command(node, hf.Name(), "app.js").CombinedOutput()
-	if err != nil {
-		t.Fatalf("余额趋势控件接线测试失败: %v\n%s", err, out)
-	}
-	if !bytes.Contains(out, []byte("OK")) {
-		t.Fatalf("余额趋势控件接线测试未通过:\n%s", out)
 	}
 }
 

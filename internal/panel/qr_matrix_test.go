@@ -29,7 +29,7 @@ func TestAppJSQRMatrix(t *testing.T) {
 	script := `const fs = require('fs'), vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('/* ── 精简 QR 编码器');
-const end = src.indexOf('/* ── 开学季券码查询');
+const end = src.indexOf('function copyText(');
 if (start < 0 || end < start) throw new Error('QR block not found');
 const ctx = { TextEncoder, Math, Array, Error };
 vm.createContext(ctx);

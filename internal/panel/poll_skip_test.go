@@ -33,7 +33,7 @@ const ctx = {
   api: async () => store.payload,
   esc: x => String(x == null ? '' : x),
   setHTML: () => {}, toast: () => {},
-  renderUpdateStatus: () => {}, renderExpirySnapshot: () => {},
+  renderUpdateStatus: () => {},
   renderAccounts: () => { calls.accounts++; },
   renderModelLocks: () => { calls.locks++; },
   startPolling: () => {},

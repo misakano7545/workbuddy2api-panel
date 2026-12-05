@@ -602,20 +602,6 @@ type Config struct {
 		// 只对 6004 生效；11102/11101/普通 429/5xx 都不降级。
 		// 缺省 nil = 不降级（对老配置零影响）。
 		ModelFallback map[string]string `json:"model_fallback"`
-
-		// QuotaScanEnabled 主动配额扫描开关。**默认 false**：这是真计费请求
-		// （每条线一次最小对话），不是免费探测，必须运维显式 opt-in。
-		// 热生效（SetQuotaScanInterval），不进 restartRequiredFields。
-		QuotaScanEnabled bool `json:"quota_scan_enabled"`
-		// QuotaScanIntervalMinutes 扫描周期，默认 360（6 小时），合法区间 30~10080。
-		// 比额度重置周期更密没有收益：满的线在重置前扫多少次都是满的。
-		QuotaScanIntervalMinutes int `json:"quota_scan_interval_minutes"`
-		// QuotaScanBatch 每轮最多发几条。串行 + 间隔，别和真实请求抢上游。
-		QuotaScanBatch int `json:"quota_scan_batch"`
-		// QuotaScanModels 要盯的模型白名单；空 = 用每个账号近期实测过的模型。
-		QuotaScanModels []string `json:"quota_scan_models"`
-		// QuotaScanMaxFails 连续失败几次推到下一周期（不再短退避）。
-		QuotaScanMaxFails int `json:"quota_scan_max_fails"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -958,11 +944,6 @@ func Default() *Config {
 	c.Pool.CostExploreInterval = "30m"
 	// 窗口用量调度默认 1h（issue #112：热点号降权，把流量摊给闲置号）；"0" 关停。
 	c.Pool.BalanceWindow = "1h"
-	// 主动配额扫描默认关闭：每条线都要真发一次对话，是计费行为，必须显式开。
-	c.Pool.QuotaScanEnabled = false
-	c.Pool.QuotaScanIntervalMinutes = 360
-	c.Pool.QuotaScanBatch = 4
-	c.Pool.QuotaScanMaxFails = 3
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"

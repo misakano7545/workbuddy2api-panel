@@ -24,7 +24,7 @@ func TestUsageHoursFrontendRender(t *testing.T) {
 	}
 	script := `const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const src=fs.readFileSync(process.argv[2],'utf8');
-const start=src.indexOf('/* renderUsageHours'),end=src.indexOf('/* fmtTokTimeLabel');
+const start=src.indexOf('/* renderUsageHours'),end=src.indexOf('/* fmtHit');
 assert(start>=0&&end>start,'renderUsageHours 区段定位失败');
 const hosts={usHourBody:{innerHTML:''}};
 const ctx={$:id=>hosts[id],

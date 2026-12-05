@@ -166,13 +166,7 @@
     "credit_floor": 100,
     "model_quota_skip_percent": 0,
     "reserve_credits": 10,
-    "model_fallback": {},
-    "_comment_quotascan": "主动配额扫描：真计费请求（每条线一次最小对话），默认关闭。只扫每个账号近期实测过的模型，每轮最多 quota_scan_batch 条。",
-    "quota_scan_enabled": false,
-    "quota_scan_interval_minutes": 360,
-    "quota_scan_batch": 4,
-    "quota_scan_models": [],
-    "quota_scan_max_fails": 3
+    "model_fallback": {}
   },
   "session_sticky": {
     "enabled": true,

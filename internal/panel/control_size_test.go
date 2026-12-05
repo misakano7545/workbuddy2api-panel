@@ -51,10 +51,6 @@ func TestCompactControlsSameHeight(t *testing.T) {
 	if !strings.Contains(css, `<select id="accGroupFilter" class="xs"`) {
 		t.Error(`账号池的分组筛选 #accGroupFilter 缺 class="xs"，会回落成全局 38px 下拉`)
 	}
-	// 余额趋势的域切换分段控件以前完全没有样式，必须至少写到内层按钮。
-	if _, ok := cssRuleBody(css, ".seg button"); !ok {
-		t.Error("余额趋势的域切换 .seg 没有样式：内层 <button> 会吃全局 7px 13px / 14px")
-	}
 }
 
 // cssRuleBody 返回选择器列表与 sel 完全一致的 CSS 规则的花括号内声明。
