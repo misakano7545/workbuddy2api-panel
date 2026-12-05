@@ -685,10 +685,7 @@ func main() {
 	modelLimits.Start(ctx)
 	proxyCtx, stopProxies := context.WithCancel(ctx)
 	proxyDone := make(chan struct{})
-	go func() {
-		defer close(proxyDone)
-		proxies.Run(proxyCtx)
-	}()
+	// 周期探测的 goroutine 在下面的预热段里起（issue #330：必须先 CheckAll 再 Run）。
 	defer func() { stopProxies(); <-proxyDone }()
 	updateManager.SetRestart(stop)
 	go updateManager.Run(ctx)
@@ -760,10 +757,17 @@ func main() {
 	// 一个 healthy 都没有，经代理的预热请求必然拿到 "no healthy proxy available"，
 	// 日志看起来像线路坏了、实际上只是还没探。有上限、仍是异步（监听已在此之前 bind）。
 	go func() {
+		defer close(proxyDone)
 		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		proxies.CheckAll(probeCtx)
 		cancel()
-		warmModelRates(ctx, up, p)
+		// 周期探测在首轮之后才起（issue #330）：Run 的第一轮会把 attemptedAt 为零的
+		// 节点全部立刻派给 probe worker 并置 checking，而 Probe 撞上 checking 是直接
+		// 返回 nil（「已在探测」当成成功）——CheckAll 因此瞬间返回，预热仍会在探测
+		// 完成前跑，重启时那条 "no healthy proxy available" 的假 WARN 照样出现。
+		// 反过来放就没事：CheckAll 已把每个节点探完，Run 起手时没有 due 的节点。
+		go warmModelRates(ctx, up, p)
+		proxies.Run(proxyCtx)
 	}()
 
 	// 诊断用：WB2API_PPROF=127.0.0.1:6060 时另起一个只跑 pprof 的监听。
