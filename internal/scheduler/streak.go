@@ -100,15 +100,21 @@ func compactJSON(raw json.RawMessage) string {
 
 // makeupMissed 本月漏签且有补签卡时自动补签（保住连登连续天数）。
 // 从最近一天往回补（最近的最值钱），最多补到卡用光。
-// 上游拒绝即停：注册前的日子同样是 0 分，无法与漏签区分，只能由拒绝兜底。
-// 无卡 / 无漏签 / 查询失败均静默（不影响主流程）。
+// 补签窗口由连登状态定：不早于 max(月初, launch_date, 2026-06-17)，且跳过已补登日期
+// （streak.makeup_dates）——否则最近那个已补过的断点会被反复提交，被上游拒绝后
+// 按「拒绝即停」把真正可补的更早断点一起挡掉。
+// 无卡 / 无漏签 / 查询失败 / 契约缺字段均静默（不影响主流程）。
 func (s *Scheduler) makeupMissed(a *auth.Auth) {
-	broken, err := s.cfg.Upstream.HeatmapBrokenDates(a)
-	if err != nil || len(broken) == 0 {
-		return
-	}
+	// 先读连登：无卡就不必打 heatmap（少一次只读请求）；同时把补签窗口需要的
+	// launch_date / makeup_dates 一并取回来交给 HeatmapBrokenDates。
 	full, err := s.cfg.Upstream.GrowthStreakFull(a)
 	if err != nil || full.MakeupCards.Balance <= 0 {
+		return
+	}
+	// 已补登日期、活动上线日都在 HeatmapBrokenDates 里排除；
+	// launch_date 缺失时它返回错误，这里静默跳过（不花卡），保持「查询失败不猜」的约定。
+	broken, err := s.cfg.Upstream.HeatmapBrokenDates(a, full)
+	if err != nil || len(broken) == 0 {
 		return
 	}
 	for i, n := 0, min(full.MakeupCards.Balance, len(broken)); i < n; i++ {

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
+	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 )
@@ -25,15 +27,47 @@ func (c *Client) ClaimGift(a *auth.Auth) (int64, error) {
 	return resp.Credit, nil
 }
 
-// HeatmapBrokenDates 返回本月（今天所在月的 1 号起）到今天（不含）之间
-// score==0 的日期，升序。
+// makeupLaunchFloor 官方成长中心活动起始日（AllTasksPage.canMakeup 的硬地板）：
+// 任何补签日期都不得早于这天，与 launch_date 取大。
+const makeupLaunchFloor = "2026-06-17"
+
+// makeupDate 校验 YYYY-MM-DD 并原样返回；格式不对返回 false（调用方停止，不猜）。
+func makeupDate(s string) (string, bool) {
+	if len(s) != 10 {
+		return "", false
+	}
+	if _, err := time.Parse("2006-01-02", s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// HeatmapBrokenDates 返回可补签的断登日期（升序）。
 //
-// 下界只能取月首，不能更宽：score==0 同时表示「那天漏签」和「那天账号还不存在」
-// （探针实测：注册前的日子也是 0 分，heatmap 的 range 是近 365 天），只有上游能
-// 区分两者——所以这里只做时间窗收窄，交给 UseMakeupCard 的拒绝兜底。
-// 今天不算：当天未结束，0 分不代表漏签。today.date 由响应给出，不读宿主机时钟
-// （宿主机若为 UTC，本地 08:00 前会算错天）。
-func (c *Client) HeatmapBrokenDates(a *auth.Auth) ([]string, error) {
+// 窗口对齐官方 canMakeup：同一自然月、今天之前、不早于
+// max(月初, launch_date, makeupLaunchFloor)，且**不在 streak.makeup_dates 里**。
+// makeup_dates 是已补登历史，用作待办清单会重复提交最近断点，被上游拒绝后
+// 还会按「拒绝即停」把真正可补的更早断点一起挡掉。
+// score==0 同时表示「漏签」和「账号还不存在」，所以下界只能靠 launch_date 收窄，
+// 剩下的边界仍由 UseMakeupCard 的拒绝兜底（UseMakeupCard 语义不变）。
+// today 取响应里的服务端日期，不读宿主机时钟。
+// full 为 nil / launch_date 缺失 / makeup_dates 格式异常 → 返回错误，一张卡都不花。
+func (c *Client) HeatmapBrokenDates(a *auth.Auth, full *StreakFull) ([]string, error) {
+	if full == nil {
+		return nil, fmt.Errorf("heatmap: 缺少连登状态，无法确定补签窗口")
+	}
+	launch, ok := makeupDate(strings.TrimSpace(full.LaunchDate))
+	if !ok {
+		return nil, fmt.Errorf("heatmap: launch_date 缺失或格式无效（%q），不猜补签窗口", full.LaunchDate)
+	}
+	madeUp := make(map[string]bool, len(full.Streak.MakeupDates))
+	for _, raw := range full.Streak.MakeupDates {
+		d, ok := makeupDate(strings.TrimSpace(raw))
+		if !ok {
+			return nil, fmt.Errorf("heatmap: makeup_dates 里 %q 格式无效", raw)
+		}
+		madeUp[d] = true
+	}
 	data, err := c.growthJSON(a, http.MethodGet, "/activity/growth/heatmap", nil)
 	if err != nil {
 		return nil, err
@@ -53,16 +87,27 @@ func (c *Client) HeatmapBrokenDates(a *auth.Auth) ([]string, error) {
 	if len(resp.Today.Date) < 10 {
 		return nil, fmt.Errorf("heatmap 缺 today.date（结构未知，不敢猜窗口）")
 	}
-	today := resp.Today.Date[:10]
-	monthStart := today[:8] + "01"
+	today, ok := makeupDate(resp.Today.Date[:10])
+	if !ok {
+		return nil, fmt.Errorf("heatmap today.date 格式无效（%q）", resp.Today.Date)
+	}
+	floor := today[:8] + "01"
+	if launch > floor {
+		floor = launch
+	}
+	if makeupLaunchFloor > floor {
+		floor = makeupLaunchFloor
+	}
 	var out []string
 	for _, cell := range resp.Cells {
-		d := cell.Date
-		if len(d) < 10 {
+		if len(cell.Date) < 10 {
 			continue
 		}
-		d = d[:10]
-		if cell.Score == 0 && d >= monthStart && d < today {
+		d, ok := makeupDate(cell.Date[:10])
+		if !ok {
+			continue
+		}
+		if cell.Score == 0 && d >= floor && d < today && !madeUp[d] {
 			out = append(out, d)
 		}
 	}

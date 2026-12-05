@@ -26,6 +26,9 @@ import (
 // campaignDefaultModule / campaignDefaultCode 当前在跑的活动（星巴克 11/12–11/16）。
 // 调用方可用 ?module= / ?code= 覆盖，免得每有活动就改代码。
 //
+// campaignDefaultCode 只是**兜底**：先按官方横幅发现当期活动码（campaignDiscoverCode），
+// 发现不到才用它。活动码每期一换，常量迟早过期（换期后只剩「活动不在进行中」）。
+//
 // module 留空是这期的真实形状（`/portal/activity/tasks`）；早期咖啡节那期要
 // 传 module=coffee（`/portal/activity/coffee/tasks`）。
 const (
@@ -55,16 +58,69 @@ type campaignAccount struct {
 	Err   string   `json:"error,omitempty"`
 }
 
-// campaignIdent 取 module / code（空则用当前活动的缺省值）并校验形状。
-func campaignIdent(module, code string) (string, string, bool) {
+// campaignIdent 取 module / code 并校验形状：显式传入优先，code 为空时先按官方横幅
+// 发现当期活动码，发现不到才退回缺省常量。
+func (p *Panel) campaignIdent(module, code string) (string, string, bool) {
 	module, code = strings.TrimSpace(module), strings.TrimSpace(code)
 	if module == "" {
 		module = campaignDefaultModule
 	}
 	if code == "" {
+		code = p.campaignDiscoverCode()
+	}
+	if code == "" {
 		code = campaignDefaultCode
 	}
 	return module, code, campaignIdentRe.MatchString(module) && campaignIdentRe.MatchString(code)
+}
+
+// campaignCodeCacheTTL 横幅发现结果的缓存时长：活动码一期才换一次，没必要每次查询都打 banner。
+// 变量：测试可改。
+var campaignCodeCacheTTL = 10 * time.Minute
+
+type campaignCodeEntry struct {
+	code string
+	at   time.Time
+}
+
+// campaignDiscoverCode 没有显式 code 时，用官方横幅发现当期活动码；发现不到返回空串。
+//
+// banner 是账号维度的接口，用池里第一个可参与 CN 活动的号读一次（只读请求），
+// 结果短时缓存。无横幅/请求失败一律静默返回空串，调用方退回 campaignDefaultCode；
+// 调用方显式传了 code 的路径完全不经过这里，不受影响。
+func (p *Panel) campaignDiscoverCode() string {
+	p.campaignCodeMu.Lock()
+	cached := p.campaignCode
+	p.campaignCodeMu.Unlock()
+	if cached.code != "" && time.Since(cached.at) < campaignCodeCacheTTL {
+		return cached.code
+	}
+	var probe *auth.Auth
+	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled {
+			continue
+		}
+		if a := p.cfg.Pool.AuthByUID(st.UID); campaignEligible(a) {
+			probe = a
+			break
+		}
+	}
+	if probe == nil {
+		return ""
+	}
+	codes, err := p.cfg.Upstream.CampaignBannerCodes(probe)
+	if err != nil {
+		log.Printf("campaign banner: %s 未取到活动码: %v", logfmt.Label(probe.UID, probe.Nickname), err)
+		return ""
+	}
+	if len(codes) == 0 {
+		return ""
+	}
+	p.campaignCodeMu.Lock()
+	p.campaignCode = campaignCodeEntry{code: codes[0], at: time.Now()}
+	p.campaignCodeMu.Unlock()
+	log.Printf("campaign banner: 当期活动码 %s（候选 %d 个）", codes[0], len(codes))
+	return codes[0]
 }
 
 // campaignEligible 参与 CN 运营活动的账号：国际版、API Key、企业号都没有这套活动。
@@ -77,7 +133,7 @@ func campaignEligible(a *auth.Auth) bool {
 // 逐 CN 账号读活动任务表（3 并发，与券码/积分构成同款限流）。global 账号没有这套
 // 活动，直接标 skipped，不发上游调用——省一次必然失败的 4xx。
 func (p *Panel) campaignStatus(w http.ResponseWriter, r *http.Request) {
-	module, code, ok := campaignIdent(r.URL.Query().Get("module"), r.URL.Query().Get("code"))
+	module, code, ok := p.campaignIdent(r.URL.Query().Get("module"), r.URL.Query().Get("code"))
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "module / code 只允许字母、数字、下划线和连字符")
 		return
@@ -205,7 +261,7 @@ func (p *Panel) campaignClaim(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad json: "+err.Error())
 		return
 	}
-	module, code, ok := campaignIdent(req.Module, req.Code)
+	module, code, ok := p.campaignIdent(req.Module, req.Code)
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "module / code 只允许字母、数字、下划线和连字符")
 		return

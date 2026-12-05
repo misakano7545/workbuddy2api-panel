@@ -258,3 +258,89 @@ func TestCampaignClaimPacesAndStopsOnDisconnect(t *testing.T) {
 		t.Fatalf("handler kept waiting %v after the client left", d)
 	}
 }
+
+// TestCampaignStatusDiscoversBannerCode 没显式传 code 时用官方横幅里的当期活动码：
+// 活动码每期都换，写死常量在换期后只会得到一片「活动不在进行中」。
+func TestCampaignStatusDiscoversBannerCode(t *testing.T) {
+	var bannerHits atomic.Int32
+	var gotCode atomic.Value
+	gotCode.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/v2/activity/workbuddy/banner"):
+			bannerHits.Add(1)
+			_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"activity_id":"campaign_new_2026"}}`))
+		case strings.Contains(r.URL.Path, "/config"):
+			gotCode.Store(r.URL.Query().Get("activity_code"))
+			_, _ = w.Write([]byte(campaignConfigJSON))
+		case strings.HasSuffix(r.URL.Path, "/tasks"):
+			_, _ = w.Write([]byte(campaignTasksJSON))
+		case strings.HasSuffix(r.URL.Path, "/vouchers"):
+			_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"items":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	up := upstream.New()
+	up.HTTP, up.ChatBaseCN = srv.Client(), srv.URL
+	poolp := pool.New("")
+	poolp.Add(testRealmAuth(t, "cn-1", "cn"))
+	p := New(Config{Pool: poolp, Upstream: up})
+
+	read := func(q string) string {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/api/campaign"+q, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Code
+	}
+
+	if got := read(""); got != "campaign_new_2026" {
+		t.Fatalf("code=%q want campaign_new_2026（用横幅发现的当期活动码）", got)
+	}
+	if got := gotCode.Load(); got != "campaign_new_2026" {
+		t.Fatalf("上游收到 activity_code=%v want campaign_new_2026", got)
+	}
+	// 结果短时缓存：再读一次不应该再打 banner（banner 是账号维度接口，不该被页面轮询放大）。
+	if got := read(""); got != "campaign_new_2026" || bannerHits.Load() != 1 {
+		t.Fatalf("code=%q banner 请求=%d want campaign_new_2026 / 1", got, bannerHits.Load())
+	}
+	// 显式传 code 优先，且完全不碰 banner。
+	if got := read("?code=campaign_starbucks_2026"); got != "campaign_starbucks_2026" {
+		t.Fatalf("显式 code 被覆盖: %q", got)
+	}
+	if n := bannerHits.Load(); n != 1 {
+		t.Errorf("banner 请求=%d want 1（显式 code 不走发现）", n)
+	}
+}
+
+// TestCampaignStatusFallsBackToDefaultCode 横幅取不到（404 / 空 data）→ 退回缺省常量，
+// 接口照常返回，不因为发现失败就报错。
+func TestCampaignStatusFallsBackToDefaultCode(t *testing.T) {
+	var claimed atomic.Int32
+	p := campaignPanel(t, &claimed) // 夹具对 /v2/activity/workbuddy/banner 回 404
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/api/campaign", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Code != campaignDefaultCode {
+		t.Fatalf("code=%q want %q（发现失败退回缺省码）", out.Code, campaignDefaultCode)
+	}
+}
