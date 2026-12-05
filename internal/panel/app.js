@@ -32,7 +32,7 @@ const restOpen = Object.create(null);
 let mdAll = [], mdProbes = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
 let reqFilter = { q: '', outcome: '' };
-let reqEntries = [];
+let logTab = 'events';
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
@@ -484,8 +484,12 @@ $('btnLogout').onclick = () => {
 };
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', config: '配置', events: '请求事件日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
+const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
 function go(v) {
+  if (v === 'events') {
+    v = 'logs';
+    if (typeof setLogTab === 'function') setLogTab('events', false);
+  }
   navSet(false);
   view = v;
   document.querySelectorAll('.view').forEach(s => s.hidden = s.id !== 'view-' + v);
@@ -499,8 +503,7 @@ function go(v) {
   // 切到日志视图：本地窗口为空（首次）时全量拉一次；已有窗口则继续增量。
   // 注意**不要**在每次切视图时 resetLogWindow()——那会把增量游标清掉，下一轮
   // 又变成全量拉，白白丢掉增量带来的收益。
-  if (v === 'events') loadEvents();
-  if (v === 'logs') { if (!logRows.length) resetLogWindow(); loadLogs(); }
+  if (v === 'logs') { if (logTab === 'sys' && !logRows.length) resetLogWindow(); loadLogs(); }
   if (v === 'usage') loadUsage();
   if (v === 'packages') loadPackages();
   if (v === 'balhist') loadBalance();
@@ -592,8 +595,7 @@ function renderAccounts(list) {
     }
     return;
   }
-  // 有总额度（credits_total）→ 进度条按自身 剩余/总额 百分比；旧数据无总额 → 退回池内最高=100%
-  const maxCred = Math.max(1, ...filtered.map(s => s.credits || 0));
+
   // 「探活」是冻结态专属动作，占独立槽位；整表没有冻结账号时连那一列都不占，
   // 否则中间会空出一条无意义的缝。判定式与行内 cool 同源（只看是否 > 0）。
   const nowF = Date.now();
@@ -650,19 +652,15 @@ function renderAccounts(list) {
     // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
     const unlimited = s.credits_total === -1;
     const cred = unlimited ? '不限'
-      : (s.credits == null ? '—' : (s.credits_total > 0 ? s.credits + '<span class="of">/' + s.credits_total + '</span>' : String(s.credits)));
-    const pct = unlimited ? 100
-      : (s.credits_total > 0
-        ? Math.min(100, Math.round((s.credits || 0) / s.credits_total * 100))
-        : Math.round((s.credits || 0) / maxCred * 100));
+      : (s.credits == null ? '—' : Number(s.credits).toLocaleString('zh-CN'));
     // 成本台账 tooltip（model_costs）：每模型实测单价（≤0 = 实测免费），运维据此
     // 看「为什么总选它」——免费号垄断 / 单价排序一眼可见。
     let credTip;
     if (unlimited) credTip = '企业版不限量（上游 limitNum=-1）';
-    else if (s.credits_total > 0) {
-      credTip = (s.enterprise ? '企业版剩余额度 ' : '剩余 ')
-        + s.credits + ' / ' + (s.enterprise ? '分配 ' : '总额 ') + s.credits_total + '（' + pct + '%）';
-    } else credTip = '积分（相对池内最高）';
+    else {
+      credTip = (s.enterprise ? '企业版可用额度 ' : '当前可用积分 ')
+        + (s.credits == null ? '—' : Number(s.credits).toLocaleString('zh-CN'));
+    }
     // 禁用号的 credits 是「当前可用量」= 0（见 pool.activeCredits），真实冻结快照在
     // credits_raw。行内仍显示 0（可用），但把快照放进 tooltip：否则运维看不到死号里
     // 还压着多少积分，误以为余额被清空了。
@@ -693,7 +691,7 @@ function renderAccounts(list) {
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
-      '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
+      '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
       '<td class="num">' + (s.in_flight || 0) + '</td>' +
       '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
@@ -966,9 +964,20 @@ async function loadOverview(quiet) {
     $('sDisabled').textContent = d.disabled;
     // 暂停选号单列（issue #125）：它只关选号、照常签到保活，与禁用是两种状态。
     if ($('sPaused')) $('sPaused').textContent = d.paused == null ? '-' : d.paused;
-    const remSum = (d.accounts || []).reduce((a, s) => a + (s.credits || 0), 0);
-  const totSum = (d.accounts || []).reduce((a, s) => a + (s.credits_total || 0), 0);
-  $('sCredits').textContent = totSum > 0 ? remSum + ' / ' + totSum : remSum;
+    const creditSum = summarizeRealmCredits(d.accounts || []);
+    $('sCredits').textContent = formatRealmCreditVal(creditSum.total, true);
+    if ($('sCreditsExpBadge')) {
+      const badge = $('sCreditsExpBadge');
+      if (creditSum.total.exp7 > 0) {
+        badge.textContent = '7日内到期 ' + creditSum.total.exp7.toLocaleString('zh-CN');
+        badge.className = 'hero-pct ' + (creditSum.total.earliestDays === 0 ? 'bad' : 'warn');
+      } else {
+        badge.textContent = '7日内到期 0';
+        badge.className = 'hero-pct ok';
+      }
+    }
+    renderRealmCreditTile('sCreditsCn', 'sCreditsCnMeta', 'sCreditsCnExp', creditSum.cn);
+    renderRealmCreditTile('sCreditsGlobal', 'sCreditsGlobalMeta', 'sCreditsGlobalExp', creditSum.global);
     $('sSticky').textContent = d.sticky_sessions;
     // 今日救援次数（issue #273）：按类型拼在悬停提示里，卡片上只放合计。
     if ($('sRescue')) {
@@ -1003,6 +1012,114 @@ async function loadOverview(quiet) {
     // 轮询（quiet）时也留痕：渲染异常被静默吞掉的表现就是「统计正常、表格空白」
     console.error('[panel] 首页刷新失败', e);
     if (!quiet) toast(e.message, 'err');
+  }
+}
+
+/* summarizeRealmCredits 按国内版（cn）与国际版（global）汇总当前可用积分与最近到期总量；
+   企业不限量账号（credits_total === -1）单独计数，不虚增数字。 */
+function summarizeRealmCredits(accounts, nowMs) {
+  const CST_OFF = 8 * 3600 * 1000;
+  const DAY_MS = 24 * 3600 * 1000;
+  const refMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const baseDate = new Date(refMs + CST_OFF).toISOString().slice(0, 10);
+  const baseMs = Date.parse(baseDate + 'T00:00:00+08:00');
+  const dayDiff = dateStr => {
+    const ms = Date.parse(dateStr + 'T00:00:00+08:00');
+    return Number.isFinite(ms) && Number.isFinite(baseMs) ? Math.round((ms - baseMs) / DAY_MS) : null;
+  };
+  const accBuckets = a => {
+    const raw = Array.isArray(a && a.credits_expiry_buckets) ? a.credits_expiry_buckets : [];
+    const out = [];
+    for (const b of raw) {
+      const date = String((b && b.date) || '').slice(0, 10);
+      const remain = Number((b && b.remain) || 0);
+      if (date && remain > 0) out.push({ date, remain });
+    }
+    if (out.length) return out;
+    const ms = a && a.credits_earliest_expiry ? Date.parse(a.credits_earliest_expiry) : NaN;
+    const remain = Number((a && a.credits_earliest_remaining) || 0);
+    if (Number.isFinite(ms) && remain > 0) {
+      return [{ date: new Date(ms + CST_OFF).toISOString().slice(0, 10), remain }];
+    }
+    return [];
+  };
+  const mk = () => ({ rem: 0, count: 0, unlimited: 0, exp7: 0, dayTotals: {}, earliestDate: '', earliestDays: null, earliestAmt: 0 });
+  const total = mk(), cn = mk(), global = mk();
+  for (const s of (accounts || [])) {
+    if (!s) continue;
+    const bucket = s.realm === 'global' ? global : cn;
+    const rem = Math.max(0, Number(s.credits) || 0);
+    const tot = Number(s.credits_total);
+    bucket.count += 1;
+    total.count += 1;
+    bucket.rem += rem;
+    total.rem += rem;
+    if (tot === -1) {
+      bucket.unlimited += 1;
+      total.unlimited += 1;
+    }
+    for (const b of accBuckets(s)) {
+      const days = dayDiff(b.date);
+      if (days === null || days < 0) continue;
+      bucket.dayTotals[b.date] = (bucket.dayTotals[b.date] || 0) + b.remain;
+      total.dayTotals[b.date] = (total.dayTotals[b.date] || 0) + b.remain;
+      if (days <= 7) {
+        bucket.exp7 += b.remain;
+        total.exp7 += b.remain;
+      }
+    }
+  }
+  const finalize = info => {
+    const dates = Object.keys(info.dayTotals).sort();
+    if (dates.length) {
+      info.earliestDate = dates[0];
+      info.earliestDays = dayDiff(dates[0]);
+      info.earliestAmt = info.dayTotals[dates[0]] || 0;
+    }
+    delete info.dayTotals;
+    return info;
+  };
+  return { total: finalize(total), cn: finalize(cn), global: finalize(global) };
+}
+
+function formatRealmCreditVal(info, zeroWhenEmpty) {
+  if (!info || !info.count) return zeroWhenEmpty ? '0' : '—';
+  const remStr = info.rem.toLocaleString('zh-CN');
+  if (info.unlimited > 0) return info.rem > 0 ? remStr + ' · 含不限量' : '不限量';
+  return remStr;
+}
+
+function formatRealmExpiry(info) {
+  if (!info || !info.count) return { text: '暂无账号', cls: '' };
+  if (info.exp7 > 0) {
+    const d = info.earliestDays;
+    const when = d === 0 ? '今日' : (d === 1 ? '明日' : (info.earliestDate ? info.earliestDate.slice(5) : d + '日后'));
+    const detail = info.earliestAmt > 0 && info.earliestAmt < info.exp7
+      ? '（' + when + ' ' + info.earliestAmt.toLocaleString('zh-CN') + '）'
+      : '（' + when + ' 到期）';
+    return {
+      text: '7日内到期 ' + info.exp7.toLocaleString('zh-CN') + detail,
+      cls: d === 0 ? 'bad' : 'warn',
+    };
+  }
+  return { text: '7日内到期 0', cls: '' };
+}
+
+function renderRealmCreditTile(valId, metaId, expId, info) {
+  if ($(valId)) $(valId).textContent = formatRealmCreditVal(info, false);
+  if ($(metaId)) {
+    if (!info || !info.count) {
+      $(metaId).textContent = '0 账号';
+    } else {
+      const parts = [info.count + ' 账号'];
+      if (info.unlimited > 0) parts.push('含 ' + info.unlimited + ' 不限量');
+      $(metaId).textContent = parts.join(' · ');
+    }
+  }
+  if ($(expId)) {
+    const exp = formatRealmExpiry(info);
+    $(expId).textContent = exp.text;
+    $(expId).className = 'rexp' + (exp.cls ? ' ' + exp.cls : '');
   }
 }
 
@@ -1622,6 +1739,22 @@ $('logChips').addEventListener('click', ev => {
   document.querySelectorAll('#logChips .chip').forEach(c => c.classList.toggle('on', c === b));
   loadLogs();
 });
+function setLogTab(tab, reload = true) {
+  logTab = tab === 'errors' || tab === 'sys' ? tab : 'events';
+  const panes = { events: $('logPaneEvents'), errors: $('logPaneErrors'), sys: $('logPaneSys') };
+  for (const [k, el] of Object.entries(panes)) if (el) el.hidden = k !== logTab;
+  document.querySelectorAll('#logTabs button[data-ltab]').forEach(b => {
+    const on = b.dataset.ltab === logTab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  if (logTab === 'sys' && !logRows.length) resetLogWindow();
+  if (reload) loadLogs();
+}
+if ($('logTabs')) $('logTabs').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-ltab]');
+  if (b) setLogTab(b.dataset.ltab, true);
+});
 // logLevel 日志行的颜色级别。先抹掉「空赋值」字段再判：
 // `claim_error=""`（值为空 = 这一项没有错误）里带 error 字样，裸匹配会把成功的任务行
 // 整行标红；非空赋值（`claim_error="task not completed"`）仍然照常标红。
@@ -1633,88 +1766,68 @@ function logLevel(text) {
 }
 
 async function loadLogs() {
-  const box = $('logBox');
-  const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
-  const limit = ($('reqLimit') && $('reqLimit').value) || 100;
-  // 时间范围由归档侧过滤（不是前端筛已拉取的条目）：区间落在更早的时间段时，
-  // 「最近 N 条」里根本不会有那些记录，必须让服务端按时间取。
-  const rq = trangeQuery('reqRange', false);
-  rq.set('limit', limit);
   try {
-    // 归档是否开启要先知道，否则无法决定 request_metrics 要不要带 recent。
-    // 先拉指标（recent=0，不带那 100 条事件），再用它决定请求记录表的数据源。
-    const metrics = await api('request_metrics?recent=0').catch(() => ({}));
-    const archiveOn = !!(metrics && metrics.archive && metrics.archive.enabled);
-    // 运行日志：常态只传**新增行**（?since=），不再每 5 秒重拉 500 行。
-    // logRows 是本地累积的窗口（上限 LOG_ROWS_MAX）；首次加载/手动重载时全量拉
-    // （since 置空），之后走增量。
-    //
-    // 例外：切走很久再回来时，服务端环形缓冲（500 行）可能已经把中间的旧行
-    // 淘汰掉了——增量只会拿到「还在环里」的那部分，中间缺一段。因此游标超过
-    // LOG_CURSOR_MAX_AGE_MS 就退回全量拉（一次 90KB，换来不缺行）。
-    if (logCursorAt && (Date.now() - logCursorAt.getTime()) > LOG_CURSOR_MAX_AGE_MS) {
-      resetLogWindow();
+    if (logTab === 'events') {
+      await Promise.all([
+        api('request_metrics?recent=0').then(renderRequestMetrics).catch(() => renderRequestMetrics({})),
+        loadEvents(),
+      ]);
+      return;
     }
-    const lq = logSeq ? '?since_seq=' + logSeq : '';
-    const [d, requestRows, credit, errSum] = await Promise.all([
-      api('logs' + lq),
-      api('request_logs?' + rq.toString()).catch(() => ({ entries: [] })),
-      api('credit_history?limit=' + creditLimitValue()).catch(() => null),
-      api('error_summary').catch(() => null),
-    ]);
-    // 归档开启时以归档为准——「区间内没有记录」是一个真实结果，不能回落成内存里
-    // 的最近 100 条（那会把筛选条件之外、时间范围之外的请求显示出来）。
-    // 只有归档关闭时才回落到内存指标，保证没有归档的部署仍能看到最近请求；
-    // 此时才需要 recent（第一次拉指标时已经知道归档关了，重新取一次带 recent 的）。
-    // shortcut: 归档关闭时这是两次串行请求（默认 archive 开启，只有关掉才多一个 RTT），
-    // 要省就先让 overview 透出 archive.enabled、别为此单独打一次 request_metrics。
-    const recent = archiveOn
-      ? (requestRows.entries || [])
-      : ((await api('request_metrics').catch(() => ({}))).recent || []);
-    renderRequestMetrics(metrics, recent);
-    // 增量合并到本地窗口（增量拉到的行 append；全量拉到的行 replace）。
-    const incoming = d.entries || [];
-    if (logSeq) {
-      logRows = logRows.concat(incoming);
-      if (logRows.length > LOG_ROWS_MAX) logRows = logRows.slice(-LOG_ROWS_MAX);
-    } else {
-      logRows = incoming.slice(-LOG_ROWS_MAX);
+    if (logTab === 'errors') {
+      const errSum = await api('error_summary').catch(() => null);
+      renderErrorSummary(errSum);
+      return;
     }
-    // 下次增量的起点：**服务端给的单调节号 seq**，不是时间戳。
-    //
-    // 时间戳在这里靠不住：入环 TS 是 time.Now()，同一时钟刻度内的多次写入完全相同
-    // （Windows 实测 ~15.6ms 粒度，一次 Write 的多行、背靠背的 Write 都会撞）。
-    // 按「最后一条的 ts」推进游标时，同一刻度里排在它后面（或就是它自己）的行
-    // 永远满足「晚于 since」，于是每轮轮询都重复返回一次、游标再也不前进——
-    // 面板「运行日志」底部那行反复刷出来。JS 的 Date 还只有毫秒，把原始串换成
-    // Date 往返只会让重复更严重。
-    // seq 是环内单调递增的（淘汰不回退），`seq > logSeq` 精确表达「还有哪些没给过」。
-    for (const e of incoming) {
-      if (e && typeof e.seq === 'number' && e.seq > logSeq) logSeq = e.seq;
-    }
-    // logCursorAt 记的是「上次成功同步的时刻」，不是「上次出现新行的时刻」：
-    // 老化判断要回答的是「我离开多久没跟了」，与有没有新日志无关。空闲时也刷新，
-    // 否则静默期每 5 分钟就会误触发一次全量拉（90KB 白拉）。真正切走很久再回来时
-    // 轮询本来就停了，这里的值会自然变旧，届时照旧回落全量。
-    logCursorAt = new Date();
-    const entries = logRows.filter(e => logCh === 'all' || e.ch === logCh);
-    setHTML(box, entries.length
-      ? entries.map(e => {
-        const lvl = logLevel(e.text);
-        const t = e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-        const ch = logCh === 'all' ? '<i class="lch c-' + esc(e.ch) + '">' + ({ task: '任务', chat: '对话', sys: '系统' }[e.ch] || e.ch) + '</i>' : '';
-        return '<span class="ln' + lvl + '">' + ch + esc(t + ' ' + e.text) + '</span>';
-      }).join('')
-      : '<span style="color:var(--ink-3)">暂无日志</span>');
-    if (logPin && atEnd) box.scrollTop = box.scrollHeight;
-    const counts = {};
-    for (const e of logRows) counts[e.ch] = (counts[e.ch] || 0) + 1;
-    $('logNote').textContent = logCh === 'all'
-      ? '任务 ' + (counts.task || 0) + ' · 对话 ' + (counts.chat || 0) + ' · 系统 ' + (counts.sys || 0)
-      : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行';
-    renderCreditHistory(credit);
-    renderErrorSummary(errSum);
+    await loadSysLogs();
+    if ($('creditHistDetails')?.open) await loadCreditHistory();
   } catch (e) { /* 概览已提示 */ }
+}
+
+async function loadSysLogs() {
+  const box = $('logBox');
+  if (!box) return;
+  const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+  // 运行日志：常态只传**新增行**（?since=），不再每 5 秒重拉 500 行。
+  // logRows 是本地累积的窗口（上限 LOG_ROWS_MAX）；首次加载/手动重载时全量拉
+  // （since 置空），之后走增量。
+  //
+  // 例外：切走很久再回来时，服务端环形缓冲（500 行）可能已经把中间的旧行
+  // 淘汰掉了——增量只会拿到「还在环里」的那部分，中间缺一段。因此游标超过
+  // LOG_CURSOR_MAX_AGE_MS 就退回全量拉（一次 90KB，换来不缺行）。
+  if (logCursorAt && (Date.now() - logCursorAt.getTime()) > LOG_CURSOR_MAX_AGE_MS) {
+    resetLogWindow();
+  }
+  const lq = logSeq ? '?since_seq=' + logSeq : '';
+  const d = await api('logs' + lq);
+  // 增量合并到本地窗口（增量拉到的行 append；全量拉到的行 replace）。
+  const incoming = d.entries || [];
+  if (logSeq) {
+    logRows = logRows.concat(incoming);
+    if (logRows.length > LOG_ROWS_MAX) logRows = logRows.slice(-LOG_ROWS_MAX);
+  } else {
+    logRows = incoming.slice(-LOG_ROWS_MAX);
+  }
+  // 下次增量的起点：**服务端给的单调节号 seq**，不是时间戳。
+  for (const e of incoming) {
+    if (e && typeof e.seq === 'number' && e.seq > logSeq) logSeq = e.seq;
+  }
+  logCursorAt = new Date();
+  const entries = logRows.filter(e => logCh === 'all' || e.ch === logCh);
+  setHTML(box, entries.length
+    ? entries.map(e => {
+      const lvl = logLevel(e.text);
+      const t = e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+      const ch = logCh === 'all' ? '<i class="lch c-' + esc(e.ch) + '">' + ({ task: '任务', chat: '对话', sys: '系统' }[e.ch] || e.ch) + '</i>' : '';
+      return '<span class="ln' + lvl + '">' + ch + esc(t + ' ' + e.text) + '</span>';
+    }).join('')
+    : '<span style="color:var(--ink-3)">暂无日志</span>');
+  if (logPin && atEnd) box.scrollTop = box.scrollHeight;
+  const counts = {};
+  for (const e of logRows) counts[e.ch] = (counts[e.ch] || 0) + 1;
+  $('logNote').textContent = logCh === 'all'
+    ? '任务 ' + (counts.task || 0) + ' · 对话 ' + (counts.chat || 0) + ' · 系统 ' + (counts.sys || 0)
+    : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行';
 }
 
 /* 错误汇总（后端 /panel/api/error_summary 已聚合+排序）：只渲染，不在这里再算。
@@ -1729,6 +1842,12 @@ function renderErrorSummary(d) {
   } catch (e) { /* 隐私模式 / 无 localStorage：一律当未读，全部显示 */ }
   const isRead = r => readAt > 0 && r.last_unix > 0 && r.last_unix <= readAt;
   const readN = rows.filter(isRead).length;
+  const unreadN = rows.length - readN;
+  const tabBadge = $('errTabBadge');
+  if (tabBadge) {
+    tabBadge.textContent = String(unreadN);
+    tabBadge.hidden = unreadN <= 0;
+  }
   const show = hideRead ? rows.filter(r => !isRead(r)) : rows;
   $('errBody').innerHTML = show.length ? show.map(r =>
     '<tr class="' + (isRead(r) ? 'is-read ' : '') + (r.sev === 'bad' ? 'lv-e' : r.sev === 'warn' ? 'lv-w' : '') + '">' +
@@ -1750,23 +1869,20 @@ function renderErrorSummary(d) {
     : '—';
 }
 
-function renderRequestMetrics(m, entries) {
+function renderRequestMetrics(m) {
   m = m || {};
   const a = m.archive || {};
-  $('reqStats').innerHTML =
+  if ($('reqStats')) $('reqStats').innerHTML =
     usStat(fmtTok(m.completed), '已完成') +
     usStat(m.success_rate == null ? '—' : Number(m.success_rate).toFixed(1) + '%', '完成成功率') +
     usStat(m.http_success_rate == null ? '—' : Number(m.http_success_rate).toFixed(1) + '%', 'HTTP 成功率') +
     usStat(fmtMs(m.avg_duration_ms), '平均耗时') +
     usStat(String(m.in_flight || 0), '进行中') +
     usStat(fmtTok(a.files), '归档文件');
-  $('reqNote').textContent = a.enabled
+  if ($('reqNote')) $('reqNote').textContent = a.enabled
     ? 'JSONL 归档 ' + fmtBytes(a.bytes) + (a.dropped_writes ? ' · 丢弃 ' + a.dropped_writes + ' 条' : '') +
       (a.last_error ? ' · 错误：' + a.last_error : '')
     : '仅内存指标，JSONL 归档已关闭';
-
-  reqEntries = entries || [];
-  renderRequestTable();
 }
 
 /* ── 积分历史（每次真实查到余额与上次比对，变动即留痕）─────────────────
@@ -1784,9 +1900,6 @@ function creditDeltaText(delta) {
 function creditTimeText(e) {
   if (!e || !e.time) return '—';
   const d = new Date(e.time);
-  // 正常链路 time 由 Go 的 time.Time 序列化，恒为 RFC3339；这里挡的是手工改文件/
-  // 将来换格式等脏数据——toLocaleTimeString 遇到非法日期不抛异常，只会渲染出
-  // "Invalid Date" 这种没意义的字样。
   return isNaN(d.getTime()) ? '—' : d.toLocaleTimeString('zh-CN', { hour12: false });
 }
 function creditAccountText(e) {
@@ -1865,18 +1978,6 @@ function reqOutcomeTag(e) {
   return '<span class="tag ' + cls + '">' + esc(String(e && e.status || '—') + ' ' + label) + '</span>';
 }
 
-function reqTokenCell(e) {
-  const total = Number(e && e.total_tokens || 0) ||
-    (Number(e && e.prompt_tokens || 0) + Number(e && e.completion_tokens || 0));
-  return total ? fmtTok(total) : '—';
-}
-
-function reqCreditCell(e) {
-  if (!e || !e.credit_known) return '<span class="muted">—</span>';
-  const v = Number(e.credit);
-  return Number.isFinite(v) ? trimFixed(v.toFixed(2)) : '<span class="muted">—</span>';
-}
-
 /* reqModelText 请求记录模型列：请求模型与降级后实际模型是两个不同模型（计价/能力
    都不同，2026-10-25 实案），显示成 requested->effective；未降级保持单值旧格式。 */
 function reqModelText(e) {
@@ -1938,66 +2039,22 @@ function reqCsvText(rows) {
   return '\uFEFF' + lines.join('\r\n') + '\r\n';
 }
 
-/* renderRequestTable 渲染请求记录表。来源列是这一版的重点：IP 用等宽字体方便扫，
-   UA 单行截断（完整值在 title 里，行本身用 requestLogText 作 tooltip）。 */
-function renderRequestTable() {
-  const list = reqEntries.filter(e => reqMatch(e));
-  const tb = $('reqBody');
-  if (!tb) return;
-  setHTML(tb, list.map(e => {
-    const when = e && e.time ? new Date(e.time).toLocaleTimeString('zh-CN', { hour12: false }) : '—';
-    const ip = e && e.client_ip ? e.client_ip : '';
-    const ua = e && e.user_agent ? e.user_agent : '';
-    const rid = e && e.request_id ? e.request_id : '';
-    return '<tr title="' + esc(requestLogText(e)) + '">' +
-      '<td class="num">' + esc(when) + '</td>' +
-      '<td>' + reqOutcomeTag(e) + '</td>' +
-      '<td>' + esc(reqModelText(e)) + '</td>' +
-      '<td>' + esc(e && e.account || '—') + '</td>' +
-      '<td>' + (ip ? '<span class="clip ip" title="' + esc(ip) + '">' + esc(ip) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '<td>' + (ua ? '<span class="clip" title="' + esc(ua) + '">' + esc(ua) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '<td class="num">' + fmtMs(e && e.duration_ms) + '</td>' +
-      '<td class="num">' + reqTokenCell(e) + '</td>' +
-      '<td class="num">' + reqCreditCell(e) + '</td>' +
-      '<td>' + (rid ? '<span class="clip rid" title="' + esc(rid) + '">' + esc(rid) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '</tr>';
-  }).join('') || '<tr><td colspan="10" class="empty">' +
-      (reqEntries.length ? '没有符合当前筛选条件的请求记录' : '暂无请求记录') + '</td></tr>');
-
-  const filtered = list.length !== reqEntries.length;
-  // 归档里的旧条目没有来源字段（该功能上线前写入）：这时提示开关/历史原因，
-  // 而不是让人以为筛选坏了。
-  const hasSource = reqEntries.some(e => e && (e.client_ip || e.user_agent));
-  $('reqCount').textContent = !reqEntries.length ? ''
-    : (filtered ? '命中 ' + list.length + ' / ' + reqEntries.length + ' 条' : reqEntries.length + ' 条') +
-      (hasSource ? '' : ' · 来源未记录');
-  $('reqCount').className = (filtered || !hasSource) ? 'note src-off' : 'note';
-}
-
-/* 请求记录筛选控件。搜索框防抖 150ms：最多 1000 行重渲染，不必每键一次。
-   这段顶层绑定放在 requestLogText 之前，是为了让"纯函数切片"式前端测试
-   （slice requestLogText → fmtBytes）只拿到无副作用的格式化函数。 */
+/* renderRequestTable（已与请求事件表合并；保留此锚点注释以兼容 CSV 导出切片测试）*/
 let reqQTimer = null;
 if ($('reqQ')) $('reqQ').oninput = () => {
   clearTimeout(reqQTimer);
-  reqQTimer = setTimeout(() => { reqFilter.q = $('reqQ').value.trim(); renderRequestTable(); }, 150);
+  reqQTimer = setTimeout(() => { reqFilter.q = $('reqQ').value.trim(); renderEventTable(); }, 150);
 };
-if ($('reqOutcome')) $('reqOutcome').onchange = () => {
-  reqFilter.outcome = $('reqOutcome').value;
-  renderRequestTable();
-};
-if ($('reqLimit')) $('reqLimit').onchange = loadLogs;
-if ($('btnReqReload')) $('btnReqReload').onclick = () => { resetLogWindow(); loadLogs(); };
-$('btnReqCsv').onclick = () => {
-  const list = reqEntries.filter(e => reqMatch(e));
-  if (!list.length) { toast('当前列表没有可导出的请求记录', 'err'); return; }
-  // 复用模型限流导出的 blob 下载助手（函数声明提升，定义在文件后部不影响）。
-  mrlDownload('request-logs-' + mrlStamp() + '.csv', reqCsvText(list), 'text/csv;charset=utf-8');
-  toast('已导出 ' + list.length + ' 条', 'ok');
-};
-// 时间范围：默认「全部历史」——请求记录页的历史行为就是"取最近 N 条"，
-// 加一个默认收窄的区间会让打开页面时看到的条数凭空变少。
 if ($('reqRange')) trangeBind('reqRange', loadLogs, '0');
+if ($('btnReqCsv')) $('btnReqCsv').onclick = () => {
+  if (!eventRows.length) { toast('当前列表没有可导出的请求事件', 'err'); return; }
+  // 复用模型限流导出的 blob 下载助手（函数声明提升，定义在文件后部不影响）。
+  mrlDownload('request-logs-' + mrlStamp() + '.csv', reqCsvText(eventRows), 'text/csv;charset=utf-8');
+  toast('已导出 ' + eventRows.length + ' 条', 'ok');
+};
+if ($('creditHistDetails')) $('creditHistDetails').addEventListener('toggle', () => {
+  if ($('creditHistDetails').open) loadCreditHistory();
+});
 if ($('creditLimit')) $('creditLimit').onchange = loadCreditHistory;
 if ($('btnCreditReload')) $('btnCreditReload').onclick = loadCreditHistory;
 
@@ -2075,7 +2132,7 @@ $('btnLogPin').onclick = () => {
 $('btnErrRead').onclick = () => {
   try { localStorage.setItem('wb2api.errReadAt', String(Math.floor(Date.now() / 1000))); }
   catch (e) { toast('本机存储不可用，标为已读未生效', 'err'); return; }
-  loadOverview(true);
+  api('error_summary').then(renderErrorSummary).catch(() => {});
 };
 $('btnErrHideRead').onclick = () => {
   let on = false;
@@ -2084,7 +2141,7 @@ $('btnErrHideRead').onclick = () => {
     localStorage.setItem('wb2api.errHideRead', on ? '0' : '1');
   } catch (e) { /* 隐私模式：翻转无效，下次渲染仍读不到标记 */ }
   $('btnErrHideRead').textContent = '隐藏已读：' + (on ? '关' : '开');
-  loadOverview(true);
+  api('error_summary').then(renderErrorSummary).catch(() => {});
 };
 try {
   if (localStorage.getItem('wb2api.errHideRead') === '1') $('btnErrHideRead').textContent = '隐藏已读：开';
@@ -2687,11 +2744,6 @@ function startPolling() {
 function start() {
   loadOverview(true);
   startPolling();
-  checkAuthGate();
-}
-async function checkAuthGate() {
-  try { await api('overview'); }
-  catch (e) { if (String(e.message).includes('密钥') || String(e.message).includes('api_key')) return; }
 }
 start();
 
@@ -5808,14 +5860,21 @@ let eventRows = [];
 async function loadEvents() {
   const tb = $('eventTableBody');
   const limit = ($('eventFilterLimit') && $('eventFilterLimit').value) || 100;
+  let query = 'limit=' + limit;
+  if (typeof trangeQuery === 'function') {
+    const rq = trangeQuery('reqRange', false);
+    rq.set('limit', limit);
+    query = rq.toString();
+  }
   try {
-    const res = await api('request_logs?limit=' + limit);
+    const res = await api('request_logs?' + query);
     rawEventsData = res.entries || [];
     populateEventFilterOptions(rawEventsData);
     renderEventTable();
   } catch (err) {
     // 不能把失败渲染成「共 0 条事件」——归档没开和查询出错是两回事，用户得知道是哪种。
     rawEventsData = [];
+    eventRows = [];
     if ($('eventBadge')) $('eventBadge').textContent = '读取失败';
     if (tb) setHTML(tb, '<tr><td colspan="13" style="text-align:center;padding:20px;color:var(--err);">' +
       (err.status === 501 ? '请求归档未开启，事件日志不可用' : '读取失败: ' + esc(err.message || String(err))) + '</td></tr>');
@@ -5858,17 +5917,17 @@ function renderEventTable() {
     if (statusFilter === 'success' && !(e.ok || (e.status >= 200 && e.status < 300))) return false;
     if (statusFilter === '429' && e.status !== 429) return false;
     if (statusFilter === 'error' && (e.ok || (e.status >= 200 && e.status < 300))) return false;
+    if (typeof reqMatch === 'function' && typeof reqFilter !== 'undefined' && reqFilter && reqFilter.q && !reqMatch(e, { q: reqFilter.q, outcome: '' })) return false;
     return true;
   });
 
   if ($('eventBadge')) $('eventBadge').textContent = '共 ' + filtered.length + ' 条事件';
 
+  eventRows = filtered;
   if (!filtered.length) {
     setHTML(tb, '<tr><td colspan="13" style="text-align:center;padding:30px;color:var(--ink-3);">没有符合筛选条件的请求事件</td></tr>');
     return;
   }
-
-  eventRows = filtered;
   const html = filtered.map((e, i) => {
     const d = new Date(e.time);
     const tStr = isNaN(d) ? '-' : (String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0'));
@@ -5876,7 +5935,7 @@ function renderEventTable() {
 
     const acctRaw = e.account || '-';
     const acctClean = acctRaw.replace(/\([^)]*\)/, '');
-    const mName = e.model || '-';
+    const mName = typeof reqModelText === 'function' ? reqModelText(e) : (e.model || '-');
     const effort = e.reasoning_effort || '';
     // 旧归档行没有这个键（不知道客户端发了什么）；新行恒有（空串 = 确认没发）。
     const hasEffortReq = 'reasoning_effort_requested' in e;
@@ -5905,6 +5964,14 @@ function renderEventTable() {
     const pTok = formatEventNum(e.prompt_tokens || 0);
     const cTok = formatEventNum(e.completion_tokens || 0);
     const thinkTok = e.reasoning_tokens > 0 ? ('<span class="tok-think" title="思考 Token">🧠 ' + formatEventNum(e.reasoning_tokens) + '</span>') : '';
+    let creditTag = '';
+    if (e && e.credit_known) {
+      const cv = Number(e.credit);
+      if (Number.isFinite(cv)) {
+        const cStr = typeof trimFixed === 'function' ? trimFixed(cv.toFixed(2)) : String(Number(cv.toFixed(2)));
+        creditTag = '<span class="tok-credit" title="实测积分">' + esc(cStr) + ' 积分</span>';
+      }
+    }
 
     const cHit = e.cache_hit_tokens || 0;
     const cMiss = e.cache_miss_tokens || 0;
@@ -5924,7 +5991,7 @@ function renderEventTable() {
       '<td><span class="req-tag">' + esc(reqProto) + '</span><div class="req-path-sub">' + esc(reqPath) + '</div></td>' +
       '<td><div class="metric-main">' + esc(durSec) + '</div><div class="metric-sub">' + esc(ttfbSec) + '</div></td>' +
       '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
-      '<td class="token-cell"><div class="tok-total">' + esc(totTok) + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
+      '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
       '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
       '<td><code class="ip-mono">' + esc(ip) + '</code></td>' +
@@ -6034,6 +6101,8 @@ if ($('btnEventClearFilters')) $('btnEventClearFilters').onclick = () => {
   if ($('eventFilterModel')) $('eventFilterModel').value = '';
   if ($('eventFilterAccount')) $('eventFilterAccount').value = '';
   if ($('eventFilterStatus')) $('eventFilterStatus').value = '';
+  if ($('reqQ')) $('reqQ').value = '';
+  if (typeof reqFilter !== 'undefined') reqFilter.q = '';
   // 记住的状态也是「筛选条件」的一部分（issue #160 引入的偏好）：只清下拉不清偏好，
   // 下次打开页面 / reload 时会把「错误」重新选回去，用户以为清除筛选没生效。
   // 模型 / 来源两项本来就不落盘（每次按归档重建选项），无需处理。
@@ -6054,8 +6123,10 @@ if ($('btnEventExport')) $('btnEventExport').onclick = () => {
 const PROXY_STATES = { pending: ['warn', '待检测'], healthy: ['ok', '可用'], unhealthy: ['bad', '自动禁用'], disabled: ['bad', '手动禁用'] };
 function accountProxyHTML(uid) {
   if (!proxyData) return '';
+  const list = Array.isArray(proxyData.proxies) ? proxyData.proxies : [];
   const binding = proxyData.bindings?.[uid] || { mode: 'random' };
-  const selected = binding.mode === 'fixed' ? (proxyData.proxies || []).find(p => p.id === binding.proxy_id) : null;
+  if (!list.length && (!binding.mode || binding.mode === 'random')) return '';
+  const selected = binding.mode === 'fixed' ? list.find(p => p.id === binding.proxy_id) : null;
   return '<div class="account-proxy"><select aria-label="账号代理" data-proxy-uid="' + esc(uid) + '">' +
     '<option value="random"' + (binding.mode === 'random' ? ' selected' : '') + '>默认随机</option>' +
     '<option value="direct"' + (binding.mode === 'direct' ? ' selected' : '') + '>直连</option>' +

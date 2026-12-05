@@ -1309,6 +1309,271 @@ func TestIndexHTMLConfigInputsUnique(t *testing.T) {
 	}
 }
 
+// TestAppJSRealmCreditsSummary 首页按国内版 / 国际版分别汇总当前可用积分与 7 日内到期总量，无到期时显示「7日内到期 0」。
+func TestAppJSRealmCreditsSummary(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; realm credits summary test skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('function summarizeRealmCredits(');
+const e = src.indexOf("$('accBody').addEventListener('click'");
+assert.ok(s >= 0 && e > s, 'summarizeRealmCredits block not found');
+const els = {};
+const $ = id => (els[id] = els[id] || { textContent: '', className: '', style: {} });
+const ctx = { Date, Number, Math, String, Array, Object, isFinite, $ };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(s, e) + '\nthis.sum=summarizeRealmCredits;this.fmt=formatRealmCreditVal;this.exp=formatRealmExpiry;this.tile=renderRealmCreditTile;', ctx);
+
+const nowMs = Date.parse('2026-12-05T12:00:00+08:00');
+const mixed = ctx.sum([
+  { realm: 'cn', credits: 1200, credits_total: 3000, credits_expiry_buckets: [{ date: '2026-12-06', remain: 30 }, { date: '2026-12-10', remain: 40 }, { date: '2026-12-25', remain: 500 }] },
+  { realm: 'cn', credits: 300, credits_total: 1000, credits_expiry_buckets: [{ date: '2026-12-06', remain: 20 }] },
+  { realm: 'global', credits: 500, credits_total: 1000, credits_earliest_expiry: '2026-12-18T10:00:00+08:00', credits_earliest_remaining: 150 },
+  { realm: 'cn', credits: 0, credits_total: -1 },
+], nowMs);
+assert.equal(mixed.cn.count, 3);
+assert.equal(mixed.cn.rem, 1500);
+assert.equal(mixed.cn.unlimited, 1);
+assert.equal(mixed.cn.exp7, 90);
+assert.equal(mixed.cn.earliestDate, '2026-12-06');
+assert.equal(mixed.cn.earliestDays, 1);
+assert.equal(mixed.cn.earliestAmt, 50);
+
+assert.equal(mixed.global.count, 1);
+assert.equal(mixed.global.rem, 500);
+assert.equal(mixed.global.exp7, 0);
+
+assert.equal(mixed.total.rem, 2000);
+assert.equal(mixed.total.exp7, 90);
+
+ctx.tile('cnV', 'cnM', 'cnE', mixed.cn);
+assert.equal(els.cnV.textContent, '1,500 · 含不限量');
+assert.ok(!els.cnV.textContent.includes('/'), 'should not show historical credits_total');
+assert.ok(els.cnM.textContent.includes('3 账号') && els.cnM.textContent.includes('含 1 不限量'));
+assert.equal(els.cnE.textContent, '7日内到期 90（明日 50）');
+assert.equal(els.cnE.className, 'rexp warn');
+
+// 单日到期（7 日后 12-12）应明确写「到期」而不是裸写「7日后」
+const singleDay = ctx.sum([{ realm: 'cn', credits: 100, credits_expiry_buckets: [{ date: '2026-12-12', remain: 31 }] }], nowMs);
+ctx.tile('sdV', 'sdM', 'sdE', singleDay.cn);
+assert.equal(els.sdE.textContent, '7日内到期 31（12-12 到期）');
+assert.equal(els.sdE.className, 'rexp warn');
+
+// 7 日内无到期时固定显示「7日内到期 0」
+ctx.tile('glV', 'glM', 'glE', mixed.global);
+assert.equal(els.glV.textContent, '500');
+assert.equal(els.glE.textContent, '7日内到期 0');
+assert.equal(els.glE.className, 'rexp');
+
+const empty = ctx.sum([], nowMs);
+assert.equal(ctx.fmt(empty.total, true), '0');
+assert.equal(ctx.fmt(empty.global, false), '—');
+ctx.tile('emV', 'emM', 'emE', empty.global);
+assert.equal(els.emE.textContent, '暂无账号');
+console.log('OK');`
+	f, err := os.CreateTemp(t.TempDir(), "realmcred-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("realm credits summary test failed: %v\n%s", err, out)
+	}
+}
+
+// TestAppJSAccountCreditsNoProgressBar 账号池积分列只展示当前积分数字，不渲染进度条。
+func TestAppJSAccountCreditsNoProgressBar(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; account credits bar test skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('function renderAccounts(list) {');
+const e = src.indexOf('// renderModelLocks');
+assert.ok(s >= 0 && e > s, 'renderAccounts block not found');
+const els = {};
+const el = k => (els[k] = els[k] || { textContent: '', value: '', innerHTML: '', querySelectorAll: () => [] });
+const stubs = {
+  document: { activeElement: null },
+  lastAccountsList: [], accRealmFilter: 'all',
+  accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {},
+  esc: x => String(x == null ? '' : x),
+  remarkName: (uid, name) => name,
+  rateLimitRowsHtml: () => '',
+  disabledKind: () => null, disabledAge: () => '',
+  ago: () => '刚刚', dur: () => '12m',
+  formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
+  accountProxyHTML: () => '',
+  $: el,
+  setHTML: (node, html) => { node.innerHTML = html; },
+};
+vm.createContext(stubs);
+vm.runInContext('let lastAccountsList = []; let accRealmFilter = "all";\n' + src.slice(s, e) + '\nthis.render = renderAccounts;', stubs);
+stubs.render([{ uid: 'u1', nickname: 'N1', realm: 'cn', credits: 1234, credits_total: 5000, success_count: 1, err_total: 0, in_flight: 0 }]);
+const html = el('accBody').innerHTML;
+assert.ok(html.includes('<td class="cred"') && html.includes('<div class="n">1,234</div>'), 'expected formatted credits without total');
+assert.ok(!html.includes('class="bar"'), 'credits cell must not render progress bar');
+console.log('OK');`
+	f, err := os.CreateTemp(t.TempDir(), "acccred-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("account credits bar test failed: %v\n%s", err, out)
+	}
+}
+
+// TestIndexHTMLIdsUnique 防止重复拼接弹窗/视图导致 DOM 出现同名 id（如曾重复两份 #remarkVeil / #vcVeil）。
+func TestIndexHTMLIdsUnique(t *testing.T) {
+	raw, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`\sid="([A-Za-z0-9_-]+)"`)
+	seen := map[string]int{}
+	for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+		seen[m[1]]++
+	}
+	if len(seen) == 0 {
+		t.Fatal("未从 index.html 扫到任何 id")
+	}
+	for id, n := range seen {
+		if n > 1 {
+			t.Errorf("index.html 中 id=%q 出现 %d 次（必须唯一）", id, n)
+		}
+	}
+}
+
+// TestAppJSAccountProxyHiddenWhenEmpty 代理池为空且账号为默认随机时，不渲染多余的代理下拉框。
+func TestAppJSAccountProxyHiddenWhenEmpty(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; account proxy test skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('const PROXY_STATES');
+const e = src.indexOf('function populateProxySelect(');
+assert.ok(s >= 0 && e > s, 'accountProxyHTML block not found');
+const ctx = { Array, esc: x => String(x == null ? '' : x), proxyData: null };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(s, e) + '\nthis.accountProxyHTML=accountProxyHTML;', ctx);
+ctx.proxyData = { proxies: [], bindings: {} };
+assert.equal(ctx.accountProxyHTML('u1'), '', 'empty proxies should hide random dropdown');
+ctx.proxyData = { proxies: [], bindings: { u1: { mode: 'direct' } } };
+assert.ok(ctx.accountProxyHTML('u1').includes('<select'), 'explicit direct binding stays visible');
+ctx.proxyData = { proxies: [{ id: 'p1', name: 'P1', status: 'healthy' }], bindings: {} };
+assert.ok(ctx.accountProxyHTML('u1').includes('<select'), 'non-empty proxies renders dropdown');
+console.log('OK');`
+	f, err := os.CreateTemp(t.TempDir(), "accproxy-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("accountProxyHTML test failed: %v\n%s", err, out)
+	}
+}
+
+// TestAppJSLogsMergedTabsAndCsvWiring 钉住运行日志三页签合并、旧 #events 重定向、CSV 导出绑定与折叠区块。
+func TestAppJSLogsMergedTabsAndCsvWiring(t *testing.T) {
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	for _, forbidden := range []string{`id="view-events"`, `href="#events"`, `<details class="box exp-box" open`, `id="creditHistDetails" open`} {
+		if strings.Contains(html, forbidden) {
+			t.Errorf("index.html 不应包含 %q", forbidden)
+		}
+	}
+	for _, required := range []string{
+		`class="hero-grid"`,
+		`<details class="box exp-box">`,
+		`id="logTabs"`,
+		`data-ltab="events"`,
+		`data-ltab="errors"`,
+		`data-ltab="sys"`,
+		`id="errTabBadge"`,
+		`id="btnReqCsv"`,
+		`<details class="box credit-hist-box" id="creditHistDetails">`,
+	} {
+		if !strings.Contains(html, required) {
+			t.Errorf("index.html 缺少 %q", required)
+		}
+	}
+
+	appBytes, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := string(appBytes)
+	if strings.Contains(app, "checkAuthGate") {
+		t.Error("app.js 不应保留冗余的 checkAuthGate")
+	}
+	if !strings.Contains(app, "if (v === 'events') {\n    v = 'logs';") {
+		t.Error("go() 应将旧路由 #events 重定向到 logs")
+	}
+	if !strings.Contains(app, "reqCsvText(eventRows)") {
+		t.Error("#btnReqCsv 应通过 reqCsvText(eventRows) 导出过滤后的请求事件")
+	}
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; renderEventTable empty-filter check skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('function renderEventTable() {');
+const e = src.indexOf('function eventEffortPill(');
+assert.ok(s >= 0 && e > s, 'renderEventTable block not found');
+const els = {
+  eventTableBody: { innerHTML: '' },
+  eventBadge: { textContent: '' },
+  eventFilterModel: { value: 'missing-model' },
+  eventFilterAccount: { value: '' },
+  eventFilterStatus: { value: '' },
+};
+const ctx = {
+  $: id => els[id] || null,
+  setHTML: (node, html) => { node.innerHTML = html; },
+  rawEventsData: [{ id: 'ev1', model: 'gpt-4o', account: 'a1', status: 200, ok: true, time: '2026-12-05T12:00:00Z' }],
+  eventRows: [{ id: 'stale-row' }],
+  reqFilter: { q: '' },
+  reqMatch: () => true,
+};
+vm.createContext(ctx);
+vm.runInContext(src.slice(s, e) + '\nthis.renderEventTable = renderEventTable;', ctx);
+ctx.renderEventTable();
+assert.equal(ctx.eventRows.length, 0, 'renderEventTable must clear eventRows when filtered list is empty');
+assert.equal(els.eventBadge.textContent, '共 0 条事件');
+console.log('OK');`
+	f, err := os.CreateTemp(t.TempDir(), "evcsv-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("renderEventTable empty-filter test failed: %v\n%s", err, out)
+	}
+}
+
 // TestAppJSIdsExistInHTML 钉住「app.js 里 $('id') 引用的字面 id 必须在 index.html 里存在」。
 // 为什么需要：元素缺失时 $('x').innerHTML = ... 抛 TypeError，而 loadLogs 这类函数把它吞在
 // try/catch 里 —— 症状是整块视图静默空白（运行日志在合并 PR #87 时就丢过一次），
