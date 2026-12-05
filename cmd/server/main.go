@@ -463,6 +463,8 @@ func main() {
 		AllowedModels:    allowedModels,
 		AllowlistEnabled: allowlistEnabled,
 		ModelAliases:     livecfg.NormalizeModelAliases(cfg.Models.Aliases),
+		// 裸名域偏好（issue #320）：默认空 = 裸名固定走 cn（现状零变化）。
+		BareRealm: cfg.Models.BareRealm,
 		// 入站 IP 黑名单（security.ip_blacklist，issue #244）：命中即在入口 403。
 		IPBlacklist: livecfg.NormalizeIPBlacklist(cfg.Security.IPBlacklist),
 		// 模型降级路由表（pool.model_fallback）：6004 限流时同账号改用等价模型。
@@ -1125,6 +1127,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		AllowedModels:    newAllowedModels,
 		AllowlistEnabled: newAllowlistEnabled,
 		ModelAliases:     livecfg.NormalizeModelAliases(newCfg.Models.Aliases),
+		// 裸名域偏好热生效（issue #320）：面板保存即重建快照。
+		BareRealm: newCfg.Models.BareRealm,
 		// 入站 IP 黑名单（issue #244）：面板保存即热生效。
 		IPBlacklist: livecfg.NormalizeIPBlacklist(newCfg.Security.IPBlacklist),
 		// 思考档位策略镜像：与 up.SetEffortPolicy 同批热更新，面板立即回显新生效值。

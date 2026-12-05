@@ -1280,6 +1280,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// bareModel 用于选号/粘性/出站 body 重写（前缀是网关侧路由协议，上游只认裸名）。
 	// 裸名 → ("cn", 原串)，CN 现状零回归。
 	realm, bareModel := resolveModel(peek.Model)
+	// bareFromClient 客户端原发名不带前缀：裸名域偏好（models.bare_realm，issue #320）
+	// 只对这类请求生效——客户端明确点名 cn:/global: 的不改写（点名就是意图）。
+	bareFromClient := bareModel == peek.Model
 
 	// models.aliases 映射（issue #30）：客户端名命中映射 → 出站/选号/effort 全部
 	// 改用目标名，realm 也按目标重解析（别名值可带前缀跨域指向）。
@@ -1318,6 +1321,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	//     一次 6004，限流页也把额度记在错模型上）。降级目标本身没被上游拒绝前不会被
 	//     冷却——applyErrorPolicy 只在**收到错误之后**才调用。
 	curModel := bareModel
+	// 裸名域偏好（issue #320）：客户端发的是裸名、别名也没接管时，按
+	// models.bare_realm 重选域。默认档（空/cn）bareRealmRoute 原样返回 cn，行为零变化；
+	// 选出 global 时 realm 与粘性键都要跟上（见下方 stickyModel），出站 body 剥前缀后
+	// 上游只认裸名，不受影响。别名接管的目标自带域指向，偏好不再介入。
+	if bareFromClient && modelEcho == "" {
+		realm = h.bareRealmRoute(bareModel)
+	}
 	// poolQuotaPair：deepseek-v4.1-flash → deepseek-v4-flash 这一对额外要求「本域账号
 	// 全部处于该模型的 6004 冷却中」才降级（issue #306）。v4.1 的免费窗口是按账号 24h
 	// 各算各的，一个号用完不等于全池用完——只为它降级会把别的号还留着的额度作废。
@@ -1607,13 +1617,20 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 注意只跳过「粘性」，sessKey/bindKey 本身照常算出——请求头族的聚合键与
 	// prompt_cache_key 仍需要会话身份。
 	stickAllowed := !session.TooLongForStick(body, h.cfg.StickyMaxMessages)
+	// stickyModel 粘性分配用的模型名：裸名域偏好选出 global 时必须带上前缀——
+	// 粘性闭包（realmAwareAvailableForModel）按模型名前缀分池，裸名会被解析成 cn
+	// 而从 CN 集合里分配，和实际出站域不符，每个请求都会「解绑 → 重绑」空转。
+	stickyModel := routeModel
+	if realm == "global" && stickyModel == bareModel {
+		stickyModel = "global:" + bareModel
+	}
 	stickyUID := ""
 	if stickAllowed && h.cfg.Session != nil && bindKey != "" {
 		// 按模型解析：绑定号在**当前模型**被 6004 限额时视为不可用 → 重新分配，
 		// 而不是钉在限额号上反复失败（"限额后换不动号"的正解）。
 		// 用 routeModel 而非 peek.Model（issue #30）：映射后必须按真实模型的
 		// 可用性口径判绑定，别名名不在任何账本里。
-		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, routeModel); ok {
+		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModel); ok {
 			stickyUID = uid
 		}
 	}

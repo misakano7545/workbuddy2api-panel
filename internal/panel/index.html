@@ -2010,6 +2010,13 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
               <label class="fld"><span class="lb">模型映射</span>
                 <input name="models_aliases" placeholder="claude-opus-4=glm-5.2, gpt-5=global:gpt-5.4">
                 <span class="hint">逗号分隔的「客户端名=真实模型名」；真实名可带 cn:/global: 前缀跨域指向；响应回显客户端原发名；目标仍受黑名单约束，保存即热生效</span></label>
+              <label class="fld"><span class="lb">裸名域偏好</span>
+                <select name="models_bare_realm">
+                  <option value="">固定 cn（默认，现状）</option>
+                  <option value="global">global 优先，不可用回 cn</option>
+                  <option value="auto">auto — 两域按可接号数取多</option>
+                </select>
+                <span class="hint">不带 cn:/global: 前缀的请求走哪个域（issue #320）；只对对话主路径生效，目录里没有该模型的域不会被选中，保存即热生效</span></label>
             </div>
 
             <div class="hr"></div>

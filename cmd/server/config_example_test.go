@@ -41,6 +41,10 @@ func TestConfigExampleIsValid(t *testing.T) {
 	if c.Models.Allowed == nil {
 		t.Error("models.allowed 示例应存在（空数组即可），否则用户不知道有白名单")
 	}
+	// models.bare_realm（issue #320）：示例可见 + 默认值留空（= 现状，零变化）。
+	if c.Models.BareRealm != "" {
+		t.Errorf("models.bare_realm 示例值应为空串（默认固定 cn），得到 %q", c.Models.BareRealm)
+	}
 	// 6020/6021 排队等待的默认值也要在示例里可见（PR #217）。
 	if !c.Features.BusyRetry || c.Features.BusyWaitSeconds != 60 {
 		t.Errorf("features.busy_retry / busy_wait_seconds 示例应为 true / 60: %+v", c.Features)

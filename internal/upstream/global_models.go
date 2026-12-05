@@ -94,6 +94,19 @@ func (c *Client) GlobalCatalogSource() string {
 	return c.globalModels.source
 }
 
+// GlobalModelsSnapshot 返回最近一次成功探测的 global 模型名列表（只读缓存，
+// 不触发上游探测；nil = 尚未探测/最近一次失败）。裸名域偏好（issue #320）用它做
+// 「global 目录里有没有这个模型」的否决：缓存命中零成本，冷缓存由调用方决定
+// 是否补一次探测。
+func (c *Client) GlobalModelsSnapshot() []string {
+	if c == nil {
+		return nil
+	}
+	c.globalModels.Lock()
+	defer c.globalModels.Unlock()
+	return c.globalModels.names
+}
+
 // InvalidateGlobalModelsCache 清空 global 目录探测缓存（names/infos/成功与失败时间戳），
 // 使下一次 FetchGlobalModels/FetchGlobalModelInfos 立即重新探测上游。
 //

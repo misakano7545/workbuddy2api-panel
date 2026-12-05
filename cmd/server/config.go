@@ -451,6 +451,15 @@ type Config struct {
 		// （别名不能绕过黑名单）。响应/日志/账本按实际生效模型名口径。
 		// 面板保存后经 livecfg 热生效，无需重启。
 		Aliases []string `json:"aliases"`
+		// BareRealm 裸名域偏好（issue #320）："" / "cn" = 裸名固定走 cn 域（现状，
+		// 默认值零变化）；"global" = global 有健康号**且**该域目录里确有这个模型
+		// 才走 global，否则回 cn；"auto" = 两域目录都已知时按「可接号数」取多，
+		// 平手回 cn。目录未知（未探测/探测失败）的域不参与选择，一律退回 cn——
+		// 宁可回到现状，也不把裸名打到没有这个模型的域上（上游回请求级 4xx，
+		// 换号也没用）。只作用于 chat 主路径（/v1/chat/completions、/v1/messages、
+		// /v1/responses 三协议共用同一入口）；显式 cn: / global: 前缀与别名目标
+		// 永远不被改写。面板保存后经 livecfg 热生效，无需重启。
+		BareRealm string `json:"bare_realm"`
 	} `json:"models"`
 
 	// Security 入站访问控制（issue #244）。
@@ -1307,6 +1316,13 @@ func (c *Config) normalize() error {
 	var err error
 	if strings.TrimSpace(c.AuthDir) == "" {
 		c.AuthDir = defaultAuthDir()
+	}
+	// 裸名域偏好（issue #320）：写错的值静默跳过等于「配了不生效」，保存时就点名。
+	switch v := strings.ToLower(strings.TrimSpace(c.Models.BareRealm)); v {
+	case "", "cn", "global", "auto":
+		c.Models.BareRealm = v
+	default:
+		return fmt.Errorf("models.bare_realm: %q 不是合法档位（留空 / cn / global / auto）", c.Models.BareRealm)
 	}
 	if err = c.normalizeThinking(); err != nil {
 		return err
