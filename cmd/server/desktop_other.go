@@ -17,6 +17,6 @@ func desktopLogTargets(extra io.Writer) []io.Writer {
 
 // startDesktop 在非 Windows 上没有内置托盘，也不默认打开浏览器。
 // 需要打开时显式设置 WB2A_OPEN_BROWSER=1；WB2A_NO_BROWSER=1 仍可强制关闭。
-func startDesktop(_ context.Context, _ context.CancelFunc, panelURL string, _ desktopStatsFunc) {
+func startDesktop(_ context.Context, _ context.CancelFunc, panelURL string, _ desktopStatsFunc, _ string) {
 	openBrowserAuto(panelURL)
 }

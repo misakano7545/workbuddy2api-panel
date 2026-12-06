@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -32,6 +33,7 @@ const (
 	trayIDExit        = 2
 	trayIDCredits     = 3
 	trayIDToday       = 4
+	trayIDOpenAuthDir = 5
 
 	nifMessage = 0x00000001
 	nifIcon    = 0x00000002
@@ -140,6 +142,7 @@ type notifyIconDataW struct {
 type trayState struct {
 	hwnd     windows.HWND
 	panelURL string
+	authDir  string
 	stop     context.CancelFunc
 	stats    desktopStatsFunc
 	stopOnce sync.Once
@@ -199,12 +202,12 @@ func desktopLogTargets(extra io.Writer) []io.Writer {
 
 // startDesktop 启动后自动打开控制台，并常驻系统托盘。托盘失败只记日志，
 // 不影响 HTTP 服务继续运行。
-func startDesktop(ctx context.Context, stop context.CancelFunc, panelURL string, stats desktopStatsFunc) {
+func startDesktop(ctx context.Context, stop context.CancelFunc, panelURL string, stats desktopStatsFunc, authDir string) {
 	openBrowserAuto(panelURL)
-	runTray(ctx, stop, panelURL, stats)
+	runTray(ctx, stop, panelURL, stats, authDir)
 }
 
-func runTray(ctx context.Context, stop context.CancelFunc, panelURL string, stats desktopStatsFunc) {
+func runTray(ctx context.Context, stop context.CancelFunc, panelURL string, stats desktopStatsFunc, authDir string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -229,7 +232,7 @@ func runTray(ctx context.Context, stop context.CancelFunc, panelURL string, stat
 		return
 	}
 
-	st := &trayState{panelURL: panelURL, stop: stop, stats: stats}
+	st := &trayState{panelURL: panelURL, stop: stop, stats: stats, authDir: authDir}
 	currentTray = st
 	defer func() { currentTray = nil }()
 
@@ -365,8 +368,10 @@ func showTrayMenu(st *trayState) {
 	}
 
 	openText, _ := windows.UTF16PtrFromString("打开控制台")
+	dirText, _ := windows.UTF16PtrFromString("打开账号目录")
 	exitText, _ := windows.UTF16PtrFromString("退出")
 	procAppendMenuW.Call(hMenu, mfString, trayIDOpenConsole, uintptr(unsafe.Pointer(openText)))
+	procAppendMenuW.Call(hMenu, mfString, trayIDOpenAuthDir, uintptr(unsafe.Pointer(dirText)))
 	procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	procAppendMenuW.Call(hMenu, mfString, trayIDExit, uintptr(unsafe.Pointer(exitText)))
 
@@ -389,8 +394,24 @@ func handleTrayCommand(st *trayState, cmd uint32) {
 	switch cmd {
 	case trayIDOpenConsole:
 		openBrowser(st.panelURL)
+	case trayIDOpenAuthDir:
+		openFolder(st.authDir)
 	case trayIDExit:
 		st.quit()
+	}
+}
+
+// openFolder 用资源管理器打开账号目录。auth_dir 常写成相对路径（如 ./auth），
+// 按进程工作目录解析成绝对路径再交给 explorer，避免它按自己的 CWD 找。
+func openFolder(dir string) {
+	if dir == "" {
+		return
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if err := exec.Command("explorer.exe", dir).Start(); err != nil {
+		log.Printf("WARN: 打开账号目录失败（%s）: %v", dir, err)
 	}
 }
 

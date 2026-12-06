@@ -828,7 +828,7 @@ func main() {
 	}
 	log.Print(listenBanner(cfg.Listen, loadedFrom, cfg.APIKey))
 	panelURL := "http://127.0.0.1" + panelListenPath(cfg.Listen) + "/panel/"
-	go startDesktop(ctx, stop, panelURL, desktopStatsFor(p, rec))
+	go startDesktop(ctx, stop, panelURL, desktopStatsFor(p, rec), cfg.AuthDir)
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		p.Flush() // 监听失败时信号路径不会跑：这里同样兜底落盘再退
 		log.Fatalf("http: %v", err)
