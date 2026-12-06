@@ -41,6 +41,28 @@ var builders = []struct {
 	{"RefreshHeaders", func(c *Client, req *http.Request, a *auth.Auth) { c.RefreshHeaders(req, a) }},
 }
 
+// 客户端从不发 X-Machine-ID / X-Session-ID（5.9.3 真机 40 头逐一比对 + app.asar 反编译
+// 双重确认，见 CommonHeaders 注释）：四条出站头族一条都不许带。设备标识在 /v2/report 的
+// body 里（desktop.go 的 machineId / sessionId），不是头。
+//
+// 为什么单独钉这条：ithtelab/workbuddy-manager#514 报的正是「某个域忘了注入」，并建议把
+// 注入补进 BillingHeaders。照着补就是给全路径发客户端从不发的头，而现有测试只断言了
+// Accept / X-Client-*，没有任何一条能挡住这个「越补越像自造」的方向。
+func TestNoAccountStableDeviceHeaders(t *testing.T) {
+	c := New()
+	for _, b := range builders {
+		t.Run(b.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "https://www.workbuddy.cn/v2/report", nil)
+			b.set(c, req, cnProbeAuth())
+			for _, h := range []string{"X-Machine-ID", "X-Session-ID"} {
+				if got := req.Header.Get(h); got != "" {
+					t.Errorf("%s 发出了客户端从不发的 %s=%q", b.name, h, got)
+				}
+			}
+		})
+	}
+}
+
 func TestClientIdentityRealmIsolation(t *testing.T) {
 	c := New()
 	req := func() *http.Request {
