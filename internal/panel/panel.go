@@ -309,6 +309,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/quotascan", p.quotaScan)
 	p.mux.HandleFunc("POST /panel/api/quotascan/run", p.quotaScanRun)
 	p.mux.HandleFunc("GET /panel/api/models", p.models)
+	// 单模型测试：把一次最小对话钉在指定账号上（issue #334）。旁路观测，不动选号状态。
+	p.mux.HandleFunc("POST /panel/api/models/test", p.modelTest)
 	// (账号 × 模型) 手动开关：运维显式禁用某账号的某模型（永久语义，仅手动解）。
 	// 与上游触发的临时冷却（6004/11102）正交，且手动优先。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/model_toggle", p.modelToggle)

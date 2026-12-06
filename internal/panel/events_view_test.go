@@ -68,6 +68,7 @@ async function run() {
   const c = makeCtx(async () => ({ entries: [
     {
       time: '2026-10-26T10:00:00Z', path: '/v1/chat/completions', model: 'wb-lite',
+      realm: 'global',
       account: 'a@b.c (nick)', status: 200, ok: true, duration_ms: 1200, ttfb_ms: 300,
       prompt_tokens: 10, completion_tokens: 20, total_tokens: 30,
       reasoning_tokens: 5, reasoning_effort: 'high', mode: 'stream',
@@ -95,6 +96,7 @@ async function run() {
   out.oldEffort = html.indexOf('pill-effort">high<') >= 0; // 老归档：只显示生效值
   out.gwEffort = html.indexOf('-→max') >= 0;                // 客户端没发，网关补的默认档
   out.rwEffort = html.indexOf('max→high') >= 0;             // 客户端 max，实际发 high
+  out.realmTag = html.indexOf('realm-tag">国际版') >= 0;    // 落域可见（issue #320）
   process.stdout.write(JSON.stringify(out));
 }
 run().catch(e => { console.error(e); process.exit(1); });`
@@ -124,6 +126,7 @@ run().catch(e => { console.error(e); process.exit(1); });`
 		OldEffort      bool    `json:"oldEffort"`
 		GwEffort       bool    `json:"gwEffort"`
 		RwEffort       bool    `json:"rwEffort"`
+		RealmTag       bool    `json:"realmTag"`
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("bad json: %v\n%s", err, out)
@@ -162,6 +165,9 @@ run().catch(e => { console.error(e); process.exit(1); });`
 	}
 	if !got.RwEffort {
 		t.Error("客户端请求与生效档不一致时应显示「请求→生效」")
+	}
+	if !got.RealmTag {
+		t.Error("事件行要标出请求落在哪个域（issue #320：让用户看 realm 列，表里却没有）")
 	}
 }
 
