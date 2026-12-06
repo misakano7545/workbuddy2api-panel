@@ -177,3 +177,45 @@ func TestAuthDirStaysProgramDirOffWindows(t *testing.T) {
 		t.Fatal("非 Windows 不该往用户配置目录复制凭证")
 	}
 }
+
+// TestLegacyMigrationDoesNotResurrectRemovedAccount：迁移只跑一次（issue #336）。
+//
+// 旧目录原件按设计保留，判据又是「目标不存在就拷」，于是面板里删掉的号会在下次启动
+// 被旧目录里那份重新拷回来。失败形态是「移除的账号过一会自己复活」。
+func TestLegacyMigrationDoesNotResurrectRemovedAccount(t *testing.T) {
+	setAuthDirGOOS(t, "windows")
+	root := t.TempDir()
+	isolateUserDirs(t, root)
+
+	if err := os.MkdirAll(legacyDefaultAuthDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := filepath.Join(legacyDefaultAuthDir, "workbuddy-336.json")
+	if err := os.WriteFile(oldFile, []byte(`{"uid":"test"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, "config.json")
+	writeConfigFile(t, cfgPath, "")
+
+	if _, err := Load(cfgPath); err != nil {
+		t.Fatalf("首次 Load: %v", err)
+	}
+	migrated := filepath.Join(defaultAuthDir(), "workbuddy-336.json")
+	if _, err := os.Stat(migrated); err != nil {
+		t.Fatalf("首次启动应把旧账号迁到新目录: %v", err)
+	}
+	// 面板「移除账号」= 删掉新目录里的凭证文件
+	if err := os.Remove(migrated); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Load(cfgPath); err != nil {
+		t.Fatalf("第二次 Load: %v", err)
+	}
+	if _, err := os.Stat(migrated); err == nil {
+		t.Fatal("第二次启动把删掉的账号从旧目录拷回来了（issue #336）")
+	}
+	if _, err := os.Stat(oldFile); err != nil {
+		t.Fatalf("旧目录原件仍应保留: %v", err)
+	}
+}

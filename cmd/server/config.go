@@ -821,8 +821,20 @@ func migrateAuthFiles(src, dst string) authMigration {
 
 // migrateLegacyAuths 兼容程序目录 ./auths、%APPDATA%\auths 以及
 // %APPDATA%\workbuddy2api\auths 三个旧位置。
+//
+// 只跑一次（issue #336）：旧目录里的原件按设计保留，所以「看目标不存在就拷」这个
+// 判据会让面板里删掉的号在下次启动被旧目录里那份重新拷回来——用户看到的是
+// 「移除的账号过一会自己复活」。迁移的语义是「升级时搬一次家」，不是「每次启动都
+// 拿旧目录补齐」，因此成功后落一个标记，之后一律跳过。
 func migrateLegacyAuths(dst string) authMigration {
 	if os.Getenv("WB2A_NO_AUTH_MIGRATION") != "" {
+		return authMigration{}
+	}
+	if dst == "" {
+		return authMigration{}
+	}
+	marker := filepath.Join(dst, legacyMigrationMarker)
+	if _, err := os.Stat(marker); err == nil {
 		return authMigration{}
 	}
 	var total authMigration
@@ -831,8 +843,21 @@ func migrateLegacyAuths(dst string) authMigration {
 		total.found += r.found
 		total.failed += r.failed
 	}
+	// 有文件没迁成就先不落标记：下次启动还要再试（迁移失败时 applyAuthDirDefault
+	// 本来也会保持旧目录，两者口径一致）。
+	if total.failed == 0 {
+		if err := os.MkdirAll(dst, 0o700); err == nil {
+			if err := safefile.Write(marker, []byte("legacy auths migrated; delete this file to re-run migration\n"), 0o600); err != nil {
+				log.Printf("WARN: 写迁移标记 %s 失败: %v（下次启动会再迁移一次）", marker, err)
+			}
+		}
+	}
 	return total
 }
+
+// legacyMigrationMarker 迁移完成标记文件名（落在新账号目录里，不匹配 workbuddy*.json，
+// 不会被当成账号文件）。要重新迁移时删掉它即可。
+const legacyMigrationMarker = ".legacy-auths-migrated"
 
 // applyAuthDirDefault 把旧默认目录升级到 %APPDATA%\workbuddy2api。
 // 显式配置或 WB2A_AUTH_DIR 覆盖的值一律不动。迁移失败时保持原 AuthDir，
