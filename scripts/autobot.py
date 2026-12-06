@@ -122,6 +122,39 @@ def upstream_brief(up):
     return files, logs, readme
 
 
+def upstream_activity(src):
+    """上游的 issues / PR：别人踩过的坑，和他们已经改好的写法。
+
+    只读代码会漏掉最重要的一类差距——本仓有同一个 bug，而上游 issue 里已经写清了症状
+    与复现（#514 就是这么发现的：光看代码只会看到「注释与实现不符」，看 issue 才知道
+    它已经在线上造成 billing 401）。PR 则直接指向改法，implement 阶段可以 gh pr diff 抄。
+
+    失败一律返回 ""：读不到 issue 不该让一个仓的分析整轮作废。
+    shortcut: 各取最近 15 条（按 updated 排序），不翻全量历史；要更早的再放开。
+    """
+    out = []
+    for kind, extra in (("issue", "labels"), ("pr", "mergedAt")):
+        code, txt = run("gh", kind, "list", "--repo", src, "--state", "all",
+                        "--limit", "15", "--search", "sort:updated-desc",
+                        "--json", "number,title,state,body," + extra,
+                        check=False, timeout=120)
+        rows = []
+        if code == 0:
+            try:
+                rows = json.loads(txt)
+            except ValueError:
+                pass
+        for r in rows:
+            state = "MERGED" if r.get("mergedAt") else (r.get("state") or "")
+            body = " ".join((r.get("body") or "").split())[:300]
+            out.append(f"- #{r['number']} [{state}] {r.get('title', '')}\n  {body}")
+    if not out:
+        return ""
+    return ("\n## 上游 Issues / PR（最近各 15 条，标题 + 正文前 300 字）\n"
+            "OPEN 是别人正在报的问题，CLOSED / MERGED 是他们已经处理掉的——"
+            "后者往往就是现成改法。\n" + "\n".join(out) + "\n")
+
+
 def report_path(src):
     return os.path.join(REPORT_DIR, src.replace("/", "__") + ".md")
 
@@ -195,6 +228,7 @@ def analyze(src, lines, pol, hist):
                 "## 最近提交\n" + logs + "\n")
         if readme:
             f.write("\n## README 摘要\n" + readme + "\n")
+        f.write(upstream_activity(src))
         f.write("\n## 本仓 Go 文件清单（写「差异」时对照）\n" + "\n".join(own_brief()) + "\n")
         f.write(hist_brief(hist))
     ban = ban_brief(pol)
@@ -202,16 +236,22 @@ def analyze(src, lines, pol, hist):
         f"先读 {up_f}。本仓是 WorkBuddy 的 Go 网关（当前目录）。\n"
         "任务：把这个上游仓库与本仓**逐功能一一对照**——逐个功能点判断本仓有没有、"
         "差在哪、要不要借鉴。\n"
+        "材料里的 Issues / PR 与代码同等重要：OPEN 是别人正在报的问题，"
+        "本仓有同症状的就是值得度 3 的最硬证据，务必写明上游 #号；"
+        "CLOSED / MERGED 是他们已经处理掉的，先判断本仓缺不缺，"
+        "值得借的用 `gh pr diff <号> --repo` 看具体改法（只读，最多看 2 个）。\n"
+        "上游自己说「环境问题 / 不打算修 / 用户误用」的，不算缺口，值得度 0。\n"
         "20 分钟内写出报告，只读，不要修改本仓任何文件。\n"
         f"报告写进 {rp}，结构固定，不要写散文：\n"
         "第 1 行：值得度: 0-3（本轮最高分；0=无可借鉴，3=本仓明确缺这个能力）\n"
         "然后一张对照表，一个功能一行：\n"
-        "| 功能 | 上游（文件:函数） | 本仓（文件:函数 或 缺失） | 差距 | 值得度 |\n"
+        "| 功能 | 上游（文件:函数 或 #issue/#PR） | 本仓（文件:函数 或 缺失） | 差距 | 值得度 |\n"
         "|---|---|---|---|---|\n"
         "表格之后两小节，各不超过 5 行：\n"
         "适配: 要落地的那几项，改本仓哪个 文件:函数、怎么改\n"
         "影响: 行为/配置/性能风险\n"
-        "「本仓」列必须点名真实 文件:函数；没有就写「缺失」，没核实就写「未核实」。"
+        "「本仓」列必须点名真实 文件:函数；没有就写「缺失」，没核实就写「未核实」。\n"
+        "引上游 #号必须是材料里真实存在的那条，不许编号。\n"
         "本仓已有等价实现的项，值得度给 0-1，不要报 3。\n"
         "材料里「已经提过、被人关掉的提案」是本仓历史：同样的方向别再提，"
         "重复得先说清和哪一号 PR 不同，说不清就给 0。\n"
@@ -283,6 +323,8 @@ def implement(src, idea, lines, pol):
     with open(brief_f, "w", encoding="utf-8") as f:
         f.write(f"# 上游仓库\n{src} clone 在 {up}（只读参考）\n\n"
                 f"# 分析结论\n{adapt_brief(idea)}\n\n"
+                "# 上游改法\n报告里引了上游 issue / PR 的，用 `gh pr diff <号> --repo` 看"
+                "他们的具体改法再照本仓形状改写（只读，不要 apply 上游的 patch）。\n\n"
                 f"# 硬线\n{ban}\n"
                 "# 本仓 Go 文件清单（不要猜路径，就照这个读）\n"
                 + "\n".join(own_brief()) + "\n")
