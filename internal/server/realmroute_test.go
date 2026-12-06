@@ -25,6 +25,10 @@ func TestBareRealmChoice(t *testing.T) {
 		{"global-lacks-model", "global", "hunyuan-image-alpha", cn, gl, 3, 5, "cn"},
 		{"global-catalog-unknown", "global", "deepseek-v4.1-flash", cn, nil, 3, 5, "cn"},
 		{"global-no-accounts", "global", "deepseek-v4.1-flash", cn, gl, 3, 0, "cn"},
+		// 生产形态：global 档不查 CN 目录，cnIDs 恒为 nil。cn 号还在不能让 global 档失效
+		// （#320 真号实测：cn 有 27 号时裸名恒落 cn）。
+		{"global-cn-catalog-unknown", "global", "deepseek-v4.1-flash", nil, gl, 3, 5, "global"},
+		{"global-cn-catalog-unknown-no-cap", "global", "deepseek-v4.1-flash", nil, gl, 0, 5, "global"},
 		// auto 档：两域目录都已知才比较；平手回 cn。
 		{"auto-global-more", "auto", "deepseek-v4.1-flash", cn, gl, 3, 5, "global"},
 		{"auto-cn-more", "auto", "deepseek-v4.1-flash", cn, gl, 5, 3, "cn"},

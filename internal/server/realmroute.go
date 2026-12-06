@@ -31,9 +31,11 @@ func bareRealmChoice(pref, bare string, cnIDs, glNames []string, capCN, capGL in
 	if len(glNames) == 0 || !slices.Contains(glNames, bare) {
 		gl = 0
 	}
-	// cn 号还在但 CN 目录拉不到（未探测/失败）：global 也别用——此时比较失去意义，
-	// 退回 cn 现状比赌另一域有没有这个模型安全（纯 global 部署没有 cn 号，不受影响）。
-	if len(cnIDs) == 0 && capCN > 0 {
+	// cn 号还在但 CN 目录拉不到（未探测/失败）：auto 档的比较失去意义，退回 cn 现状
+	// 比赌另一域有没有这个模型安全（纯 global 部署没有 cn 号，不受影响）。
+	// 这条闸只对 auto 成立：global 档压根不查 CN 目录（cnIDs 恒为 nil），套上去会让
+	// 「有 cn 号 + 选了 global」的部署永远落 cn（#320 真号实测踩到）。
+	if pref == "auto" && len(cnIDs) == 0 && capCN > 0 {
 		gl = 0
 	}
 	switch pref {
