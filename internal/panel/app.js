@@ -1377,68 +1377,39 @@ $('btnCheckinAll').onclick = async () => {
   catch (e) { toast(e.message, 'err'); }
 };
 
-// 用量单位切换：英文缩写 (k/m/b) ⇄ 中文数量级 (万/亿/万亿/亿亿)。
+// toggleTokenUnit 切换用量单位（英文 k/m/b ⇄ 中文 万/亿/万亿/亿亿）。
 //
-// 切换后立即重渲染账号表 + 刷新首页概览，让所有用到 formatTokenCount 的地方同步；
-// 只改显示，不碰任何后端数据。
+// 两处入口共用：账号池工具栏的按钮、以及用量页「总 token」卡片本身（整卡可点）。
+// 切换后重绘所有用到格式化的地方：账号表与用量页 KPI 必须同步，否则同屏两种写法
+// 会让人以为是两个不同的数。
+function toggleTokenUnit() {
+  tokenUnitStyle = tokenUnitStyle === 'zh' ? 'english' : 'zh';
+  try { localStorage.setItem('wb2api.tokenUnit', tokenUnitStyle); } catch (_) {}
+  const btn = $('btnTokenUnit');
+  if (btn) btn.textContent = '单位：' + (tokenUnitStyle === 'zh' ? '中文' : '英文');
+  if (typeof lastAccountsList !== 'undefined' && lastAccountsList.length) renderAccounts(lastAccountsList);
+  // 用量页可能没渲染过（用户没打开过），renderUsage 内部自行判断数据是否就绪。
+  // 传当前缓存重绘（renderUsage 会把入参存回 usageData，传 undefined 会清空数据）。
+  if (typeof usageData !== undefined && usageData && usageData.totals) {
+    try { renderUsage(usageData); } catch (_) {}
+  }
+  toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');
+}
+
 const btnTokenUnit = $('btnTokenUnit');
 if (btnTokenUnit) {
-  const syncUnitLabel = () => {
-    btnTokenUnit.textContent = '单位：' + (tokenUnitStyle === 'zh' ? '中文' : '英文');
-  };
-  syncUnitLabel();
-  btnTokenUnit.addEventListener('click', () => {
-    tokenUnitStyle = tokenUnitStyle === 'zh' ? 'english' : 'zh';
-    try { localStorage.setItem('wb2api.tokenUnit', tokenUnitStyle); } catch (_) {}
-    syncUnitLabel();
-    if (lastAccountsList.length) renderAccounts(lastAccountsList);
-    toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');
-  });
-}$('btnKeepaliveAll').onclick = async () => {
-  try { await api('keepalive_all', { method: 'POST' }); toast('全部保活已开始，结果见日志', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
-};
-$('btnTravelAll').onclick = async () => {
-  try { await api('travel_all', { method: 'POST' }); toast('旅行巡检已开始（含领养链路），结果见日志', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
-};
-$('btnActivityAll').onclick = async () => {
-  try { await api('activity_all', { method: 'POST' }); toast('活跃上报已开始，结果见日志', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
-};
-
-/* 导出账号（issue #287）：走 fetch+blob 而不是 location.href——设了 api_key 时裸跳转
-   带不上 Authorization 头，只会拿到 401。 */
-$('btnAccExport').onclick = async () => {
-  const btn = $('btnAccExport');
-  btn.disabled = true;
-  try {
-    const h = {};
-    const k = localStorage.getItem(LS_KEY);
-    if (k) h['Authorization'] = 'Bearer ' + k;
-    const r = await fetch('/panel/api/accounts/export', { headers: h });
-    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('HTTP ' + r.status)); }
-    const url = URL.createObjectURL(await r.blob());
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'wb2api-accounts.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-    toast('已导出（含 token，注意保管）', 'ok');
-  } catch (e) { toast('导出失败：' + e.message, 'err'); }
-  finally { btn.disabled = false; }
-};
-if ($('accRealmTabs')) {
-  $('accRealmTabs').addEventListener('click', ev => {
-    const btn = ev.target.closest('button[data-realm]');
-    if (!btn) return;
-    const r = btn.dataset.realm;
-    if (r === accRealmFilter) return;
-    accRealmFilter = r;
-    renderAccounts(lastAccountsList);
-  });
+  btnTokenUnit.textContent = '单位：' + (tokenUnitStyle === 'zh' ? '中文' : '英文');
+  btnTokenUnit.addEventListener('click', toggleTokenUnit);
 }
-if ($('accGroupFilter')) {
+
+// KPI 卡片动作（目前只有「总 token」切单位）。
+// 用事件委托绑在容器上：usStats 的 innerHTML 每轮刷新都重建，直接绑元素会失效。
+if ($('usStats')) {
+  $('usStats').addEventListener('click', ev => {
+    const card = ev.target.closest('[data-kpi-act]');
+    if (card && card.dataset.kpiAct === 'tokenUnit') toggleTokenUnit();
+  });
+}if ($('accGroupFilter')) {
   $('accGroupFilter').onchange = () => {
     accGroupFilter = $('accGroupFilter').value;
     renderAccounts(lastAccountsList);
@@ -3727,6 +3698,16 @@ function reattachQueueView() {
 
 function fmtTok(n) {
   n = Number(n || 0);
+  // 与 formatTokenCount 共用 tokenUnitStyle：用量页的总量卡片和账号表的用量列
+  // 必须同一套单位，否则同屏出现「1.25B」和「12.5亿」会让人以为是两个数。
+  if (tokenUnitStyle === 'zh') {
+    // 万进级：万 → 亿 → 万亿 → 亿亿。不含「百万/百亿」（组合词，非独立量级）。
+    if (n >= 1e16) return (n / 1e16).toFixed(2) + '亿亿';
+    if (n >= 1e12) return (n / 1e12).toFixed(2) + '万亿';
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
+    return String(n);
+  }
   if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
   if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
   if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
@@ -3766,8 +3747,14 @@ function usStat(v, k, cls) {
 
 /* usKpi 用量页的指标卡。比账号池的 .stat 多两样：语义色轨（cls）与副标题（sub，
    放"占比 / 均速率"这类解释性数字）；bar 是卡片内的构成条 HTML，只有需要时才传。 */
-function usKpi(v, k, cls, sub, bar) {
-  return '<div class="kpi ' + (cls || '') + '">' +
+function usKpi(v, k, cls, sub, bar, act) {
+  // act：可选动作名，非空时整张卡可点（目前只有「总 token」用它切单位）。
+  // 做成整卡可点而不是加小按钮：KPI 卡本身够大，加按钮反而挤；且用户的直觉
+  // 就是「点这个数字看看另一种写法」。
+  const actAttr = act
+    ? ' data-kpi-act="' + esc(act) + '" style="cursor:pointer" title="点击切换单位（英文 / 中文数量级）"'
+    : '';
+  return '<div class="kpi ' + (cls || '') + '"' + actAttr + '>' +
     '<div class="k">' + esc(k) + '</div>' +
     '<div class="v">' + esc(v) + '</div>' +
     (bar || '') +
@@ -3955,7 +3942,7 @@ function renderUsage(d) {
     usKpi(fmtTok(total), '总 token', 'c-accent',
       'prompt ' + usPct(pt, total) + ' · completion ' + usPct(ct, total),
       '<div class="kbar"><i style="width:' + pctW(pt) + ';background:var(--accent)"></i>' +
-      '<i style="width:' + pctW(ct) + ';background:var(--ok)"></i></div>') +
+      '<i style="width:' + pctW(ct) + ';background:var(--ok)"></i></div>', 'tokenUnit') +
     // 积分：按所选窗口累计上游 usage.credit（缺失该字段的历史不参与；样本数为 0 时
     // 明确写「无积分样本」而不是显示 0 —— 没观测到 ≠ 没消耗）。
     usKpi(creditSamples ? fmtCredit(t.credits) : '—', '总积分', 'c-accent',
