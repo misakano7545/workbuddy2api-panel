@@ -96,6 +96,24 @@ function toast(msg, cls) {
   $('toasts').appendChild(el);
   setTimeout(() => el.remove(), 3600);
 }
+
+// toastHtml 富内容浮层：用于「权重计算过程」这类需要表格排版、且要停留久一点的说明。
+//
+// 与 toast 的分工：toast 是一行纯文本的瞬时提示（3.6s 自动消失）；这里要放表格与多行
+// 说明，纯文本塞不下，且用户需要时间对照公式 —— 所以给 12s 并允许点击关闭。
+function toastHtml(html) {
+  // 同一时间只留一个富浮层：这类内容是大块说明，叠三层会铺满半个屏幕，
+  // 且用户得点三次才关得掉。新的一次打开应当替换旧的。
+  document.querySelectorAll('#toasts .tst.rich').forEach(n => n.remove());
+  const el = document.createElement('div');
+  el.className = 'tst rich';
+  el.innerHTML = html;
+  el.style.cursor = 'pointer';
+  el.title = '点击关闭';
+  el.addEventListener('click', () => el.remove());
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 12000);
+}
 // esc 文本/属性双安全转义。不能只用 div.innerHTML（它转义 <>& 但不转义引号），
 // 否则字符串拼进 HTML 属性（如 title="uid: ..."）时引号可闭合属性并注入事件处理器。
 // 显式替换 5 个字符：& < > " '（& 必须最先，避免二次转义）。
@@ -419,11 +437,56 @@ function rateLimitRowsHtml(rows, now, realm) {
   }).join('') + '</div>';
 }
 
+// 用量单位制：english（k/m/b，默认，与原行为一致）或 zh（万/亿/万亿/亿亿）。
+//
+// 为什么要有这个开关：英文缩写 k/m/b 对中文用户不直观（1.87e8 写成 187.1m，
+// 换算成「1.87 亿」才一眼有数量级概念）。但英文缩写更紧凑、且是上游/日志的通用
+// 写法，所以不直接替换，而是做成可选设置项，默认保持原样。
+// 从 localStorage 恢复单位设置（刷新后保持用户选择）。
+// 放在变量初始化处而不是某个 init 函数里：formatTokenCount 在首次渲染时就要用，
+// 晚一步设置会让第一屏闪一下英文单位再变中文。
+let tokenUnitStyle = (typeof localStorage !== 'undefined'
+  && localStorage.getItem('wb2api.tokenUnit') === 'zh') ? 'zh' : 'english';
+
+// zhTokenUnits 中文数量级：万 → 亿 → 万亿 → 亿亿（万进）。
+//
+// 刻意不含「百万 / 百亿」：中文里它们是「百+万」「百+亿」的组合词，不是独立量级，
+// 单独当单位用会得出「1.87 百万」这种别扭读法。万进制才是中文的自然分档。
+const zhTokenUnits = [
+  { suffix: '亿亿', base: 1e16 },
+  { suffix: '万亿', base: 1e12 },
+  { suffix: '亿', base: 1e8 },
+  { suffix: '万', base: 1e4 },
+];
+
+// formatTokenCount 把 token 数格式化成可读字符串。
+//
+// 两种单位制共用同一套「四舍五入后自动升级量级」的逻辑：999999 应显示 1m / 100 万，
+// 而不是 1000k / 99.99 万 —— 否则跨档时读数会卡在 999.9 这种难看的值上。
 function formatTokenCount(tokens) {
   if (tokens == null || tokens === '') return '—';
   const n = Number(tokens);
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1000) return String(Math.round(n));
+
+  if (tokenUnitStyle === 'zh') {
+    // 中文从「万」起步（1e4），所以 1000~9999 仍显示原始数字。
+    let picked = null;
+    for (const u of zhTokenUnits) {
+      if (n >= u.base) { picked = u; break; }
+    }
+    if (!picked) return String(Math.round(n));
+    let v = Number((n / picked.base).toFixed(1));
+    // 进位升级：999.95 万 → 1000 万 应当变成 0.0001 亿？不 —— 中文档位跨度是
+    // 1e4 的倍数（万→亿 是 1e4 倍），只有四舍五入凑满 10000 才需要升档。
+    const idx = zhTokenUnits.indexOf(picked);
+    if (idx > 0 && v >= 10000) {
+      picked = zhTokenUnits[idx - 1];
+      v = Number((n / picked.base).toFixed(1));
+    }
+    return v + picked.suffix;
+  }
+
   const units = [['k', 1e3], ['m', 1e6], ['b', 1e9]];
   let unit = units[0];
   for (const candidate of units) {
@@ -540,6 +603,100 @@ function syncGroupFilter() {
   sel.value = accGroupFilter;
 }
 
+
+// 选号权重的可观测展示（/status?weights=1 的客户端）。
+//
+// 定位：**只读参考值**，不参与任何决策。数据由后端 WeightSnapshot 算出，这里只负责
+// 格式化与拆解 tooltip。
+//
+// 为什么必须标「理论值」：真实抽签还有成本分层（同层才比权重）、优先级层、账号占比、
+// top5 短名单截断。这里的数是「不考虑这些时的相对权重」——不标会让人当精确概率。
+let weightMap = {};      // uid → {total, base, credit_part, idle_part, latency_factor}
+
+// wCell 渲染权重格。无数据时留空占位（保持列对齐）。
+function wCell(uid) {
+  if (!uid) return '<td class="num"></td>';
+  const w = weightMap[uid];
+  if (!w) return '<td class="num"><span style="color:var(--ink-3)">—</span></td>';
+  // 延迟被压（<0.9）时标黄，让人一眼看出「这个号因慢被降权」。
+  const slow = w.latency_factor < 0.9;
+  const style = 'cursor:pointer;text-decoration:underline dotted' + (slow ? ';color:var(--warn)' : '');
+  // 占比才是运维真正关心的数（「这个号多久被选中一次」）。权重是相对值，
+  // 单看 5.7 / 9.3 不知道差多少；占比一眼就懂。top5 之外的号 share=0，标「—」
+  // 比标 0% 更诚实 —— 它根本没进短名单，不是「概率很低」。
+  const share = Number(w.share) || 0;
+  const shareTxt = share > 0 ? (share * 100).toFixed(0) + '%' : '—';
+  const cand = w.candidates || 5;
+  const tip = '权重 ' + w.total.toFixed(2) + '（基础 ' + w.base.toFixed(2) + ' × 延迟 ' + w.latency_factor.toFixed(2) + '）' +
+    '\n选中概率 ' + (share > 0 ? (share * 100).toFixed(1) + '%' : '0（不在 top' + cand + ' 短名单内）') +
+    '\n参与抽签的候选：' + cand + ' 个 —— 点击看计算过程';
+  return '<td class="num" style="' + style + '" title="' + esc(tip) + '"' +
+    ' data-wdetail="' + esc(uid) + '">' + w.total.toFixed(1) +
+    ' <span class="wshare">' + shareTxt + '</span></td>';
+}
+
+// showWeightDetail 弹出某个账号的完整权重计算过程。
+//
+// 为什么需要它：tooltip 只给结果，而运维真正要回答的是「这个 8.27 怎么算出来的」。
+// 把每个因子的公式与代入值摆出来，才能判断「权重异常」是配置问题还是数据问题。
+
+// showWeightHelp 弹出「权重怎么算」的总说明。
+//
+// 为什么要有它：表格里的 ⓘ 如果只靠 title 原生 tooltip，在本页的表头场景下点不到、
+// 悬停也不稳（表头在滚动容器内，浏览器原生 tooltip 常被裁切或一闪而过）。
+// 做成可点击的确定性入口，配合 internal/pool/weightview.go 形成「表头 → 公式」的闭环。
+function showWeightHelp() {
+  const rows = [
+    ['① 余额项', 'credits / maxCredits × 10',
+      '余额最高的号拿满分 10；分母用「本批次大」而非最大，避免大号永久固化。'],
+    ['② 闲置补偿', 'min(闲置小时 × 每小时权重, 上限)',
+      '久未使用的号逐渐加权，避免冷号永远轮不到。从未用过直接给上限。'],
+    ['③ 基础', '1 + 余额项 + 闲置补偿',
+      '权重里唯一的加性部分，其余都是乘数。'],
+    ['④ 延迟乘数', '1 / (1 + ewma / 本批中位EWMA)，钳在 [0.15, 1.0]',
+      '基准取本批中位数：全员慢时比值不变（不误伤），只有个别慢才降权。'],
+  ];
+  let html = '<div class="wd-hd">理论权重 = <b>基础 × 延迟乘数</b></div>';
+  html += '<table class="wd-tbl"><thead><tr><th>因子</th><th>公式</th><th>说明</th></tr></thead><tbody>';
+  rows.forEach(r => {
+    html += '<tr><td>' + esc(r[0]) + '</td><td class="fx">' + esc(r[1]) + '</td>' +
+      '<td class="fx">' + esc(r[2]) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  html += '<div class="wd-note">点具体账号的权重数字，可看该号的实时代入值。</div>';
+  html += '<div class="wd-warn">⚠️ 这是理论值。实际抽签还要过：成本分层（同层才比权重）、优先级层、账号占比、top5 短名单截断。</div>';
+  html += '<div class="wd-note">完整说明：internal/pool/weightview.go</div>';
+  toastHtml(html);
+}function showWeightDetail(uid) {
+  const w = weightMap[uid];
+  if (!w) { toast('该账号暂无权重数据（可能已禁用或不在候选中）', 'warn'); return; }
+  const acc = lastAccountsList.find(a => a.uid === uid) || {};
+  const name = acc.nickname || uid.slice(0, 8);
+  const f = (n, d) => (Number(n) || 0).toFixed(d === undefined ? 2 : d);
+  const hasEwma = Number(w.latency_ewma) > 0;
+  const rows = [
+    ['① 余额项', f(w.credit_part), 'credits / maxCredits × 10',
+      f(w.credits, 0) + ' / ' + f(w.max_credits, 0) + ' × 10 = ' + f(w.credit_part)],
+    ['② 闲置补偿', f(w.idle_part), 'min(闲置小时 × 每小时权重, 上限)',
+      f(w.idle_hours, 1) + 'h → ' + f(w.idle_part)],
+    ['③ 基础', f(w.base), '1 + 余额项 + 闲置补偿',
+      '1 + ' + f(w.credit_part) + ' + ' + f(w.idle_part) + ' = ' + f(w.base)],
+    ['④ 延迟乘数', '×' + f(w.latency_factor), '1 / (1 + ewma / 基准)，钳 [0.15, 1.0]',
+      hasEwma
+        ? 'ewma ' + f(w.latency_ewma, 0) + 'ms / 基准 ' + f(w.latency_ref_ms, 0) + 'ms → ×' + f(w.latency_factor)
+        : '无延迟样本 → 不奖不罚 ×1.00'],
+  ];
+  let html = '<div class="wd-hd">' + esc(name) + ' 的理论权重 <b>' + f(w.total) + '</b></div>';
+  html += '<table class="wd-tbl"><thead><tr><th>因子</th><th class="num">值</th><th>公式</th><th>代入</th></tr></thead><tbody>';
+  rows.forEach(r => {
+    html += '<tr><td>' + esc(r[0]) + '</td><td class="num"><b>' + esc(r[1]) + '</b></td>' +
+      '<td class="fx">' + esc(r[2]) + '</td><td class="fx">' + esc(r[3]) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  html += '<div class="wd-note">最终 = 基础 ' + f(w.base) + ' × 延迟 ' + f(w.latency_factor) + ' = <b>' + f(w.total) + '</b></div>';
+  html += '<div class="wd-warn">⚠️ 这是理论值。实际抽签还要过：成本分层（同层才比权重）、优先级层、账号占比、top5 短名单截断。</div>';
+  toastHtml(html);
+}
 function renderAccounts(list) {
   lastAccountsList = Array.isArray(list) ? list : [];
   if (document.activeElement?.matches?.('[data-proxy-uid]')) return;
@@ -569,6 +726,22 @@ function renderAccounts(list) {
   if (accGroupFilter) {
     filtered = filtered.filter(s => (s.group || '') === accGroupFilter);
   }
+  // 为什么不按 uid / 余额排：运维最先想确认的是「哪些号最近在干活」，只有时间轴答得了。
+  // 久未成功（可能已死）的自然沉到底部，要排查时滚到底即可。
+  // ⚠️ last_success 是 RFC3339 字符串（如 2026-12-06T14:17:59+08:00），不是 unix 数字。
+  // 用 Number() 会得 NaN，比较恒 false ⇒ 排序完全失效。必须 Date.parse 转毫秒。
+  // 空/非法值按 0 处理：从未成功过的号排最后（它们最"不新鲜"）。
+  const lsMs = v => {
+    if (!v) return 0;
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : 0;
+  };
+  filtered = filtered.slice().sort((a, b) => {
+    const ta = lsMs(a.last_success);
+    const tb = lsMs(b.last_success);
+    if (ta !== tb) return tb - ta;   // 降序：最近调用的排前面
+    return String(a.uid).localeCompare(String(b.uid));
+  });
   lastVisibleAccounts = filtered;
   // 组内批量只在「筛到某一组」时才露出来：全部分组下这几个按钮等于第二个「全部签到」，
   // 白占位还容易点错作用域。
@@ -688,6 +861,7 @@ function renderAccounts(list) {
       '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
+      wCell(s.uid) +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
       '<td class="num">' + (s.in_flight || 0) + '</td>' +
       '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
@@ -938,6 +1112,9 @@ let overviewSig = '';
 async function loadOverview(quiet) {
   try {
     const d = await api('overview');
+    // 权重随 overview 内联返回（后端 WeightSnapshot），不需要单独请求。
+    // 在 renderAccounts 之前赋值：渲染时 wCell 直接读 weightMap。
+    weightMap = d.weights || {};
     overviewData = d;
     if (d.proxy_pool) proxyData = d.proxy_pool;
     // 应用服务端透出的自动刷新间隔（首轮 overview 之后即生效；后续不变则不重建表）。
@@ -1000,9 +1177,23 @@ async function loadOverview(quiet) {
   }
 }
 
+// 权重表头的 ⓘ：点击/回车弹出计算方法总说明。
+//
+// 用独立监听而不是塞进 accBody 的委托：它在 thead 里，不在表格体的事件流上。
+// 同时绑 keydown，让它对键盘用户等价于一个按钮（role=button + tabindex 已给）。
+const whHelp = $('whHelp');
+if (whHelp) {
+  whHelp.addEventListener('click', showWeightHelp);
+  whHelp.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); showWeightHelp(); }
+  });
+}
 $('accBody').addEventListener('click', async ev => {
+  // 权重格点击：展示该账号的完整计算过程（tooltip 只给结果，答不了「怎么算的」）。
+  // 放在按钮分支之前：它不是 button，会被下面的 `if (!b) return` 挡掉。
+  const wd = ev.target.closest('[data-wdetail]');
+  if (wd) { showWeightDetail(wd.dataset.wdetail); return; }
   const b = ev.target.closest('button[data-a]');
-  if (!b) return;
   const u = b.dataset.u, a = b.dataset.a;
   // 行内「备注」只开本机编辑器，不打后端接口：提前返回，跳过下面的 disable 与 confirm。
   if (a === 'remark') { openRemarks(u); return; }
@@ -1062,7 +1253,25 @@ $('btnCheckinAll').onclick = async () => {
   try { await api('checkin_all', { method: 'POST' }); toast('全部签到已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
 };
-$('btnKeepaliveAll').onclick = async () => {
+
+// 用量单位切换：英文缩写 (k/m/b) ⇄ 中文数量级 (万/亿/万亿/亿亿)。
+//
+// 切换后立即重渲染账号表 + 刷新首页概览，让所有用到 formatTokenCount 的地方同步；
+// 只改显示，不碰任何后端数据。
+const btnTokenUnit = $('btnTokenUnit');
+if (btnTokenUnit) {
+  const syncUnitLabel = () => {
+    btnTokenUnit.textContent = '单位：' + (tokenUnitStyle === 'zh' ? '中文' : '英文');
+  };
+  syncUnitLabel();
+  btnTokenUnit.addEventListener('click', () => {
+    tokenUnitStyle = tokenUnitStyle === 'zh' ? 'english' : 'zh';
+    try { localStorage.setItem('wb2api.tokenUnit', tokenUnitStyle); } catch (_) {}
+    syncUnitLabel();
+    if (lastAccountsList.length) renderAccounts(lastAccountsList);
+    toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');
+  });
+}$('btnKeepaliveAll').onclick = async () => {
   try { await api('keepalive_all', { method: 'POST' }); toast('全部保活已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
 };

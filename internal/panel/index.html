@@ -514,8 +514,30 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 }
 .tst.ok { border-left-color: var(--ok); } .tst.err { border-left-color: var(--bad); }
 
-/* 手机版（≤760px）：导航 = 左侧抽屉（桌面隐藏） */
-#btnNav { display: none; }
+/* 权重计算过程浮层（富内容版 .tst.rich）。
+   与普通 toast 的区别：它有表格，需要更宽与更久的停留；点击即关。 */
+.tst.rich { max-width: 620px; padding: 12px 14px; cursor: pointer; }
+.tst.rich .wd-hd { font-size: 13px; margin-bottom: 8px; color: var(--ink-2); }
+.tst.rich .wd-hd b { color: var(--ink); font-size: 15px; }
+.tst.rich .wd-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tst.rich .wd-tbl th { text-align: left; font-weight: 600; color: var(--ink-3);
+  padding: 3px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tst.rich .wd-tbl td { padding: 4px 6px; border-bottom: 1px solid var(--line-2, var(--line)); vertical-align: top; }
+.tst.rich .wd-tbl td.num { text-align: right; white-space: nowrap; }
+.tst.rich .wd-tbl td.fx { color: var(--ink-3); font-family: var(--mono, monospace); font-size: 11.5px; }
+.tst.rich .wd-note { margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+.tst.rich .wd-warn { margin-top: 6px; font-size: 11.5px; color: var(--warn); line-height: 1.5; }
+
+/* 权重表头的 ⓘ 入口：可点击，需要看得出可点。
+   纯 ⓘ 字符容易被当成纯装饰，故加悬停高亮 + 手型光标。 */
+.wh-help { cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }
+.wh-help:hover { color: var(--ink); }
+.wh-help .wh-i { color: var(--ink-3); font-style: normal; }
+.wh-help:hover .wh-i { color: var(--accent, var(--ink)); }
+.wh-help:focus-visible { outline: 2px solid var(--accent, var(--ink-3)); outline-offset: 2px; border-radius: 3px; }/* 手机版（≤760px）：导航 = 左侧抽屉（桌面隐藏） */
+
+/* 权重格里的占比（如 「9.7 25%」）：比权重小一号、颜色淡，避免抢主体数字。 */
+.wshare { font-size: 11px; color: var(--ink-3); margin-left: 3px; }#btnNav { display: none; }
 .nav-scrim { display: none; }
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; }
@@ -1230,15 +1252,14 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <button class="xs" id="btnTravelAll">旅行巡检</button>
           <button class="xs" id="btnActivityAll">活跃上报</button>
           <button class="xs" id="btnKeepaliveAll">全部保活</button>
+          <button class="xs" id="btnTokenUnit" title="切换用量数字的计量单位：英文缩写（k/m/b）或中文数量级（万/亿/万亿/亿亿）。只影响显示，不影响数据。">单位：英文</button>
         </header>
         <div class="tbl-wrap">
         <table class="acc">
           <thead><tr>
             <th class="mark" aria-hidden="true"></th>
             <th>账号</th><th>状态</th><th>积分</th>
-            <th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts"></th>
-          </tr></thead>
-          <tbody id="accBody"></tbody>
+            <th class="num"><span class="wh-help" id="whHelp" role="button" tabindex="0" title="点击查看权重计算方法">权重 <span class="wh-i">ⓘ</span></span></th><th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts"></th>          <tbody id="accBody"></tbody>
         </table>
         </div>
       </div>
