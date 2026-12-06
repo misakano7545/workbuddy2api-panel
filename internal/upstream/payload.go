@@ -227,7 +227,8 @@ func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][
 		}
 		// tools 是客户端自带的能力声明，描述由客户端作者撰写，同样会带身份句
 		// （上游 issue：只洗 messages 时整段工具描述原样出站）。issue #395 同类。
-		sanitizeTools(obj["tools"], brandGlobal)
+		// 不看 brandGlobal：工具描述不是用户发言，identity 档下也要洗（issue #337）。
+		sanitizeTools(obj["tools"])
 	}
 	if msgs, ok := obj["messages"].([]any); ok {
 		guardEmptyTextParts(msgs)

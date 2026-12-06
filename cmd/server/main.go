@@ -284,7 +284,7 @@ func main() {
 	}
 	if cfg.Features.SanitizeBlacklistFingerprints {
 		if cfg.Features.SanitizeBrandScope == "identity" {
-			log.Printf("指纹脱敏已启用；品牌词规则仅作用于 system/developer（features.sanitize_brand_scope=identity）")
+			log.Printf("指纹脱敏已启用；品牌词规则仅作用于 system/developer 与工具描述（features.sanitize_brand_scope=identity）")
 		} else {
 			log.Printf("指纹脱敏已启用；品牌词规则作用于所有消息角色（features.sanitize_brand_scope=all）")
 		}

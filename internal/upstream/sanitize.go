@@ -25,8 +25,8 @@ var sanitizeFeatures = []string{
 }
 
 // sanitizeIdentityFeatures 身份类特征：品牌词（DSH 身份句）。默认对所有消息角色生效
-// （与上游既有行为一致）；features.sanitize_brand_scope=identity 时只对 system/developer
-// 生效，其余角色按用户数据原样透传。
+// （与上游既有行为一致）；features.sanitize_brand_scope=identity 时消息只对
+// system/developer 生效，其余角色按用户数据原样透传。工具描述不受该开关约束（sanitizeTools）。
 var sanitizeIdentityFeatures = []string{
 	"DeepSeek Harness",
 }
@@ -483,7 +483,11 @@ func sanitizeToolCalls(v any, brand bool) bool {
 // 工具描述由客户端作者撰写（Claude Code / Codex 这类会把身份句写进 description），
 // 只洗 messages 时它整段原样出站（上游 issue #395 同类）。shortcut: 只洗 OpenAI 形状的
 // function.description，Anthropic 形状的顶层 description 与 parameters 里的 schema 描述不洗。
-func sanitizeTools(v any, brandGlobal bool) {
+//
+// 身份类规则恒开、不受 features.sanitize_brand_scope 收窄：那个开关的语义是「用户说的话
+// 不改」，而工具描述是客户端配置，从来不是用户发言（issue #337 里 magpie 的按来源分区
+// 也是把工具描述归到「客户端写的」这一侧）。identity 档下漏洗等于白送一条 11-128 指纹。
+func sanitizeTools(v any) {
 	tools, ok := v.([]any)
 	if !ok {
 		return
@@ -498,7 +502,7 @@ func sanitizeTools(v any, brandGlobal bool) {
 			continue
 		}
 		if d, ok := fn["description"].(string); ok {
-			if s := sanitizeTextWith(d, brandGlobal); s != d {
+			if s := sanitizeTextWith(d, true); s != d {
 				fn["description"] = s
 			}
 		}

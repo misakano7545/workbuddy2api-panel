@@ -1688,7 +1688,7 @@ func (c *Config) normalize() error {
 	case "identity":
 		c.Features.SanitizeBrandScope = "identity"
 	default:
-		return fmt.Errorf("features.sanitize_brand_scope: %q 非法（all = 所有消息角色；identity = 仅 system/developer）", c.Features.SanitizeBrandScope)
+		return fmt.Errorf("features.sanitize_brand_scope: %q 非法（all = 所有消息角色；identity = 仅 system/developer，工具描述两种档位都洗）", c.Features.SanitizeBrandScope)
 	}
 	if err := c.normalizeAlerting(); err != nil {
 		return err
