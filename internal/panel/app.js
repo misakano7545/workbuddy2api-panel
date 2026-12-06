@@ -3589,7 +3589,7 @@ function usMixBar(prompt, completion, total) {
   if (!t) return '';
   const pp = Math.max(0, Math.min(100, Number(prompt || 0) / t * 100));
   const pc = Math.max(0, Math.min(100, Number(completion || 0) / t * 100));
-  return '<span class="us-mix" title="prompt ' + pp.toFixed(1) + '% · completion ' + pc.toFixed(1) + '%">' +
+  return '<span class="us-mix" title="prompt（输入）' + pp.toFixed(1) + '% · completion（输出）' + pc.toFixed(1) + '%">' +
     '<i class="p" style="width:' + pp.toFixed(2) + '%"></i>' +
     '<i class="c" style="width:' + pc.toFixed(2) + '%"></i>' +
     '</span>';
@@ -3769,8 +3769,8 @@ function renderUsage(d) {
       creditSamples ? creditSamples + ' 条样本' : '无样本') +
     usKpi(cacheRateText(chTok, cmTok), '平均缓存命中率', 'c-accent',
       (chTok + cmTok) ? '命中 ' + fmtTok(chTok) + ' · 未命中 ' + fmtTok(cmTok) : '无缓存观测样本') +
-    usKpi(fmtTok(pt), 'prompt', 'c-soft', '占比 ' + usPct(pt, total)) +
-    usKpi(fmtTok(ct), 'completion', 'c-ok', '占比 ' + usPct(ct, total)) +
+    usKpi(fmtTok(pt), 'prompt（输入）', 'c-soft', '占比 ' + usPct(pt, total)) +
+    usKpi(fmtTok(ct), 'completion（输出）', 'c-ok', '占比 ' + usPct(ct, total)) +
     usKpi(String(errs), '失败尝试', errs ? 'c-warn' : 'c-mute',
       okRate == null ? '—' : (errs ? '成功率 ' + okRate.toFixed(1) + '%' : '成功率 100%')) +
     usKpi(fmtMs(t.avg_latency_ms), '平均延迟', 'c-soft',
@@ -4007,8 +4007,8 @@ function renderUsageChart(series) {
     //     把它当整图的说明，于是**所有柱子都显示最后一条数据**（issue #128 的
     //     「细节数据好像所有柱状图都相同」）。
     //   - 两个 rect（prompt/completion 堆叠）共用一个 <title>，悬停任一段都是同一份明细。
-    out += '<g><title>' + esc(p.raw) + '  ' + fmtTok(p.pt) + ' prompt / ' +
-           fmtTok(p.ct) + ' completion / ' + p.req + ' 次</title>';
+    out += '<g><title>' + esc(p.raw) + '  ' + fmtTok(p.pt) + ' prompt（输入）/ ' +
+           fmtTok(p.ct) + ' completion（输出）/ ' + p.req + ' 次</title>';
     if (hP > 0) out += '<rect class="usbar" x="' + x.toFixed(2) + '" y="' + (yBase - hP).toFixed(2) +
       '" width="' + bw.toFixed(2) + '" height="' + hP.toFixed(2) +
       '" fill="url(#usGradP)"' + (hC > 0 ? '' : ' rx="1.5"') + '/>';
@@ -4065,10 +4065,16 @@ function renderUsageChart(series) {
     prevDay = d;
   }
 
-  // 命中率曲线：右轴 0-100%，断开处不连线（见上）。
+  // 命中率曲线：右轴 50-100%，断开处不连线（见上）。
+  //
+  // 为什么轴从 50% 起而不是 0：命中率实际几乎总在 50% 以上，0-50% 那半屏永远空着，
+  // 既浪费垂直空间、又让「60%」看着只有半高（人按容器边界估计位置，会把画面中部
+  // 当成均值，从而低估实际值）。截断轴在这里是诚实的——刻度明确写着 50% 起点。
   if (hasHit) {
-    for (const pct of [0, 50, 100]) {
-      const y = PT + ih - ih * (pct / 100);
+    const RATE_MIN = 0.5;
+    const yRate = r => PT + ih - ih * ((r - RATE_MIN) / (1 - RATE_MIN));
+    for (const pct of [50, 75, 100]) {
+      const y = yRate(pct / 100);
       out += '<text class="tk" x="' + (W - PR + 4) + '" y="' + (y + 3.5).toFixed(1) + '">' + pct + '%</text>';
     }
     let seg = [];
@@ -4078,8 +4084,10 @@ function renderUsageChart(series) {
     };
     for (const p of pts) {
       if (p.rate === null) { flush(); continue; }
-      const x = xOf(p.t).toFixed(1), y = (PT + ih - ih * p.rate).toFixed(1);
-      out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="2"/>';
+      // 低于 50% 的点钳到底边，而不是冲出绘图区（截断轴的必要处理）。
+      const clamped = Math.max(RATE_MIN, p.rate);
+      const x = xOf(p.t).toFixed(1), y = yRate(clamped).toFixed(1);
+      out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="1.4"/>';
       seg.push(x + ',' + y);
     }
     flush();
