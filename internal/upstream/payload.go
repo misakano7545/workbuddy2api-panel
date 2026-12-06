@@ -517,6 +517,8 @@ func normalizeRoles(obj map[string]any) {
 //
 // 这里只做形状转换：字符串转 {"url": 原值}；已有对象及其中 url/detail/mime_type
 // 原样保留；空字符串、缺失值、对象内非法 url 一律不补默认值，让上游返回真实错误。
+// url 一律再过一次 convertImageURL：上游不收 tiff（见 imagefmt.go），而这一处是
+// chat / responses / messages 三条入站协议共同的汇合点。
 func normalizeImageURL(obj map[string]any) {
 	msgs, ok := obj["messages"].([]any)
 	if !ok {
@@ -536,11 +538,19 @@ func normalizeImageURL(obj map[string]any) {
 			if !ok || part["type"] != "image_url" {
 				continue
 			}
-			imageURL, ok := part["image_url"].(string)
-			if !ok || imageURL == "" {
+			if imageURL, ok := part["image_url"].(string); ok {
+				if imageURL == "" {
+					continue
+				}
+				part["image_url"] = map[string]any{"url": convertImageURL(imageURL)}
 				continue
 			}
-			part["image_url"] = map[string]any{"url": imageURL}
+			// 对象形态（含 Responses → Chat 转换器产出的）同样要过一遍格式归一化。
+			if holder, ok := part["image_url"].(map[string]any); ok {
+				if u, ok := holder["url"].(string); ok {
+					holder["url"] = convertImageURL(u)
+				}
+			}
 		}
 	}
 }

@@ -53,6 +53,11 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 		if ctx.HasImage && ctx.ModelInCatalog && ctx.ModelSupportsImagesKnown && !ctx.ModelSupportsImages {
 			return "model " + ctx.Model + " does not support images; pick one with supports_images=true from /v1/models"
 		}
+		// 带图时补一句格式指向：上游对 tiff/svg 与 png/jpeg/bmp 回的是同一个 11133
+		// 「Invalid request parameters」（2026-12-06 真号实测），客户端无从分辨。
+		if ctx.HasImage {
+			return "request parameters were rejected by the model provider; with an image attached, convert it to png or jpeg first (upstream rejects tiff/svg)"
+		}
 		return "request parameters were rejected by the model provider; check message format and model capabilities"
 	}
 	// 11135 invalid_image_data 家族（图片数据无效，Discussion #77 实测形态）。
