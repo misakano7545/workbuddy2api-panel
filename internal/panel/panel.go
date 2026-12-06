@@ -453,17 +453,26 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":           p.cfg.Version,
 		"poll_interval_sec": p.cfg.PollIntervalSec,
-		"update":            p.updateSnapshot(),
-		"uptime_sec":        int(time.Since(p.started).Seconds()),
-		"auth_required":     p.apiKey() != "",
-		"redis_mode":        p.cfg.RedisMode,
-		"sticky_sessions":   sticky,
-		"total":             total,
-		"healthy":           healthy,
-		"cooling":           cooling,
-		"disabled":          disabled,
-		"paused":            paused,
-		"in_flight_full":    inFlightFull,
+		// weights 各账号的选号权重拆解（理论值）。随 overview 一起返回，避免面板
+		// 为了一列数字再发一次请求；口径见 pool.WeightSnapshot。
+		// 模型传空：面板展示用「不限定模型」的基准权重，模型维度的差异在模型规则页看。
+		"weights": func() map[string]pool.WeightView {
+			if p.cfg.Pool == nil {
+				return nil
+			}
+			return p.cfg.Pool.WeightSnapshot("")
+		}(),
+		"update":          p.updateSnapshot(),
+		"uptime_sec":      int(time.Since(p.started).Seconds()),
+		"auth_required":   p.apiKey() != "",
+		"redis_mode":      p.cfg.RedisMode,
+		"sticky_sessions": sticky,
+		"total":           total,
+		"healthy":         healthy,
+		"cooling":         cooling,
+		"disabled":        disabled,
+		"paused":          paused,
+		"in_flight_full":  inFlightFull,
 		// 模型降级路由表：前端据它标注「⤳ 已路由至 X」（限流的模型若配了等价模型）。
 		"model_fallback": p.modelFallbackSnapshot(),
 		"accounts":       p.cfg.Pool.List(),

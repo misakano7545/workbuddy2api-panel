@@ -35,6 +35,7 @@ const stubs = {
   remarkName: (uid, name) => name,
   rateLimitRowsHtml: () => '',
   disabledKind: () => null, disabledAge: () => '',
+  wCell: () => '<td></td>',
   ago: () => '刚刚', dur: () => '1m',
   formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
   accountProxyHTML: () => '',

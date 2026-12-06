@@ -137,6 +137,7 @@ const ctx = {
     if (/manual|手动/.test(r)) return { label: '手动禁用', tone: 'warn', action: '随时可恢复' };
     return { label: '已禁用', tone: 'warn', action: '' };
   },
+  wCell: () => '<td></td>',   // 权重单元格（本测试不关心）
   disabledAge: () => '3 天前',
 };
 vm.createContext(ctx);
