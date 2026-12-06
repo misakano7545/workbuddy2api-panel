@@ -53,10 +53,13 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 		if ctx.HasImage && ctx.ModelInCatalog && ctx.ModelSupportsImagesKnown && !ctx.ModelSupportsImages {
 			return "model " + ctx.Model + " does not support images; pick one with supports_images=true from /v1/models"
 		}
-		// 带图时补一句格式指向：上游对 tiff/svg 与 png/jpeg/bmp 回的是同一个 11133
-		// 「Invalid request parameters」（2026-12-06 真号实测），客户端无从分辨。
+		// 带图时补一句格式指向：上游把 svg 与合法图片回的是同一个 11133「Invalid
+		// request parameters」，客户端无从分辨。2026-12-06 真号实测（cn:deepseek-v4.1-flash，
+		// 同一张 8×8 纯蓝）：png / bmp / tiff（未压缩、deflate）/ gif / tga / ico 全 200「蓝色」，
+		// 只有 svg 400（声明 image/svg+xml 与谎称 image/png 都一样）——所以兼容层只值
+		// 这一句提示，不需要在网关里转码。
 		if ctx.HasImage {
-			return "request parameters were rejected by the model provider; with an image attached, convert it to png or jpeg first (upstream rejects tiff/svg)"
+			return "request parameters were rejected by the model provider; if the image is an svg, rasterise it to png first (png/jpeg/gif/webp/bmp/tiff are accepted)"
 		}
 		return "request parameters were rejected by the model provider; check message format and model capabilities"
 	}
