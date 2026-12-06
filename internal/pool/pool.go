@@ -19,9 +19,12 @@ type Pool struct {
 	rules map[string]ModelRule
 	// parked 被账号目录热重载移出池的条目（uid → 原条目，见 ParkMany）。文件回来时原样复活，
 	// 禁用、暂停、分组、冷却都还在；随 state.json 的 parked_accounts 落盘，文件缺席期间重启也不丢。
-	parked  map[string]*entry
-	stateFp string
-	dirty   atomic.Bool // 内存有变更待落盘
+	parked map[string]*entry
+	// realmJoin 跨域借调规则（ToRealm → 规则列表）。nil = 关闭（默认）。
+	// 见 realmjoin.go 文件头：这是默认关闭的可选功能。
+	realmJoin map[string][]RealmJoinRule
+	stateFp   string
+	dirty     atomic.Bool // 内存有变更待落盘
 	// store 池状态快照镜像（redisstore.Store）；nil = 无需镜像（未配置 Redis / Noop 之外也可能 nil）。
 	// SaveState/LoadState 经它接线，与本地 state.json 并存作启动恢复备份。
 	store StoreSnapshotter

@@ -79,6 +79,17 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 	}
 	// 池里只剩「已知免费」的号：放行。宁可撞一次 11158（随后进模型级负缓存），
 	// 也好过把「有号但都没订阅」变成「无号可用」。
+	// 跨域借调（realmjoin.go，**默认关闭**）：把借调号并入本域候选集。
+	//
+	// 与「溢出兜底」的区别：借调号是**始终参与**的正常候选，与本域账号一样按同一套
+	// 权重抽签（余额、闲置补偿、延迟、成本分层全部生效）——它只是多了一个来源，
+	// 不是低人一等的备胎。规则未配置时 nil，本段不执行（零回归）。
+	if joinRules := p.realmJoinFor(realm, reqModel); len(joinRules) > 0 {
+		if js := p.joinedCandidatesLocked(joinRules, tried, reqModel, now); len(js) > 0 {
+			log.Printf("INFO: [pool] 跨域借调 realm=%s model=%s 本域=%d 借入=%d", realm, reqModel, len(cands), len(js))
+			cands = append(cands, js...)
+		}
+	}
 	if len(cands) == 0 && len(exclusiveHeld) > 0 {
 		cands = exclusiveHeld
 	}

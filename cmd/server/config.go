@@ -625,6 +625,18 @@ type Config struct {
 		QuotaScanModels []string `json:"quota_scan_models"`
 		// QuotaScanMaxFails 连续失败几次推到下一周期（不再短退避）。
 		QuotaScanMaxFails int `json:"quota_scan_max_fails"`
+		// RealmPoolJoin 跨域借调规则（**默认关闭**，见 internal/pool/realmjoin.go）。
+		//
+		// 用途：把别的 realm 的账号借进本 realm 的选号候选，补充并发容量。
+		// global 域虽有独立积分，但它的并发槽位/RPM 是 cn 域拿不到的另一种资源 ——
+		// cn 池吃紧时借调能直接放大可用并发。
+		//
+		// ⚠️ 三条代价（故默认关闭）：① 积分账跨域（cn 请求烧 global 积分）
+		// ② 借调号额度通常很小，灌流量会很快耗尽 ③ 请求仍按账号真实 realm 发往
+		// 对应上游。仅在「本域无候选 / 候选全部在途占满」时才启用借调。
+		//
+		// 示例：{"to_realm":"cn","from_realm":"global","models":["deepseek-v4.1-flash"],"max_share":0.15}
+		RealmPoolJoin []RealmJoinConfig `json:"realm_pool_join"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -1890,4 +1902,14 @@ func (c *Config) normalizeAlerting() error {
 		return fmt.Errorf("alerting.webhook_url: 需要 http(s) 地址")
 	}
 	return nil
+}
+
+// RealmJoinConfig config.json 里的跨域借调规则（pool.realm_pool_join 的元素）。
+// 字段与 pool.RealmJoinRule 一一对应；单独定义是为了不把 pool 包的内部类型
+// 直接当 JSON 契约（配置是稳定接口，内部结构可演进）。
+type RealmJoinConfig struct {
+	ToRealm   string   `json:"to_realm"`   // 借用方（如 cn）
+	FromRealm string   `json:"from_realm"` // 出借方（如 global）
+	Models    []string `json:"models"`     // 限定模型（裸名）；空 = 全部
+	MaxShare  float64  `json:"max_share"`  // 借调号权重份额上限；0 = 默认 0.15
 }
