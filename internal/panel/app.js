@@ -434,6 +434,28 @@ function formatTokenCount(tokens) {
   const n = Number(tokens);
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1000) return String(Math.round(n));
+
+  // 用 typeof 判存在而不是直接引用：前端测试的 vm 上下文是**切片加载**的，
+  // 常量声明可能在切片外（拿不到就 ReferenceError）。未定义时按英文处理，
+  // 与默认值一致，测试与生产行为都不变。
+  if (typeof tokenUnitStyle !== 'undefined' && tokenUnitStyle === 'zh') {
+    // 中文从「万」起步（1e4），所以 1000~9999 仍显示原始数字。
+    let picked = null;
+    for (const u of zhTokenUnits) {
+      if (n >= u.base) { picked = u; break; }
+    }
+    if (!picked) return String(Math.round(n));
+    let v = Number((n / picked.base).toFixed(1));
+    // 进位升级：999.95 万 → 1000 万 应当变成 0.0001 亿？不 —— 中文档位跨度是
+    // 1e4 的倍数（万→亿 是 1e4 倍），只有四舍五入凑满 10000 才需要升档。
+    const idx = zhTokenUnits.indexOf(picked);
+    if (idx > 0 && v >= 10000) {
+      picked = zhTokenUnits[idx - 1];
+      v = Number((n / picked.base).toFixed(1));
+    }
+    return v + picked.suffix;
+  }
+
   const units = [['k', 1e3], ['m', 1e6], ['b', 1e9]];
   let unit = units[0];
   for (const candidate of units) {
@@ -633,6 +655,27 @@ function syncGroupFilter() {
   sel.value = accGroupFilter;
 }
 
+
+function inFlightCell(s) {
+  const used = Number(s.in_flight || 0);
+  const max = Number(s.in_flight_max || 0);
+  const usedColor = used > 0 ? 'var(--ok)' : 'var(--ink)';
+  const usedHtml = '<span style="color:' + usedColor + '">' + used + '</span>';
+
+  if (max <= 0) {
+    return '<td class="num" title="在途 ' + used + '（未设上限）">' + usedHtml + '</td>';
+  }
+
+  const full = used >= max;
+  const maxColor = full ? 'var(--bad)' : 'var(--ink-3)';
+  const tip = full
+    ? '在途 ' + used + ' / 上限 ' + max + ' —— 已触顶，该账号此刻不参与选号（等有请求完成后自动恢复）'
+    : '在途 ' + used + ' / 上限 ' + max;
+  return '<td class="num" title="' + esc(tip) + '">' + usedHtml +
+    '<span style="color:var(--ink-3)"> / </span>' +
+    '<span style="color:' + maxColor + '">' + max + '</span></td>';
+}
+
 function renderAccounts(list) {
   lastAccountsList = Array.isArray(list) ? list : [];
   // 账号被移除后清掉它的勾选：集合里只留当前池里还在的 uid（放在 proxy 下拉的 early return 之前）。
@@ -819,7 +862,7 @@ function renderAccounts(list) {
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
-      '<td class="num">' + (s.in_flight || 0) + '</td>' +
+      inFlightCell(s) +
       '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
         '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
         '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
@@ -3822,7 +3865,7 @@ function fmtTok(n) {
   n = Number(n || 0);
   // 与 formatTokenCount 共用 tokenUnitStyle：用量页的总量卡片和账号表的用量列
   // 必须同一套单位，否则同屏出现「1.25B」和「12.5亿」会让人以为是两个数。
-  if (tokenUnitStyle === 'zh') {
+  if (typeof tokenUnitStyle !== 'undefined' && tokenUnitStyle === 'zh') {
     // 万进级：万 → 亿 → 万亿 → 亿亿。不含「百万/百亿」（组合词，非独立量级）。
     if (n >= 1e16) return (n / 1e16).toFixed(2) + '亿亿';
     if (n >= 1e12) return (n / 1e12).toFixed(2) + '万亿';
