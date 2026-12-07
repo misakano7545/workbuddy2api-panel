@@ -20,6 +20,10 @@ on:
         description: "analyze / implement / all"
         required: false
         default: all
+      parallel:
+        description: "分片并发数；免费档同类型 Key 共享 10 RPM，默认 1（串行）。网关有余量时可试 3-4"
+        required: false
+        default: "1"
       reports_run:
         description: "implement 复用的报告来自哪一轮 run id（留空=本轮）"
         required: false
@@ -57,6 +61,9 @@ jobs:
           print("repos=%d" % len(repos))
           print("matrix=" + json.dumps({"shard": [f"{i}/{n}" for i in range(n)]}))
           PY
+      - name: 分片预算自检
+        # 预算坏了只会静默跳过仓库，起 22 个 job 才发现太贵；这里 3 秒跑完
+        run: python3 scripts/autobot_test.py
 
   analyze:
     needs: plan
@@ -65,8 +72,9 @@ jobs:
     strategy:
       fail-fast: false
       # 免费档 10 RPM 且同类型 Key 共享一个池：并发跑 N 个 job 就是 N 倍超出，
-      # 只能串行。68 仓 × 约 30 次调用 ÷ 10 RPM ≈ 3.4 小时，这是下限。
-      max-parallel: 1
+      # 只能串行。86 仓 ÷ 4 仓/片 = 22 片 × 约 8 分钟/仓 ≈ 10 小时，这是串行的下限。
+      # 网关换成按量计费后先试 parallel=3，看日志里有没有成片的 429 再往上加。
+      max-parallel: ${{ fromJSON(inputs.parallel) }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -172,6 +180,9 @@ jobs:
           HERMES_YOLO_MODE: "1"
           AGENT: hermes
           SRC: ${{ inputs.repo }}
+          # job 的 timeout-minutes 到点会 SIGKILL 正在跑的 hermes，整片连报告都不落盘
+          # （实测 15/22 死在 120 分钟）。给脚本 100 分钟预算，主动在收尾前停手。
+          SHARD_BUDGET_SECONDS: "6000"
         run: |
           if [ -n "$SRC" ]; then
             python3 scripts/autobot.py --phase analyze --repo "$SRC"
@@ -190,8 +201,11 @@ jobs:
 
   implement:
     needs: analyze
-    # phase=analyze 只出报告；不挡的话验证一次就会多开一个 PR
-    if: always() && inputs.phase != 'analyze' && needs.analyze.result != 'cancelled'
+    # phase=analyze 只出报告；不挡的话验证一次就会多开一个 PR。
+    # 故意不看 needs.analyze.result：phase=implement 复用自己的报告时 analyze 本身就是
+    # skipped，一片超时被判 cancelled 也会把整批报告废掉（实测 47747488226：17 片 66 份
+    # 报告，implement skipped）。拿现有报告开工，一份都没有时 autobot.py 自己红。
+    if: always() && inputs.phase != 'analyze'
     runs-on: ubuntu-latest
     # land_max × 每条最坏 60 分钟（方案 30 + diff 30），留 60 分钟余量
     timeout-minutes: 240
