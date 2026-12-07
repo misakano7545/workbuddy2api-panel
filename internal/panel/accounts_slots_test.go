@@ -36,6 +36,7 @@ const stubs = {
   rateLimitRowsHtml: () => '',
   disabledKind: () => null, disabledAge: () => '',
   wCell: () => '<td></td>',
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>',
   ago: () => '刚刚', dur: () => '1m',
   formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
   accountProxyHTML: () => '',
