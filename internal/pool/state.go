@@ -914,6 +914,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		ConsecutiveFails:     e.consecutiveFails,
 		DegradeUntil:         e.degradeUntil,
 		InFlight:             int(e.inFlight.Load()),
+		InFlightMax:          p.inFlightLimit(e),
 		BreakerFails:         e.fails,
 		BreakerUntil:         e.breakerUntil,
 	}

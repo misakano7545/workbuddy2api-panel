@@ -36,6 +36,7 @@ const ctx = {
   formatLatency: () => '-', formatRate: () => '-', accountProxyHTML: () => '',
   syncGroupFilter: () => {},   // 下拉重建只碰 DOM，本测试关心筛选与批量作用域
   wCell: () => '<td></td>',
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>',
   accRealmFilter: 'all', lastAccountsList: [],
   accGroupFilter: '', lastVisibleAccounts: [],
 };

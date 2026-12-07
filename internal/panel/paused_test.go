@@ -138,6 +138,7 @@ const ctx = {
     return { label: '已禁用', tone: 'warn', action: '' };
   },
   wCell: () => '<td></td>',   // 权重单元格（本测试不关心）
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>',
   disabledAge: () => '3 天前',
 };
 vm.createContext(ctx);

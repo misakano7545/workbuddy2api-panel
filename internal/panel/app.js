@@ -469,7 +469,10 @@ function formatTokenCount(tokens) {
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1000) return String(Math.round(n));
 
-  if (tokenUnitStyle === 'zh') {
+  // 用 typeof 判存在而不是直接引用：前端测试的 vm 上下文是**切片加载**的，
+  // 常量声明可能在切片外（拿不到就 ReferenceError）。未定义时按英文处理，
+  // 与默认值一致，测试与生产行为都不变。
+  if (typeof tokenUnitStyle !== 'undefined' && tokenUnitStyle === 'zh') {
     // 中文从「万」起步（1e4），所以 1000~9999 仍显示原始数字。
     let picked = null;
     for (const u of zhTokenUnits) {
@@ -623,6 +626,36 @@ function syncGroupFilter() {
 let weightMap = {};      // uid → {total, base, credit_part, idle_part, latency_factor}
 
 // wCell 渲染权重格。无数据时留空占位（保持列对齐）。
+// inFlightCell 渲染「在途」格：已用 / 上限，按状态着色。
+//
+// 为什么要把上限摆出来：只显示「3」的话，运维不知道离满还有多远，也不明白为什么
+// 某个号突然分不到流量 —— 撞满时 inFlightFull 为真，该号被 selectable 直接排除。
+//
+// 配色（用户指定）：
+//   左数字 绿 = 有在途在跑 / 白 = 零
+//   右数字 灰 = 未触顶 / 红 = 已触顶（used >= max）
+// 触顶时左边仍绿：左边表达「它在工作」（事实），右边表达「到上限了」（状态），两件事分开。
+// 不限（max <= 0）时只显示数字不带分母，避免「0 / 0」的歧义。
+function inFlightCell(s) {
+  const used = Number(s.in_flight || 0);
+  const max = Number(s.in_flight_max || 0);
+  const usedColor = used > 0 ? 'var(--ok)' : 'var(--ink)';
+  const usedHtml = '<span style="color:' + usedColor + '">' + used + '</span>';
+
+  if (max <= 0) {
+    return '<td class="num" title="在途 ' + used + '（未设上限）">' + usedHtml + '</td>';
+  }
+
+  const full = used >= max;
+  const maxColor = full ? 'var(--bad)' : 'var(--ink-3)';
+  const tip = full
+    ? '在途 ' + used + ' / 上限 ' + max + ' —— 已触顶，该账号此刻不参与选号（等有请求完成后自动恢复）'
+    : '在途 ' + used + ' / 上限 ' + max;
+  return '<td class="num" title="' + esc(tip) + '">' + usedHtml +
+    '<span style="color:var(--ink-3)"> / </span>' +
+    '<span style="color:' + maxColor + '">' + max + '</span></td>';
+}
+
 function wCell(uid) {
   if (!uid) return '<td class="num"></td>';
   const w = weightMap[uid];
@@ -867,7 +900,7 @@ function renderAccounts(list) {
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
       wCell(s.uid) +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
-      '<td class="num">' + (s.in_flight || 0) + '</td>' +
+      inFlightCell(s) +
       '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
         '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
         '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
@@ -1306,9 +1339,12 @@ function renderRealmCreditTile(valId, metaId, expId, info) {
 // 同时绑 keydown，让它对键盘用户等价于一个按钮（role=button + tabindex 已给）。
 const whHelp = $('whHelp');
 if (whHelp) {
-  whHelp.addEventListener('click', showWeightHelp);
+  // 用 typeof 兜住：前端测试是切片加载的，showWeightHelp 可能在切片外。
+  // 生产环境它一定存在（同文件定义），这里只影响测试上下文。
+  const onHelp = typeof showWeightHelp === 'function' ? showWeightHelp : () => {};
+  whHelp.addEventListener('click', onHelp);
   whHelp.addEventListener('keydown', ev => {
-    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); showWeightHelp(); }
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onHelp(); }
   });
 }
 $('accBody').addEventListener('click', async ev => {
@@ -3700,7 +3736,7 @@ function fmtTok(n) {
   n = Number(n || 0);
   // 与 formatTokenCount 共用 tokenUnitStyle：用量页的总量卡片和账号表的用量列
   // 必须同一套单位，否则同屏出现「1.25B」和「12.5亿」会让人以为是两个数。
-  if (tokenUnitStyle === 'zh') {
+  if (typeof tokenUnitStyle !== 'undefined' && tokenUnitStyle === 'zh') {
     // 万进级：万 → 亿 → 万亿 → 亿亿。不含「百万/百亿」（组合词，非独立量级）。
     if (n >= 1e16) return (n / 1e16).toFixed(2) + '亿亿';
     if (n >= 1e12) return (n / 1e12).toFixed(2) + '万亿';
