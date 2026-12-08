@@ -14,7 +14,9 @@ package panel
 // 不在单测里重复搭一套 DOM 桩。
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -96,8 +98,8 @@ func TestQuotaScanViewWiring(t *testing.T) {
 	}
 	a := string(app)
 	for _, want := range []string{
-		"quotascan: '额度扫描'",     // TITLES 注册
-		"if (v === 'quotascan')",  // go() 分发
+		"quotascan: '额度扫描'",        // TITLES 注册
+		"if (v === 'quotascan')",   // go() 分发
 		"function renderQuotaScan", // 渲染函数
 		"async function loadQuotaScan",
 		"async function runQuotaScan",
@@ -105,5 +107,68 @@ func TestQuotaScanViewWiring(t *testing.T) {
 		if !strings.Contains(a, want) {
 			t.Fatalf("app.js 缺少 %s", want)
 		}
+	}
+}
+
+// TestQuotaScanStateRenders 真跑 renderQuotaScan：状态列与「可用/已满」都读 last_result。
+//
+// 为什么必须跑真实渲染：issue #342 就是三处字段名写成 last_kind（成功时为空串），
+// 页面恒显「未知」、可用/已满恒 0，而同行的「说明」列读的是 last_result 所以正常 ——
+// 上面两条结构用例全绿，因为代码里确实有那几行字，只是读错了字段。
+func TestQuotaScanStateRenders(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; quotascan render test skipped")
+	}
+	script := `const fs = require('fs'), vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('/* ── 主动额度扫描');
+const e = src.indexOf('/* 事件绑定放在本块末尾');
+if (s < 0 || e < 0) throw new Error('quotascan block not found');
+const els = {};
+const el = k => (els[k] = els[k] || { textContent: '', value: '', innerHTML: '', disabled: false });
+const stubs = { $: el, esc: x => String(x == null ? '' : x), ago: () => '刚刚', setTimeout: () => 0, clearTimeout: () => {} };
+vm.createContext(stubs);
+vm.runInContext(src.slice(s, e) + '\nthis.render = renderQuotaScan;', stubs);
+const row = (uid, result, kind) => ({ uid, model: 'deepseek-v4.1-flash', realm: 'cn',
+  last_result: result, last_kind: kind, last_try: '2026-12-08T00:00:00Z', last_ok: '2026-12-08T00:00:00Z', fails: 0 });
+stubs.render({ enabled: true, rows: [row('ok1', 'ok', ''), row('full1', 'quota', '11106')] });
+const out = { body: els.qsBody.innerHTML, stats: els.qsStats.innerHTML };
+process.stdout.write(JSON.stringify(out));`
+	f, err := os.CreateTemp(t.TempDir(), "qsrender-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("node failed: %v\n%s", err, out)
+	}
+	var got struct {
+		Body  string `json:"body"`
+		Stats string `json:"stats"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("bad json: %v\n%s", err, out)
+	}
+	// 统计卡：可用 1 / 已满 1（读错字段时是 0 / 0）。
+	if !strings.Contains(got.Stats, "可用</span><b>1</b>") {
+		t.Errorf("统计卡「可用」应为 1（last_result=ok 的行），实际 %s", got.Stats)
+	}
+	if !strings.Contains(got.Stats, "已满</span><b>1</b>") {
+		t.Errorf("统计卡「已满」应为 1（last_result=quota 的行），实际 %s", got.Stats)
+	}
+	// 状态列：ok 行显示「可用」而不是「未知」；quota 行显示「额度满」。
+	if !strings.Contains(got.Body, "tag ok\">可用") {
+		t.Errorf("last_result=ok 的行状态应为「可用」，实际 %s", got.Body)
+	}
+	if !strings.Contains(got.Body, "额度满") {
+		t.Errorf("last_result=quota 的行状态应为「额度满」，实际 %s", got.Body)
+	}
+	if strings.Contains(got.Body, ">未知<") {
+		t.Errorf("不应有行落到「未知」——那是读了 last_kind 的症状：%s", got.Body)
 	}
 }

@@ -7966,7 +7966,8 @@ $('mrlBody').addEventListener('click', e => {
 let qsTimer = null;
 let qsRows = [];
 
-// 状态取自后端 last_kind（Result* 常量），不是前端猜的：
+// 状态取自后端 last_result（Result* 常量），不是前端猜的：
+// 注意 last_kind 是上游原始 code/原因摘要，成功时是空串——读它会恒显「未知」（issue #342）。
 //   ok=可用 / quota=额度满 / busy=上游繁忙(不算满) / transient=网络抖动 / denied=凭据失效
 const QS_KINDS = {
   ok: ['<span class="tag ok">可用</span>', ''],
@@ -7978,7 +7979,7 @@ const QS_KINDS = {
 
 function qsState(row) {
   if (!row.last_try) return ['<span class="tag">未扫过</span>', ''];
-  return QS_KINDS[row.last_kind] || ['<span class="tag">未知</span>', ''];
+  return QS_KINDS[row.last_result] || ['<span class="tag">未知</span>', ''];
 }
 
 function renderQuotaScan(d) {
@@ -7999,8 +8000,8 @@ function renderQuotaScan(d) {
   const st = $('qsStats');
   if (st) {
     const total = qsRows.length;
-    const ok = qsRows.filter(r => r.last_kind === 'ok').length;
-    const blocked = qsRows.filter(r => r.last_kind === 'quota').length;
+    const ok = qsRows.filter(r => r.last_result === 'ok').length;
+    const blocked = qsRows.filter(r => r.last_result === 'quota').length;
     st.innerHTML =
       '<div class="st"><span class="k">配额线</span><b>' + total + '</b></div>' +
       '<div class="st"><span class="k">可用</span><b>' + ok + '</b></div>' +
