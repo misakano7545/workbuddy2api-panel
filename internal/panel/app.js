@@ -6914,6 +6914,16 @@ let mrlTightOnly = false;     // 仅看吃紧
 let mrlManualOnly = false;    // 仅看手动
 let mrlEditing = null;        // 弹窗正在编辑的行（null = 新增）
 let mrlFallback = {};         // GET model_limits 返回的 fallback 路由表
+let mrlEvents = [];           // 最近的真实限流事件快照
+
+// 与 Go 侧 ratelimit.LimitSource* 常量保持同一组 JSON 值；前端只在渲染时映射标签。
+const MRL_EVENT_SOURCE = Object.freeze({
+  upstream6004: 'upstream_6004',
+  upstream429: 'upstream_429',
+  localQuota: 'local_quota',
+  localHold: 'local_hold',
+  poolCredit: 'pool_credit',
+});
 
 
 // >>> modellimits-pure
@@ -7072,6 +7082,8 @@ function limitRowHtml(row) {
       ' · ' + mrlPctRaw(pool.pct).toFixed(1) + '%</div>';
   const routable = Number(r.routable_accounts || 0);
   const limited = Math.min(routable, Number(r.limited_accounts || 0));
+  const upLimited = Math.min(limited, Number(r.upstream_limited_accounts || 0));
+  const localLimited = Math.min(limited, Number(r.local_limited_accounts || 0));
   const avail = Math.max(0, routable - limited);
   const full = routable > 0 && avail === 0;
   const state = observe ? '<span class="tag mute">仅观察</span>'
@@ -7084,6 +7096,9 @@ function limitRowHtml(row) {
   const accCell = '<div class="ml-avail"><b>' + String(avail) + '/' + String(routable) + '</b> 可用' +
       (limited ? ' <span class="tag warn">' + String(limited) + ' 满</span>' : '') + '</div>' +
     '<div class="ml-sub">' + state + '</div>' +
+    ((upLimited || localLimited)
+      ? '<div class="ml-sub">上游 ' + String(upLimited) + ' · 本地 ' + String(localLimited) + '</div>'
+      : '') +
     '<div class="ml-sub">模型限流：' + esc(orderLabel) + '</div>' +
     (qReset ? '<div class="ml-sub">最早滚出 ' + esc(qReset) + '</div>' : '') +
     (retry ? '<div class="ml-sub warn">' + esc(retry) + '</div>' : '');
@@ -7103,6 +7118,20 @@ function limitRowHtml(row) {
   '</tr>';
 }
 
+/* 账号行的限流来源：上游 6004 / 上游 429 / 本地配额，不能都揉成「吃紧」。 */
+function mrlAccountLimitTag(acc) {
+  const a = acc || {};
+  const src = String(a.limit_source || '');
+  const upstream = !!a.upstream_limited || src.indexOf('upstream_') === 0;
+  const local = !!a.local_limited;
+  const out = [];
+  if (upstream) {
+    out.push('<span class="tag bad">' + (src === 'upstream_6004' ? '上游 6004' : '上游 429') + '</span>');
+  }
+  if (local) out.push('<span class="tag warn">本地配额</span>');
+  return out.length ? out.join(' ') : '<span class="tag ok">正常</span>';
+}
+
 /* 展开行：账号明细。超过 8 个默认只给前 8 个，后面点「展开全部」。 */
 function limitDetailHtml(row, showAll) {
   const r = row || {};
@@ -7110,10 +7139,11 @@ function limitDetailHtml(row, showAll) {
   const cut = showAll ? list.length : Math.min(list.length, 8);
   const cells = list.slice(0, cut).map(a => {
     const acc = a || {};
-    const limited = acc.limited ? '<span class="tag warn">吃紧</span>' : '<span class="tag ok">正常</span>';
+    const limited = mrlAccountLimitTag(acc);
     const routable = acc.routable ? '' : ' <span class="tag mute">不可路由</span>';
     const why = acc.reason ? '<div class="ml-why">' + esc(String(acc.reason)) + '</div>' : '';
     const accReset = mrlClockLabel(acc.quota_reset_at);
+    const usedCredit = Number(acc.credit_samples || 0) > 0 ? fmtCredit(acc.credits) : '—';
     return '<tr>' +
       '<td>' + esc(String(acc.uid || '')) +
         (acc.nickname ? ' <span class="ml-dim">' + esc(String(acc.nickname)) + '</span>' : '') + routable + '</td>' +
@@ -7123,12 +7153,13 @@ function limitDetailHtml(row, showAll) {
       '<td>' + limited + why + '</td>' +
       '<td>' + esc(mrlUntilLabel(acc.until)) +
         (accReset ? '<div class="ml-sub">额度滚出 ' + esc(accReset) + '</div>' : '') + '</td>' +
+      '<td class="num">' + esc(usedCredit) + '</td>' +
       '<td class="num">' + esc(acc.credits_left == null ? '—' : String(acc.credits_left)) + '</td>' +
     '</tr>';
   }).join('');
   const table = list.length
     ? '<table class="ml-acct"><thead><tr><th>账号</th><th class="num">已用</th><th class="num">剩余</th>' +
-      '<th class="num">占比</th><th>状态</th><th>冷却至</th><th class="num">剩余积分</th></tr></thead><tbody>' +
+      '<th class="num">占比</th><th>状态</th><th>冷却至</th><th class="num">已用积分</th><th class="num">剩余积分</th></tr></thead><tbody>' +
       cells + '</tbody></table>'
     : '<div class="hint">这个模型当前没有账号明细</div>';
   const more = list.length > 8
@@ -7387,6 +7418,87 @@ function renderMrlFoot() {
   box.textContent = parts.join(' · ');
 }
 
+function mrlEventSourceLabel(src) {
+  switch (String(src || '')) {
+    case MRL_EVENT_SOURCE.upstream6004: return '<span class="tag bad">上游 6004</span>';
+    case MRL_EVENT_SOURCE.upstream429: return '<span class="tag bad">上游 429</span>';
+    case MRL_EVENT_SOURCE.localQuota: return '<span class="tag warn">本地配额</span>';
+    case MRL_EVENT_SOURCE.localHold: return '<span class="tag warn">本地拦截</span>';
+    case MRL_EVENT_SOURCE.poolCredit: return '<span class="tag warn">池级积分</span>';
+    default: return '<span class="tag mute">' + esc(String(src || '未知')) + '</span>';
+  }
+}
+
+function mrlEventSuggested(ev) {
+  if (String((ev && ev.source) || '') !== MRL_EVENT_SOURCE.upstream6004) return 0;
+  const tokens = Number((ev && ev.tokens) || 0);
+  return tokens > 0 ? Math.max(1, Math.floor(tokens * 0.95)) : 0;
+}
+
+function renderMrlEvents() {
+  const tb = $('mrlEventBody');
+  if (!tb) return;
+  const list = Array.isArray(mrlEvents) ? mrlEvents.slice(0, 30) : [];
+  const note = $('mrlEventNote');
+  if (note) note.textContent = list.length ? '最近 ' + String(list.length) + ' 条' : '';
+  if (!list.length) {
+    tb.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">还没有限流事件</div>' +
+      '真实上游 6004 / 429 或本地 429 触发后会记录在这里</div></td></tr>';
+    return;
+  }
+  tb.innerHTML = list.map(ev => {
+    const e = ev || {};
+    const reset = mrlUntilLabel(e.reset_at);
+    const reason = String(e.reason || '');
+    const shown = reason.length > 120 ? reason.slice(0, 120) + '…' : reason;
+    const sug = mrlEventSuggested(e);
+    const cnt = Math.max(1, Math.floor(Number(e.count || 0)));
+    const tokText = Number(e.tokens || 0) > 0 ? formatTokenCount(e.tokens) : '—';
+    const tokCell = tokText === '—'
+      ? '<span class="ml-dim">—</span>'
+      : (String(e.scope || '') === 'pool' ? '<span class="ml-dim">池</span> ' : '') + esc(tokText);
+    const btn = sug > 0
+      ? '<button class="xs" data-mrl-suggest="1" data-realm="' + esc(String(e.realm || '')) +
+        '" data-model="' + esc(String(e.model || '')) + '" data-uid="' + esc(String(e.uid || '')) +
+        '" data-quota="' + String(sug) + '" title="按触发时已用的 95% 生成单号例外">应用 ' +
+        esc(formatTokenCount(sug)) + '</button>'
+      : '<span class="ml-dim">—</span>';
+    return '<tr>' +
+      '<td>' + esc(mrlUntilLabel(e.at)) + '</td>' +
+      '<td><span class="realm-tag">' + esc(mrlRealmLabel(e.realm)) + '</span></td>' +
+      '<td>' + esc(String(e.model || '')) + '</td>' +
+      '<td>' + esc(String(e.uid || '—')) + '</td>' +
+      '<td>' + mrlEventSourceLabel(e.source) + '</td>' +
+      '<td class="num">' + String(cnt) + '</td>' +
+      '<td class="num">' + tokCell + '</td>' +
+      '<td class="num">' + esc(Number(e.credit_samples || 0) > 0 ? fmtCredit(e.credits) : '—') + '</td>' +
+      '<td>' + esc(reset || '—') + (shown ? '<div class="ml-why" title="' + esc(reason) + '">' + esc(shown) + '</div>' : '') + '</td>' +
+      '<td>' + btn + '</td>' +
+      '</tr>';
+  }).join('');
+}
+
+async function applyMrlSuggestion(btn) {
+  const realm = btn.dataset.realm || '';
+  const model = btn.dataset.model || '';
+  const uid = btn.dataset.uid || '';
+  const quota = Number(btn.dataset.quota || 0);
+  if (!realm || !model || !uid || !(quota > 0)) return;
+  if (!confirm('把 ' + uid + ' 在 ' + model + ' 上的单号配额设为 ' + formatTokenCount(quota) + '？')) return;
+  let d;
+  try {
+    d = await api('model_limits/policy', {
+      method: 'POST',
+      body: JSON.stringify({ op: 'account_quota', realm, model, uid, token_quota: quota }),
+    });
+  } catch (e) {
+    toast('应用建议配额失败：' + e.message, 'err');
+    return;
+  }
+  toast('已写入单号例外：' + uid + ' = ' + formatTokenCount(quota), 'ok');
+  if (d && d.view) applyMrlView(d.view); else loadModelLimits(true);
+}
+
 function applyMrlView(v) {
   mrlView = v || null;
   syncMrlMode();
@@ -7396,6 +7508,7 @@ function applyMrlView(v) {
   renderMrlSummary();
   renderMrlRows();
   renderMrlFoot();
+  renderMrlEvents();
 }
 
 /* 轮询时传 quiet=true：失败保留上一屏数字（闪成空态比过期数字更糟）。 */
@@ -7410,6 +7523,7 @@ async function loadModelLimits(quiet) {
     return;
   }
   mrlFallback = d.fallback || {};
+  mrlEvents = Array.isArray(d.events) ? d.events : [];
   applyMrlView(d.view || null);
 }
 
@@ -7880,6 +7994,11 @@ $('mrlDlgTok90').addEventListener('click', () => {
     });
     el.addEventListener('change', renderMrlDraftPreview);
   }
+});
+
+$('mrlEventBody').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-mrl-suggest]');
+  if (btn) applyMrlSuggestion(btn);
 });
 
 $('mrlPreset').addEventListener('change', async e => {
