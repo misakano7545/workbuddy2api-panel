@@ -428,6 +428,37 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 
 /* ── 账号表 ───────────────────────────────────────────────────────── */
 .tbl-wrap { overflow-x: auto; }
+
+/* 表头右边界 ±6px 是拖拽热区；手柄就是这块 12px 的透明区域，只画一条细线，
+   hover / 拖动时才显色。热区与 colIndex() 的命中范围一致；最后列和行首标记列不可拖。
+   手柄自己 touch-action:none，触摸拖动不会变成横向滚动；表头其余位置仍可正常滚动。 */
+table.col-resize th {
+  position: relative;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+table.col-resize > thead > tr > th > .col-resize-handle {
+  position: absolute; top: 0; right: -6px; bottom: 0; width: 12px;
+  cursor: col-resize; z-index: 2; pointer-events: auto; touch-action: none;
+}
+table.col-resize > thead > tr > th > .col-resize-handle::after {
+  content: ''; position: absolute; top: 7px; bottom: 7px; left: 5px; width: 2px;
+  border-radius: 2px; background: transparent; transition: background .12s ease;
+}
+table.col-resize > thead > tr > th.is-resize-hover > .col-resize-handle::after {
+  background: var(--accent);
+}
+table.col-resize > thead > tr > th.is-col-resizing { background: color-mix(in srgb, var(--surface-2) 80%, var(--accent-soft)); }
+table.col-resize-fixed { table-layout: fixed; }
+
+.col-resize-active, .col-resize-active * { cursor: col-resize !important; user-select: none !important; }
+.col-resize-hover table.col-resize thead th { cursor: col-resize; }
+
+/* 拖动时只显示参考线；pointerup 后才真正写入列宽。 */
+.col-resize-guide {
+  position: fixed; width: 0; border-left: 2px dashed var(--accent);
+  pointer-events: none; z-index: 9999;
+}
+
 .acc { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 640px; }
 .acc th {
   text-align: left; font-weight: 600; font-size: 11.5px; color: var(--ink-3);
@@ -865,7 +896,16 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 .cache-miss { color: var(--ink-3); }
 .executor-name { font-weight: 600; color: var(--ink); font-size: 12px; }
 .ip-mono { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); }
+/* 事件表改成固定列宽后，长 IPv6 / 长请求路径不再能把列撑宽，必须截断，否则压到相邻列。 */
+.event-table .ip-mono, .event-table .req-path-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-table .ip-mono { display: inline-block; vertical-align: bottom; }
 .ua-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ink-3); cursor: help; }
+/* 固定列宽 + nowrap：长账号/模型/执行器按列宽截断，避免文字压到相邻列；完整值看 title。 */
+.event-table .model-cell .m-name,
+.event-table .executor-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-table .executor-name { display: inline-block; max-width: 100%; vertical-align: bottom; }
+.event-table .acct-cell { max-width: 100%; }
+.event-table .acct-cell > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #eventTableBody tr[data-ev] { cursor: pointer; }
 .ev-ctx { padding: 2px 0; display: flex; flex-direction: column; gap: 10px; }
 .ev-ctx-msg { display: grid; grid-template-columns: 76px 1fr; gap: 10px; align-items: start; }
@@ -1372,7 +1412,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <span class="note" id="expNote"></span>
         </summary>
         <div class="tbl-wrap">
-        <table class="acc exp">
+        <table class="acc exp" id="wb2apiTableExpiry">
           <thead><tr>
             <th>账号</th><th>最近到期</th><th class="num">距到期</th>
             <th class="num">该日到期</th><th class="num">日均需耗</th>
@@ -1383,7 +1423,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <details class="exp-total">
           <summary>跨账号合计 · 按到期日<span class="note" id="expTotalNote"></span></summary>
           <div class="tbl-wrap">
-          <table class="acc">
+          <table class="acc" id="wb2apiTableExpTotal">
             <thead><tr>
               <th>到期日</th><th class="num">距到期</th>
               <th class="num">该日到期</th><th class="num">账号数</th>
@@ -1424,7 +1464,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <button class="xs" id="btnKeepaliveAll">全部保活</button>
         </header>
         <div class="tbl-wrap">
-        <table class="acc">
+        <table class="acc" id="wb2apiTableAccounts">
           <thead><tr>
             <th class="mark" aria-hidden="true"></th>
             <th>账号</th><th>状态</th><th>积分</th>
@@ -1444,7 +1484,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <span class="note" id="mlNote"></span>
         </header>
         <div class="tbl-wrap">
-        <table class="acc">
+        <table class="acc" id="wb2apiTableModelLocks">
           <thead><tr>
             <th>模型</th><th>域</th><th>状态</th><th>可选 / 总数</th>
             <th>锁定账号</th><th>最早解锁</th><th>全池解锁</th><th>原因</th>
@@ -1489,7 +1529,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         </section>
         <div class="proxy-section bleed">
           <div class="tbl-wrap">
-            <table class="acc proxy-table">
+            <table class="acc proxy-table" id="wb2apiTableProxies">
               <thead><tr><th>名称 / 协议</th><th>地址</th><th>状态</th><th class="num">延迟</th><th>最近检测</th><th>错误</th><th class="num">绑定数</th><th>启用</th><th>操作</th></tr></thead>
               <tbody id="proxyBody"><tr><td colspan="9"><div class="empty">读取中…</div></td></tr></tbody>
             </table>
@@ -1634,7 +1674,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <button class="xs ghost" id="mdReset" title="清空全部筛选条件">重置</button>
         </div>
         <div class="tbl-wrap">
-        <table class="acc md">
+        <table class="acc md" id="wb2apiTableModels">
           <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th><th>网关档位</th><th>上游默认</th><th>支持的思考档位</th><th>上下文长度</th><th>最大输出</th><th>下游可见</th></tr></thead>
           <tbody id="mdBody"></tbody>
         </table>
@@ -1683,7 +1723,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <header><h3>按账号</h3><span class="grow"></span>
           <span class="note">净变化 = 窗口末值 − 窗口首值</span></header>
         <div class="tbl-wrap">
-          <table class="acc">
+          <table class="acc" id="wb2apiTableBalance">
             <thead><tr>
               <th class="mark" aria-hidden="true"></th><th>账号</th>
               <th class="num">当前</th><th class="num">最低</th><th class="num">最高</th>
@@ -1747,7 +1787,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <header><h3>积分与 token 按小时</h3><span class="grow"></span>
           <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
         <div class="tbl-wrap">
-          <table class="acc">
+          <table class="acc" id="wb2apiTableUsageHour">
             <thead><tr>
               <th class="mark" aria-hidden="true"></th><th>时段</th>
               <th class="num">请求</th><th class="num">Prompt</th><th class="num">Completion</th>
@@ -1778,7 +1818,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           </label>
         </header>
         <div class="tbl-wrap">
-          <table class="acc zebra">
+          <table class="acc zebra" id="wb2apiTableUsageDim">
             <thead id="usDimHead"></thead>
             <tbody id="usDimBody"></tbody>
           </table>
@@ -1797,7 +1837,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         </header>
         <div class="kpis k4" id="usCreditStats"></div>
         <div class="tbl-wrap">
-          <table class="acc zebra">
+          <table class="acc zebra" id="wb2apiTableUsageCredit">
             <thead id="usCreditHead"></thead>
             <tbody id="usCreditBody"></tbody>
           </table>
@@ -1826,7 +1866,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <span class="note" id="mrAccNote"></span>
           </header>
           <div class="tbl-wrap">
-            <table class="acc">
+            <table class="acc" id="wb2apiTableModelRules">
               <thead><tr>
                 <th>账号</th><th class="num">积分</th><th>已挂规则</th><th class="num">操作</th>
               </tr></thead>
@@ -1875,7 +1915,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <span class="note" id="mrlTblNote"></span>
         </header>
         <div class="tbl-wrap">
-          <table class="acc">
+          <table class="acc" id="wb2apiTableModelLimits">
             <thead><tr>
               <th>域</th><th>模型</th><th class="num">倍率</th><th>限流模式</th><th class="num">窗口</th>
               <th class="num">单账号配额</th><th>池级配额</th>
@@ -2380,22 +2420,22 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           </div>
 
           <div class="event-tbl-wrap">
-            <table class="event-table">
+            <table id="wb2apiTableEvents" class="event-table">
               <thead>
                 <tr>
-                  <th style="min-width: 90px">时间</th>
-                  <th style="min-width: 180px">来源</th>
-                  <th style="min-width: 180px">模型</th>
-                  <th style="min-width: 75px">推理强度</th>
-                  <th style="min-width: 75px">结果</th>
-                  <th style="min-width: 90px">请求</th>
-                  <th style="min-width: 100px">延时</th>
-                  <th style="min-width: 85px">生成速度</th>
-                  <th style="min-width: 125px">Token</th>
-                  <th style="min-width: 115px">缓存</th>
-                  <th style="min-width: 140px">执行器</th>
-                  <th style="min-width: 110px">客户端 IP</th>
-                  <th style="min-width: 180px">用户代理</th>
+                  <th>时间</th>
+                  <th>来源</th>
+                  <th>模型</th>
+                  <th>推理强度</th>
+                  <th>结果</th>
+                  <th>请求</th>
+                  <th>延时</th>
+                  <th>生成速度</th>
+                  <th>Token</th>
+                  <th>缓存</th>
+                  <th>执行器</th>
+                  <th>客户端 IP</th>
+                  <th>用户代理</th>
                 </tr>
               </thead>
               <tbody id="eventTableBody">
@@ -2419,7 +2459,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <span class="note" id="errNote">—</span>
           </header>
           <div class="tbl-wrap req-wrap">
-            <table class="acc req">
+            <table class="acc req" id="wb2apiTableErrors">
               <thead><tr>
                 <th>账号</th><th>类型</th><th>上游码</th><th>模型</th>
                 <th class="num">次数</th><th>最近</th><th>解除时刻</th><th>样本</th>
@@ -2470,7 +2510,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <button class="xs" id="btnCreditReload">重新读取</button>
           </div>
           <div class="tbl-wrap">
-            <table class="acc">
+            <table class="acc" id="wb2apiTableCreditHistory">
               <thead><tr>
                 <th>时间</th><th>账号</th><th class="num">变动</th><th class="num">变动后余额</th><th>说明</th>
               </tr></thead>
