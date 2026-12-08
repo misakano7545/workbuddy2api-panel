@@ -1900,7 +1900,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <div class="hint" style="margin-bottom:8px">
             不等 429 才知情：按周期为每条「账号 × 模型」配额线发一个最小请求，
             撞到额度上限就把该模型记为冷却。默认关闭（这是真计费请求）。
-            周期与开关在「配置」页的 <code>pool.quota_scan_*</code>。
+            开关、周期与每轮条数在「配置」页的「<b>主动额度扫描</b>」块里改。
           </div>
           <div class="stats auto" id="qsStats"></div>
         </div>
@@ -2165,6 +2165,34 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             </div>
             <div class="switch"><span class="lb">快过期积分优先</span>
               <input type="checkbox" name="prefer_expiring"></div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>主动额度扫描</h3></header>
+          <div class="pad">
+            <div class="hint" style="margin-bottom:8px">
+              按周期为每条「账号 × 模型」配额线发一个最小请求，撞到额度上限就把该模型记为冷却，
+              不必等真实请求撞 429 才发现。这是<b>真计费请求</b>，默认关闭。<br>
+              每轮条数与周期改完立即生效；<b>开关与模型白名单改完要重启进程</b>（面板会提示）。
+            </div>
+            <div class="switch"><span class="lb">启用额度扫描</span>
+              <input type="checkbox" name="quota_scan_enabled">
+              <span class="hint"><b>改动后重启生效</b></span></div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">扫描周期（分钟）</span>
+                <input name="quota_scan_interval_minutes" type="number" min="30" max="10080" placeholder="360">
+                <span class="hint">合法 30~10080；默认 360（6 小时），比额度重置更密没有收益</span></label>
+              <label class="fld"><span class="lb">每轮最多扫几条</span>
+                <input name="quota_scan_batch" type="number" min="1" placeholder="4">
+                <span class="hint">串行 + 间隔发送，别和真实请求抢上游</span></label>
+              <label class="fld"><span class="lb">连续失败几次推周期</span>
+                <input name="quota_scan_max_fails" type="number" min="1" placeholder="3">
+                <span class="hint">连续失败达此次数后不再短退避，直接等下一周期</span></label>
+            </div>
+            <label class="fld"><span class="lb">模型白名单</span>
+              <input name="quota_scan_models" placeholder="留空 = 用每个账号近期实测过的模型">
+              <span class="hint">逗号分隔。留空时只扫每个账号近期真实用过、且未过期的模型；改动需重启</span></label>
           </div>
         </div>
 
