@@ -2738,6 +2738,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 只报不转：发生率没量到之前，加转换分支是纯风险。见到这条就说明该修了。
 				log.Printf("WARN: [server] stream acct=%s model=%s: 透出 %d 处缺 calls 包裹的 invoke 块（工具调用漏成正文）",
 					logfmt.Label(acct.UID, acct.Nickname), bareModel, n)
+			} else if n := repair.Residue(); n > 0 {
+				// 包裹头连 invoke 头一起丢了，正文里只剩闭标签：修复层已把这些行剪掉，
+				// 客户端不会看到乱码（issue #346）。见到这条说明上游漏得更彻底。
+				log.Printf("WARN: [server] stream acct=%s model=%s: 剪掉 %d 行无开标签的 DSML 闭标签残片",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, n)
 			}
 			// issue #44：声明了 tools 却拿到 finish_reason=stop 且全流零 tool_calls ——
 			// 上游把这个形态当正常收尾，客户端据此认为回合完成、工具一次没跑，用户
