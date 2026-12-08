@@ -1281,6 +1281,8 @@ func restartRequiredFields(current, next *Config) []string {
 	// 周期/条数/阈值是热生效的，不列进来。不列这一项的表现是：面板说「已保存并立即生效」，
 	// 实际扫描没起、也没有任何提示。
 	changed("pool.quota_scan_enabled", current.Pool.QuotaScanEnabled, next.Pool.QuotaScanEnabled)
+	// 模型白名单与开关同形：只在装配期注入 scheduler（没有热改入口），改完要重启。
+	changed("pool.quota_scan_models", current.Pool.QuotaScanModels, next.Pool.QuotaScanModels)
 	changed("admin", current.Admin, next.Admin)
 	changed("metrics", current.Metrics, next.Metrics)
 	changed("alerting", current.Alerting, next.Alerting)

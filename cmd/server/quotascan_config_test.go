@@ -13,8 +13,8 @@ import (
 // 「关闭」就只由 quota_scan_enabled 一个字段决定，不会出现「关了却还在扫」。
 func TestQuotaScanConfigNormalize(t *testing.T) {
 	cases := []struct {
-		name                                string
-		interval, batch, maxFails           int
+		name                                 string
+		interval, batch, maxFails            int
 		wantInterval, wantBatch, wantMaxFail int
 	}{
 		{"零值回落默认", 0, 0, 0, 360, 4, 3},

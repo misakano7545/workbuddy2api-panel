@@ -102,6 +102,14 @@ func TestQuotaScanPanelSaveRoundTrip(t *testing.T) {
 	if !found {
 		t.Errorf("打开扫描开关必须出现在 restart_required 里，实际 %v", saved.RestartRequired)
 	}
+	// 模型白名单只在装配期注入 scheduler（无热改入口），同样要提示重启。
+	found = false
+	for _, f := range saved.RestartRequired {
+		found = found || f == "pool.quota_scan_models"
+	}
+	if !found {
+		t.Errorf("改模型白名单必须出现在 restart_required 里，实际 %v", saved.RestartRequired)
+	}
 	// 周期/条数/阈值是热生效，不该混进来。
 	for _, bad := range []string{"pool.quota_scan_interval_minutes", "pool.quota_scan_batch", "pool.quota_scan_max_fails"} {
 		for _, f := range saved.RestartRequired {
