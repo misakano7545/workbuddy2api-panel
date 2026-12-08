@@ -28,8 +28,10 @@ const ctx = {
   api: (path, opts) => { calls.push({path, method: opts?.method || 'GET'}); return opts?.method === 'POST' ? Promise.resolve({ok:true, started:true, job:job('cn-a','pending')}) : reads(path); },
   toast: (...x) => toasts.push(x),
   esc: s => String(s || '').replace(/</g, '&lt;'),
+  remarkText: (uid, name) => name,
   qrowHTML: x => JSON.stringify(x),
   ago: () => '刚刚', view: 'accounts', loadTasks(){},
+  overviewData: null,
   setInterval: fn => { const id=++tick; timers.set(id, fn); return id; },
   clearInterval: id => timers.delete(id)
 };
