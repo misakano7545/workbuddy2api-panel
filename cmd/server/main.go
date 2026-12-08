@@ -1175,7 +1175,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	// 主动配额扫描周期热生效：0 = 关闭。开关本身要重启（要建/销毁状态机），
 	// 周期与批量只改节流，随时可改。
 	if newCfg.Pool.QuotaScanEnabled {
-		sch.SetQuotaScanInterval(time.Duration(newCfg.Pool.QuotaScanIntervalMinutes) * time.Minute)
+		sch.SetQuotaScanParams(time.Duration(newCfg.Pool.QuotaScanIntervalMinutes)*time.Minute,
+			newCfg.Pool.QuotaScanBatch, newCfg.Pool.QuotaScanMaxFails)
 	}
 	p.SetCreditFloor(newCfg.Pool.CreditFloor)               // 积分保底热生效（0 = 关闭）
 	p.SetCreditFloorMaxRate(newCfg.Pool.CreditFloorMaxRate) // 保底倍率上限热生效（0 = 严格模式）
@@ -1276,6 +1277,10 @@ func restartRequiredFields(current, next *Config) []string {
 	// 这两项只在装配期读取（session.New / NewHandler），热更新不会生效，必须提示重启。
 	changed("session_sticky.history_depth", current.SessionSticky.HistoryDepth, next.SessionSticky.HistoryDepth)
 	changed("session_sticky.max_messages", current.SessionSticky.MaxMessages, next.SessionSticky.MaxMessages)
+	// 主动配额扫描开关只在启动装配期读（建/销毁状态机与扫描循环），面板改完必须重启。
+	// 周期/条数/阈值是热生效的，不列进来。不列这一项的表现是：面板说「已保存并立即生效」，
+	// 实际扫描没起、也没有任何提示。
+	changed("pool.quota_scan_enabled", current.Pool.QuotaScanEnabled, next.Pool.QuotaScanEnabled)
 	changed("admin", current.Admin, next.Admin)
 	changed("metrics", current.Metrics, next.Metrics)
 	changed("alerting", current.Alerting, next.Alerting)

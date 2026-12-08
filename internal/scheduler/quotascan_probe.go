@@ -185,6 +185,27 @@ func (s *Scheduler) SetQuotaScanInterval(d time.Duration) {
 	}
 }
 
+// SetQuotaScanParams 热改周期 + 每轮条数 + 连续失败阈值（面板配置页保存时用）。
+//
+// 与 SetQuotaScanInterval 分开的原因：那个只动周期、批量与阈值沿用 scheduler.Config
+// 里的装配期副本，面板改 quota_scan_batch 会「保存成功但不生效」。这里把三个参数一起
+// 写进 scheduler.Config，下一次 SetQuotaScanInterval 也不会把它们冲回旧值。
+func (s *Scheduler) SetQuotaScanParams(d time.Duration, batch, maxFails int) {
+	if d < 0 {
+		d = 0
+	}
+	if batch > 0 {
+		s.cfg.QuotaScanBatch = batch
+	}
+	if maxFails > 0 {
+		s.cfg.QuotaScanMaxFails = maxFails
+	}
+	s.quotaScanInterval.Store(int64(d))
+	if s.cfg.QuotaScan != nil {
+		s.cfg.QuotaScan.SetParams(d, s.cfg.QuotaScanBatch, s.cfg.QuotaScanMaxFails)
+	}
+}
+
 // QuotaScanEnabled 报告扫描是否开着（面板展示用）。
 func (s *Scheduler) QuotaScanEnabled() bool {
 	return time.Duration(s.quotaScanInterval.Load()) > 0
