@@ -34,7 +34,8 @@ const ctx = {
   remarkName: (uid, html) => html, dur: () => '1m', ago: () => '刚刚',
   rateLimitRowsHtml: () => '', formatTokenCount: () => '0',
   formatLatency: () => '-', formatRate: () => '-', accountProxyHTML: () => '',
-  syncGroupFilter: () => {},   // 下拉重建只碰 DOM，本测试关心筛选与批量作用域
+  syncGroupFilter: () => {}, syncStateFilter: () => {}, ACC_STATES: [], accStateFilter: '',
+  // 下拉重建只碰 DOM，本测试关心筛选与批量作用域
   accRealmFilter: 'all', lastAccountsList: [],
   accGroupFilter: '', lastVisibleAccounts: [],
 };
