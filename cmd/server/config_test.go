@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1205,5 +1206,78 @@ func TestConfigExampleParses(t *testing.T) {
 	// 与 hub 的 WB_DEFAULT_REASONING_EFFORT 默认值同口径（issue #508）。
 	if !cfg.Thinking.Enabled || !cfg.Thinking.ClientPriority || cfg.Thinking.OverrideScope != "level" || cfg.Thinking.DefaultEffort != "high" {
 		t.Fatalf("unexpected example thinking defaults: %+v", cfg.Thinking)
+	}
+}
+
+// TestFillMissingConfigKeys 只补缺的键：已有值/未知键不动，补完能当配置解析，再调一次是空操作。
+//
+// 来由（issue #341）：用户升级后翻 config.json 看不出新增了哪些开关（例
+// pool.quota_scan_enabled）。运行时本来就按默认值生效，缺的只是文件里的可见性。
+func TestFillMissingConfigKeys(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	// 故意缺 pool.quota_scan_enabled 等一批新键，并留一个手写未知键与一个大整数。
+	old := `{
+  "listen": "127.0.0.1:9999",
+  "api_key": "sk-keep-me",
+  "pool": {
+    "max_in_flight": 7
+  },
+  "my_custom_key": "keep me"
+}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	added, err := FillMissingConfigKeys(path)
+	if err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	joined := strings.Join(added, ",")
+	for _, want := range []string{"pool.quota_scan_enabled", "upstream", "models"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("补写列表应含 %s，实际 %v", want, added)
+		}
+	}
+	if strings.Contains(joined, "api_key") {
+		t.Errorf("api_key 不该被补（空串只会让人以为配过）：%v", added)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("补写后不是合法 JSON: %v\n%s", err, raw)
+	}
+	if m["my_custom_key"] != "keep me" {
+		t.Errorf("用户手写的未知键被动了: %v", m["my_custom_key"])
+	}
+	up, _ := m["upstream"].(map[string]any)
+	if up["timeout_seconds"] == nil {
+		t.Errorf("整块补进去的 upstream 应含 timeout_seconds: %v", up)
+	}
+	pool, _ := m["pool"].(map[string]any)
+	// UseNumber 保住原字面量；同时确认原有值没被默认值覆盖。
+	if fmt.Sprint(pool["max_in_flight"]) != "7" {
+		t.Errorf("已有值被改写: %v", pool["max_in_flight"])
+	}
+	// 补进去的键必须能当配置解析（拼上默认值的键也不能是坏的）。
+	c, err := ParseConfig(raw)
+	if err != nil {
+		t.Fatalf("补写后的配置解析失败: %v", err)
+	}
+	if c.Pool.QuotaScanEnabled {
+		t.Error("补进去的 pool.quota_scan_enabled 应为默认 false（真计费必须显式开）")
+	}
+	// 再调一次：什么都不缺，不重写文件（也不必报错）。
+	before := string(raw)
+	again, err := FillMissingConfigKeys(path)
+	if err != nil {
+		t.Fatalf("second fill: %v", err)
+	}
+	after, _ := os.ReadFile(path)
+	if len(again) != 0 || string(after) != before {
+		t.Errorf("第二次调用应无动作，实际补了 %v", again)
 	}
 }

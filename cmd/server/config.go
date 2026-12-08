@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1047,6 +1048,88 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// FillMissingConfigKeys 把「当前版本才有、用户 config.json 里没有」的配置项按默认值
+// 补写进去，返回补上的键路径（点分隔、已排序）。
+//
+// 为什么需要：Load 先铺 Default() 再解析文件，缺键在运行时本来就是默认值——行为一直
+// 是对的，只是升级后用户翻自己的 config.json 根本看不出多了哪些开关（issue #341，例
+// 子就是 pool.quota_scan_enabled）。这里只补缺的键：已有值一个字节不动（数字用
+// UseNumber 保住原字面量），用户手写的未知键原样保留，写盘走 safefile 原子替换并留
+// config.json.bak。什么都不缺时不重写文件（稳态零副作用）。
+func FillMissingConfigKeys(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := safefile.Read(path, nil)
+	if err != nil {
+		return nil, err
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // 保住大整数/小数的原字面量，别经 float64 走一圈
+	cur := map[string]any{}
+	if err := dec.Decode(&cur); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	def, err := defaultConfigMap()
+	if err != nil {
+		return nil, err
+	}
+	added := mergeMissingKeys(cur, def, "")
+	if len(added) == 0 {
+		return nil, nil
+	}
+	sort.Strings(added)
+	out, err := json.MarshalIndent(cur, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal config: %w", err)
+	}
+	if err := safefile.WriteKeep(path, out, 0o600); err != nil {
+		return nil, fmt.Errorf("write config: %w", err)
+	}
+	return added, nil
+}
+
+// defaultConfigMap 是「当前版本认识的配置项」及其默认值，口径同 WriteDefault
+// 生成起步配置（Default() + normalize 补齐展示值）。
+func defaultConfigMap() (map[string]any, error) {
+	c := Default()
+	_ = c.normalize() // Default() 全合法，这里只补 header/idle 超时之类的展示值
+	b, err := json.Marshal(c)
+	if err != nil {
+		return nil, fmt.Errorf("marshal default config: %w", err)
+	}
+	m := map[string]any{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("parse default config: %w", err)
+	}
+	return m, nil
+}
+
+// mergeMissingKeys 递归补缺，返回补上的键路径（点分隔）。
+func mergeMissingKeys(dst, def map[string]any, prefix string) []string {
+	var added []string
+	for k, v := range def {
+		p := prefix + k
+		have, ok := dst[k]
+		if !ok {
+			// 空 api_key 不补：文件里没这一项 = 不鉴权，塞个空串只会让人以为配过。
+			if p == "api_key" {
+				continue
+			}
+			dst[k] = v
+			added = append(added, p)
+			continue
+		}
+		dstMap, dOK := have.(map[string]any)
+		defMap, sOK := v.(map[string]any)
+		if dOK && sOK { // 两边都是对象才下钻；类型不对就当用户自定义，不碰
+			added = append(added, mergeMissingKeys(dstMap, defMap, p+".")...)
+		}
+	}
+	return added
 }
 
 // ParseConfigInto 把 JSON 覆盖到 c 上并 normalize（不做 env、不读文件）。
