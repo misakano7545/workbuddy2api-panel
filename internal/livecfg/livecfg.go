@@ -54,6 +54,9 @@ type Snapshot struct {
 	// 裸名固定走 cn（现状）；"global" = global 有号且有这个模型才走 global，否则回 cn；
 	// "auto" = 两域目录都已知时按可接号数取多、平手回 cn。目录未知一律退回 cn。
 	BareRealm string
+	// MergeAliasesInUsage 统计层模型别名归并（config models.merge_aliases_in_usage，
+	// 默认 false）：用量报表按 ModelAliases 把客户端名并到真实模型。
+	MergeAliasesInUsage bool
 	// ModelFallback 模型降级路由表（pool.model_fallback）：6004 模型级限流时改用
 	// 的等价模型（裸名 → 裸名）。nil = 不降级。与 aliases 的区别：aliases 是
 	// 「客户端名→真实名」的静态映射，本表是「限流时的临时改道」，且不写持久状态。

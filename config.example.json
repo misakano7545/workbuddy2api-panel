@@ -120,10 +120,11 @@
     "three_d_auto_token": true
   },
   "models": {
-    "_comment": "hidden: 不对外暴露的模型黑名单。裸名=两域都藏；\"cn:xxx\"/\"global:xxx\"=只藏该域。/v1/models 列表过滤 + chat 点名拒绝，面板保存后热生效。allowed: 模型白名单（issue #68），条目语法同 hidden；空数组 = 不启用（默认放行全部）；非空时仅白名单内模型可列出与调用，与 hidden 共存取交集。bare_realm: 裸名（不带 cn:/global: 前缀）的域偏好（issue #320），三档：留空/cn=固定走 cn（默认，现状）；global=global 有健康号且该域目录确有这个模型才走，否则回 cn；auto=两域目录都已知时按可接号数取多、平手回 cn。目录未知的域不参与，宁可回 cn 也不打没有该模型的域（上游回请求级 4xx 不换号）。保存即热生效。",
+    "_comment": "hidden: 不对外暴露的模型黑名单。裸名=两域都藏；\"cn:xxx\"/\"global:xxx\"=只藏该域。/v1/models 列表过滤 + chat 点名拒绝，面板保存后热生效。allowed: 模型白名单（issue #68），条目语法同 hidden；空数组 = 不启用（默认放行全部）；非空时仅白名单内模型可列出与调用，与 hidden 共存取交集。bare_realm: 裸名（不带 cn:/global: 前缀）的域偏好（issue #320），三档：留空/cn=固定走 cn（默认，现状）；global=global 有健康号且该域目录确有这个模型才走，否则回 cn；auto=两域目录都已知时按可接号数取多、平手回 cn。目录未知的域不参与，宁可回 cn 也不打没有该模型的域（上游回请求级 4xx 不换号）。merge_aliases_in_usage: 统计层模型别名归并，默认 false；开启后用量页/模型窗口额度把 aliases 的客户端名并到真实模型（只改报表口径，不动路由），保存即热生效。",
     "hidden": [],
     "allowed": [],
-    "bare_realm": ""
+    "bare_realm": "",
+    "merge_aliases_in_usage": false
   },
   "security": {
     "_comment": "入站访问控制（issue #244）。ip_blacklist: 拒绝的客户端 IP / CIDR 列表，一条一项（裸 IP 或 1.2.3.0/24）。命中即在入口回 403 ip_blocked，不选号、不写请求日志；/healthz 与 /panel/ 豁免（坏规则不会让探活失败、也不会把你关在面板外）。判定用的客户端 IP：直连对端是回环/私网时信 X-Forwarded-For 首段（Caddy 反代、Docker 桥接都属这类），否则用 TCP 对端地址。面板保存后热生效。",

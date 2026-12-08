@@ -2343,6 +2343,7 @@ const CFG_MAP = {
   models_allowed: ['models', 'allowed'],
   models_aliases: ['models', 'aliases'],
   models_bare_realm: ['models', 'bare_realm'],
+  models_merge_aliases_in_usage: ['models', 'merge_aliases_in_usage'],
   thinking_enabled: ['thinking', 'enabled'],
   thinking_default_effort: ['thinking', 'default_effort'],
   cn_chat_base: ['cn', 'chat_base'], cn_billing_base: ['cn', 'billing_base'],
@@ -8266,7 +8267,27 @@ async function runQuotaScan() {
   }
 }
 
+/* 一键解除 11140 风控连坐暂停（域级）。后端幂等：本来没暂停就回空 map。 */
+async function releaseRestriction() {
+  const btn = $('btnRestrictRelease'), note = $('restrictNote');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('restriction/release', { method: 'POST' });
+    const rel = r.released || {};
+    const names = { cn: '国内版', global: '国际版' };
+    const realms = Object.keys(rel);
+    if (note) note.textContent = realms.length
+      ? '已解除：' + realms.map(k => (names[k] || k) + '（原剩余 ' + rel[k] + '）').join('、')
+      : '当前没有域处于暂停';
+  } catch (e) {
+    if (note) note.textContent = '解除失败：' + (e.message || e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* 事件绑定放在本块末尾：前端测试会按函数边界切片跑 node 校验，
    绑定写在别人切片里会引用到尚未定义的函数（实测 packages 用例 ReferenceError）。 */
+if ($('btnRestrictRelease')) $('btnRestrictRelease').onclick = releaseRestriction;
 if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
 if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });

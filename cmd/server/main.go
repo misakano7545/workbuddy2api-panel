@@ -481,6 +481,8 @@ func main() {
 		ModelAliases:     livecfg.NormalizeModelAliases(cfg.Models.Aliases),
 		// 裸名域偏好（issue #320）：默认空 = 裸名固定走 cn（现状零变化）。
 		BareRealm: cfg.Models.BareRealm,
+		// 统计层模型别名归并（默认关）：开关字段本身热生效，见下面 SetAliasMerge。
+		MergeAliasesInUsage: cfg.Models.MergeAliasesInUsage,
 		// 入站 IP 黑名单（security.ip_blacklist，issue #244）：命中即在入口 403。
 		IPBlacklist: livecfg.NormalizeIPBlacklist(cfg.Security.IPBlacklist),
 		// 模型降级路由表（pool.model_fallback）：6004 限流时同账号改用等价模型。
@@ -499,6 +501,25 @@ func main() {
 	rec.Start()
 	defer rec.Stop()
 	log.Printf("[usage] 逐请求用量记录已启用: %s (%s)", usagePath, rec.Describe())
+
+	// 统计层模型别名归并（models.merge_aliases_in_usage，默认关）：聚合时才读快照，
+	// 所以开关与 aliases 的改动都热生效。只做一跳——表里 A→B、B→C 时报表显示 B
+	// （别名表本身是一跳语义，不做传递闭包，免得报表链路和路由链路口径分叉）。
+	rec.SetAliasMerge(func(realm, model string) string {
+		s := live.Load()
+		if !s.MergeAliasesInUsage || s.ModelAliases == nil {
+			return ""
+		}
+		k := strings.ToLower(strings.TrimSpace(model))
+		dst, ok := s.ModelAliases[realm+":"+k]
+		if !ok {
+			if dst, ok = s.ModelAliases[k]; !ok {
+				return ""
+			}
+		}
+		_, bare := upstream.SplitRealmPrefix(dst)
+		return bare
+	})
 
 	// 模型限流映射 tracker：面板与网关共用**同一个实例**——面板改完策略，网关下一次判定
 	// 就按新策略走；两边各建一个会出现「面板说已超额、请求照样放行」。
@@ -570,10 +591,17 @@ func main() {
 		RedisMode:        redisMode,
 		StickyCount:      sessCount,
 		RescueToday:      server.RescueToday,
-		Version:          appVersion,
-		Updater:          updateManager,
-		PollIntervalSec:  cfg.Panel.PollIntervalSec,
-		Live:             live,
+		// 一键解除 11140 连坐暂停（gate 在 gateway Handler 里，面板只拿闭包）。
+		ReleaseRestriction: func() map[string]string {
+			if gw == nil {
+				return nil
+			}
+			return gw.ReleaseRestriction()
+		},
+		Version:         appVersion,
+		Updater:         updateManager,
+		PollIntervalSec: cfg.Panel.PollIntervalSec,
+		Live:            live,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),
@@ -1137,6 +1165,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		ModelAliases:     livecfg.NormalizeModelAliases(newCfg.Models.Aliases),
 		// 裸名域偏好热生效（issue #320）：面板保存即重建快照。
 		BareRealm: newCfg.Models.BareRealm,
+		// 统计层模型别名归并开关（聚合时读快照，保存即生效）。
+		MergeAliasesInUsage: newCfg.Models.MergeAliasesInUsage,
 		// 入站 IP 黑名单（issue #244）：面板保存即热生效。
 		IPBlacklist: livecfg.NormalizeIPBlacklist(newCfg.Security.IPBlacklist),
 		// 思考档位策略镜像：与 up.SetEffortPolicy 同批热更新，面板立即回显新生效值。

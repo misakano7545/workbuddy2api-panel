@@ -494,6 +494,10 @@ func TestNormalizeFrame(t *testing.T) {
 				map[string]any{"index": 0, "delta": map[string]any{"function_call": map[string]any{"name": "", "arguments": ""}}},
 			}},
 			`{"choices":[{"delta":{},"finish_reason":null,"index":0}],"id":"chatcmpl-wb2api","object":"chat.completion.chunk","usage":null}`},
+		{"empty choices gets one empty-delta choice (strict clients reject [])",
+			map[string]any{"id": "x", "choices": []any{},
+				"usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}},
+			`{"choices":[{"delta":{},"index":0}],"id":"x","object":"chat.completion.chunk","usage":{"completion_tokens":2,"prompt_tokens":1,"total_tokens":3}}`},
 		{"top-level unknown fields dropped, usage null when absent",
 			map[string]any{"id": "x", "object": "chat.completion.chunk", "created": 1, "junk": "noise", "choices": []any{
 				map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"},

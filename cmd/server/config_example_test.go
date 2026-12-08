@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,11 @@ func TestConfigExampleIsValid(t *testing.T) {
 	// models.bare_realm（issue #320）：示例可见 + 默认值留空（= 现状，零变化）。
 	if c.Models.BareRealm != "" {
 		t.Errorf("models.bare_realm 示例值应为空串（默认固定 cn），得到 %q", c.Models.BareRealm)
+	}
+	// models.merge_aliases_in_usage：默认关，示例必须看得见（键缺失也要报出来，
+	// 布尔零值与「没写」在解析结果上分不开，所以查原文）。
+	if c.Models.MergeAliasesInUsage || !strings.Contains(string(raw), `"merge_aliases_in_usage"`) {
+		t.Error("models.merge_aliases_in_usage 示例应存在且为 false（默认关闭）")
 	}
 	// 6020/6021 排队等待的默认值也要在示例里可见（PR #217）。
 	if !c.Features.BusyRetry || c.Features.BusyWaitSeconds != 60 {

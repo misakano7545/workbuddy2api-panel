@@ -461,6 +461,11 @@ type Config struct {
 		// /v1/responses 三协议共用同一入口）；显式 cn: / global: 前缀与别名目标
 		// 永远不被改写。面板保存后经 livecfg 热生效，无需重启。
 		BareRealm string `json:"bare_realm"`
+		// MergeAliasesInUsage 统计层模型别名归并（默认 false）：开启后用量报表
+		// （按模型聚合 / 模型窗口额度）把 aliases 里的客户端名并到它指向的真实模型，
+		// 同一个上游模型不再因为调用名不同分裂成多行。只改报表口径——路由、出站
+		// body 与桶存储都不变，关掉即恢复原样。面板保存后热生效。
+		MergeAliasesInUsage bool `json:"merge_aliases_in_usage"`
 	} `json:"models"`
 
 	// Security 入站访问控制（issue #244）。

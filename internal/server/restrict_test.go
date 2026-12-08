@@ -138,3 +138,36 @@ func TestChatStopsRotationOnRestrictedAccount(t *testing.T) {
 		}
 	}
 }
+
+// 面板「一键解除」：解除所有域的暂停、回显原剩余时长，并把 streak 归零
+// （下次触发从 30 秒基数重新退避，而不是接着上一波翻倍）。
+func TestRestrictionGateRelease(t *testing.T) {
+	var g restrictionGate
+	g.note("cn", "a", time.Minute, 0)
+	g.note("global", "a", time.Minute, 0)
+	g.note("cn", "b", time.Minute, 0)
+	g.note("global", "b", time.Minute, 0)
+	if g.remaining("cn") <= 0 || g.remaining("global") <= 0 {
+		t.Fatal("两个域都应处于暂停")
+	}
+	released := g.release()
+	if len(released) != 2 || released["cn"] == "" || released["global"] == "" {
+		t.Fatalf("release=%v want 两个域都回显剩余时长", released)
+	}
+	if g.remaining("cn") != 0 || g.remaining("global") != 0 {
+		t.Fatal("解除后 remaining 必须归零")
+	}
+	if st := g.m["cn"]; st.streak != 0 || len(st.hits) != 0 {
+		t.Fatalf("streak/hits 未清零: %+v", st)
+	}
+	// 解除后重新凑满阈值：暂停时长应回到基数（1 分钟 = 这里的 hold 上限），不是翻倍。
+	g.note("cn", "a", time.Minute, 0)
+	g.note("cn", "b", time.Minute, 0)
+	if g.remaining("cn") <= 0 {
+		t.Fatal("解除后应能重新判定暂停")
+	}
+	// 没有暂停时幂等：空 map、不报错。
+	if got := (&restrictionGate{}).release(); len(got) != 0 {
+		t.Fatalf("零值 gate release=%v want 空 map", got)
+	}
+}

@@ -362,3 +362,37 @@ func TestCreditsAggregateAndSurviveRollup(t *testing.T) {
 		}
 	}
 }
+
+// 统计层别名归并（默认关）：两个客户端名指向同一个真实模型时，ByModel 与
+// ModelWindow 并成一行；不开开关逐行原样——关掉即恢复，历史桶不受影响。
+func TestAliasMergeInStats(t *testing.T) {
+	now := time.Now()
+	build := func() *Recorder {
+		r := New("")
+		r.Add(now, "cn", "u1", "claude-opus-4",
+			Delta{PromptTokens: 10, HasPromptTokens: true, CompletionTokens: 5, HasCompletion: true}, true)
+		r.Add(now, "cn", "u1", "glm-5.2",
+			Delta{PromptTokens: 20, HasPromptTokens: true, CompletionTokens: 5, HasCompletion: true}, true)
+		return r
+	}
+	if n := len(build().Snapshot(24, nil).ByModel); n != 2 {
+		t.Fatalf("默认关：ByModel=%d 行 want 2", n)
+	}
+	r := build()
+	r.SetAliasMerge(func(realm, model string) string {
+		if realm == "cn" && model == "claude-opus-4" {
+			return "global:glm-5.2" // 带域前缀的目标也要落到裸名
+		}
+		return ""
+	})
+	s := r.Snapshot(24, nil)
+	if len(s.ByModel) != 1 {
+		t.Fatalf("归并后 ByModel=%d 行 want 1: %+v", len(s.ByModel), s.ByModel)
+	}
+	if s.ByModel[0].Key != "glm-5.2" || s.ByModel[0].TotalTokens != 40 {
+		t.Fatalf("归并行=%+v want key=glm-5.2 tt=40", s.ByModel[0])
+	}
+	if mw := r.ModelWindow(Window{}); len(mw) != 1 || mw[0].Model != "glm-5.2" {
+		t.Fatalf("ModelWindow=%+v want 单行 glm-5.2", mw)
+	}
+}
