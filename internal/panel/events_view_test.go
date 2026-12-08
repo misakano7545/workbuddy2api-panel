@@ -177,9 +177,15 @@ func TestEventsTableHeaderColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read index.html: %v", err)
 	}
-	i := strings.Index(string(raw), `<table class="event-table">`)
+	// 事件表现在带 id（列宽登记表靠 id 认表），仍应是 .event-table。
+	i := strings.Index(string(raw), `id="wb2apiTableEvents"`)
 	if i < 0 {
 		t.Fatal("事件表不存在")
+	}
+	if j := strings.LastIndex(string(raw)[:i], "<table"); j < 0 {
+		t.Fatal("wb2apiTableEvents 不在 <table> 标签里")
+	} else if k := strings.Index(string(raw)[i:], ">"); k < 0 || !strings.Contains(string(raw)[j:i+k], "event-table") {
+		t.Fatal("wb2apiTableEvents 不是 .event-table")
 	}
 	seg := string(raw)[i:]
 	if j := strings.Index(seg, "</thead>"); j > 0 {

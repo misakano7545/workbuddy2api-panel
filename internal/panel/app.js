@@ -129,6 +129,676 @@ function setHTML(el, html) {
   lastHTML.set(el, html);
   el.innerHTML = html;
 }
+
+
+/* ── 表头拖拽调列宽 ────────────────────────────────────────────────
+ * 只有登记过的表格可调整列宽。拖表头右边界，过程中只画参考线，pointerup 后才落库。
+ * 双击表头恢复单列默认宽度；长按首个可拖动表头恢复整表。偏好存 IndexedDB。
+ *
+ * 没调整过的表不写列宽样式，保留原来的自动布局；第一次拖动才按实测宽度定住，
+ * 所以默认视觉不变，调过之后也不会因为重新布局而跳动。
+ * 三种模式：普通表（px，首拖才定宽）、ratio 表（百分比，整行恒 100%）、
+ * fixed 表（固定总宽，如事件表；加载即按默认宽度写列宽）。
+ */
+const COL_DB = 'wb2api_ui';
+const COL_STORE = 'tableLayout';
+const COL_SCHEMA = 2;
+const COL_HIT = 6;
+const COL_MIN = 48;
+const COL_MAX = 640;
+const COL_RESET_MS = 550;
+const COL_DRAG_PX = 3;
+
+// 登记表统一提供的操作提示：可拖列双击复位单列，长按首列复位整表。
+// 用 \n 让原生 title 分两行显示；已有 title 的表头（如「消耗*」的长说明）追加而不是覆盖。
+const COL_HINT = '双击表头重置该列列宽\n长按首个表头重置全表';
+
+// width/min/max 的单位随表格模式走：普通表是 px，ratio 表是百分比。
+// locked 列（行首状态点）不参与拖动，否则 3px 的标记列会被拖宽。
+function colCols(keys, widths) {
+  return keys.map((key, i) => {
+    const width = widths[i];
+    return width <= 3
+      ? { key: key, min: 3, max: 24, width: width, locked: true }
+      : { key: key, min: COL_MIN, max: COL_MAX, width: width };
+  });
+}
+function colRatioCols(keys, widths) {
+  return keys.map((key, i) => ({ key: key, min: 6, max: 90, width: widths[i] }));
+}
+function colDimCols() {
+  if (typeof usDim !== 'undefined' && usDim === 'model') return colCols(['mark', 'model', 'requests', 'failed', 'prompt', 'cache', 'completion', 'total'], [3, 180, 90, 90, 130, 120, 130, 120]);
+  if (typeof usDim !== 'undefined' && usDim === 'realm') return colCols(['mark', 'realm', 'requests', 'failed', 'prompt', 'cache', 'completion', 'total'], [3, 90, 90, 90, 130, 120, 130, 120]);
+  return colCols(['mark', 'account', 'realm', 'requests', 'failed', 'prompt', 'cache', 'completion', 'total', 'latency', 'rate'], [3, 180, 70, 90, 90, 130, 120, 130, 120, 100, 100]);
+}
+function colCreditCols() {
+  if (typeof usCreditDim !== 'undefined' && usCreditDim === 'model') return colCols(['mark', 'model', 'rate', 'requests', 'credit', 'tokens', 'creditPerM', 'cache'], [3, 180, 90, 90, 110, 140, 130, 120]);
+  return colCols(['mark', 'account', 'requests', 'credit', 'tokens', 'creditPerM', 'cache'], [3, 180, 90, 110, 140, 130, 120]);
+}
+const COL_REGISTRY = [
+  { id: 'wb2apiTableExpiry', key: 'wb2api_expiry', columns: colCols(['account', 'expiry', 'days', 'onDay', 'daily'], [180, 150, 90, 90, 110]) },
+  { id: 'wb2apiTableAccounts', key: 'wb2api_accounts', columns: colCols(['mark', 'account', 'status', 'credits', 'success', 'inflight', 'usage', 'last', 'actions'], [3, 180, 150, 80, 100, 64, 268, 96, 220]) },
+  { id: 'wb2apiTableProxies', key: 'wb2api_proxies', columns: colCols(['name', 'address', 'status', 'latency', 'checked', 'error', 'bound', 'enabled', 'actions'], [180, 260, 100, 90, 130, 230, 90, 80, 120]) },
+  { id: 'wb2apiTableModels', key: 'wb2api_models', columns: colCols(['mark', 'model', 'rate', 'gateway', 'upstream', 'efforts', 'context', 'maxOut', 'visible'], [3, 180, 90, 120, 110, 160, 110, 110, 90]) },
+  { id: 'wb2apiTableUsageDim', key: 'wb2api_usage_dim', columns: colDimCols, variant: () => typeof usDim !== 'undefined' ? usDim : 'account' },
+  { id: 'wb2apiTableUsageCredit', key: 'wb2api_usage_credit', columns: colCreditCols, variant: () => typeof usCreditDim !== 'undefined' ? usCreditDim : 'account' },
+  { id: 'wb2apiTableModelRules', key: 'wb2api_model_rules', ratio: true, columns: colRatioCols(['account', 'credits', 'rules', 'actions'], [38, 12, 32, 18]) },
+  { id: 'wb2apiTableModelLimits', key: 'wb2api_model_limits', columns: colCols(['realm', 'model', 'rate', 'mode', 'window', 'accountQuota', 'poolQuota', 'available', 'fallback', 'actions'], [70, 180, 80, 120, 90, 120, 120, 100, 120, 80]) },
+  { id: 'qsTable', key: 'wb2api_quota_scan', columns: colCols(['uid', 'model', 'realm', 'status', 'lastTry', 'lastOk', 'next', 'fails', 'why'], [110, 160, 70, 90, 110, 110, 110, 80, 240]) },
+  { id: 'wb2apiTableEvents', key: 'wb2api_events', fixed: true, columns: colCols(['time', 'source', 'model', 'effort', 'result', 'request', 'latency', 'speed', 'tokens', 'cache', 'runner', 'ip', 'ua'], [90, 180, 180, 75, 75, 90, 100, 85, 125, 115, 140, 110, 180]) },
+  { id: 'taskTable', key: 'wb2api_task_center', columns: colCols(['mark', 'task', 'progress', 'reward', 'status', 'actions'], [3, 220, 120, 110, 100, 120]) },
+  // 其余主数据表（账号页的模型锁池/到期合计、用量按小时、余额趋势、错误汇总、积分历史）
+  { id: 'wb2apiTableExpTotal', key: 'wb2api_exp_total', columns: colCols(['date', 'days', 'remain', 'accounts'], [150, 90, 110, 90]) },
+  { id: 'wb2apiTableModelLocks', key: 'wb2api_model_locks', columns: colCols(['model', 'realm', 'state', 'servable', 'locked', 'unlock', 'fully', 'reason'], [200, 70, 100, 100, 100, 140, 140, 240]) },
+  { id: 'wb2apiTableUsageHour', key: 'wb2api_usage_hour', columns: colCols(['mark', 'hour', 'requests', 'prompt', 'completion', 'total', 'credit', 'ratio'], [3, 110, 90, 110, 120, 110, 100, 120]) },
+  { id: 'wb2apiTableBalance', key: 'wb2api_balance', columns: colCols(['mark', 'account', 'current', 'min', 'max', 'delta', 'today', 'yesterday', 'spend', 'gain', 'samples'], [3, 180, 90, 90, 90, 90, 90, 90, 120, 110, 90]) },
+  { id: 'wb2apiTableErrors', key: 'wb2api_errors', columns: colCols(['account', 'kind', 'code', 'model', 'count', 'last', 'until', 'sample'], [180, 140, 90, 160, 80, 140, 140, 260]) },
+  { id: 'wb2apiTableCreditHistory', key: 'wb2api_credit_history', columns: colCols(['time', 'account', 'delta', 'after', 'note'], [150, 180, 100, 120, 280]) },
+  // 展开明细里动态生成的表：按 class 匹配，同一种表共用一份列宽偏好。
+  { match: t => t.classList && t.classList.contains('pk-detail'), key: 'wb2api_pk_detail', columns: colCols(['mark', 'name', 'size', 'remain', 'used', 'granted', 'expiry'], [3, 220, 90, 90, 90, 110, 110]) },
+  { match: t => t.classList && t.classList.contains('ml-acct'), key: 'wb2api_ml_accounts', columns: colCols(['account', 'used', 'remaining', 'pct', 'state', 'until', 'credits'], [180, 90, 100, 70, 80, 130, 100]) },
+];
+const colLayouts = Object.create(null);
+let colResetTimer = null, colSuppressUntil = 0, colSuppressTable = null, colDrag = null, colHover = null, colPersistWarned = false;
+
+function colEntry(table) {
+  if (!table) return null;
+  const byId = table.id ? COL_REGISTRY.find(e => e.id === table.id) : null;
+  if (byId) return byId;
+  // 动态生成的明细表没有稳定 id（每次渲染重建）：按 class 匹配，共用一份布局 key。
+  return COL_REGISTRY.find(e => typeof e.match === 'function' && e.match(table)) || null;
+}
+// 可见表头列：display:none 的 th（.acc.md 的行首 mark 列）不参与表格网格，也不能有
+// 对应的 <col>。引擎必须按「实际渲染列」建 colgroup / 挂手柄 / 命中，否则整表左移一列。
+function colVisibleCells(table, defs) {
+  const head = table.tHead && table.tHead.rows[0];
+  if (!head) return [];
+  const count = Math.min(head.cells.length, defs.length), out = [];
+  for (let i = 0; i < count; i++) {
+    const th = head.cells[i];
+    if (!th) continue;
+    if (typeof getComputedStyle === 'function') {
+      const cs = getComputedStyle(th);
+      if (cs.display === 'none' || cs.visibility === 'collapse') continue;
+    }
+    out.push({ i: i, th: th, def: defs[i] });
+  }
+  return out;
+}
+// 分配基准取外层滚动容器的内容盒宽度。clientWidth 含 padding（如额度扫描表的 .pad），
+// 直接拿它当表宽会让表恒定超出 padding 那么多。
+// 新增/删除节点里可能包含「后代」表格（innerHTML 整棵生成），只向上找会漏掉
+// pk-detail / ml-acct 这类明细表。这里同时收集：节点自身是表、祖先表、后代表。
+function colCollectTables(node, add) {
+  if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) return;
+  if (node.tagName === 'COL' || node.tagName === 'COLGROUP' || (node.classList && node.classList.contains('col-resize-handle'))) return;
+  if (node.tagName === 'TABLE') {
+    if (colEntry(node)) add(node);
+  } else {
+    const table = node.parentElement?.closest?.('table');
+    if (table && colEntry(table)) add(table);
+  }
+  if (node.querySelectorAll) node.querySelectorAll('table').forEach(t => { if (colEntry(t)) add(t); });
+}
+function colHostWidth(host) {
+  if (!host) return 0;
+  let w = host.clientWidth || 0;
+  if (w && typeof getComputedStyle === 'function') {
+    const cs = getComputedStyle(host);
+    const pl = parseFloat(cs.paddingLeft), pr = parseFloat(cs.paddingRight);
+    if (Number.isFinite(pl)) w -= pl;
+    if (Number.isFinite(pr)) w -= pr;
+  }
+  return w;
+}
+// 手机版（≤760px）CSS 把 table.acc 改成 display:block（横向滚动的块布局），
+// 列宽在块里不生效。此时不挂手柄、不响应拖动、也不写偏好；视口回到桌面宽度后
+// colApplyAll 会重新挂上。不判断会表现为「手机能拖但宽度不动，还写进 IndexedDB」。
+function colResizable(table) {
+  if (typeof getComputedStyle !== 'function') return true;
+  const display = getComputedStyle(table).display;
+  return !display || display === 'table' || display === 'inline-table';
+}
+function colStripHandles(table) {
+  const head = table.tHead && table.tHead.rows[0];
+  if (!head) return;
+  for (const th of head.cells) { const old = headHandle(th); if (old) th.removeChild(old); }
+}
+function colDefs(entry) { return entry && typeof entry.columns === 'function' ? entry.columns() : (entry && entry.columns) || []; }
+function colStoreKey(entry) { return entry.key + (entry.variant ? '/' + entry.variant() : ''); }
+function colClamp(px, def) {
+  const min = def && Number.isFinite(def.min) ? def.min : COL_MIN;
+  const max = def && Number.isFinite(def.max) ? def.max : COL_MAX;
+  return Math.max(min, Math.min(max, Math.round(px)));
+}
+function colLayout(entry) {
+  const key = colStoreKey(entry);
+  if (!colLayouts[key]) colLayouts[key] = { version: COL_SCHEMA, key: key, widths: {}, ratios: {}, updatedAt: Date.now() };
+  return colLayouts[key];
+}
+function colPinned(layout) { return Object.keys(layout.widths).length > 0 || Object.keys(layout.ratios).length > 0; }
+function colStoredKey(row) { return row && typeof row.key === 'string' && row.key.indexOf('wb2api_') === 0 ? row.key : ''; }
+
+// 旧布局（v1 按列名、v0 按下标）统一读成「列名 → 值」；别的变体留下的列名原样保留，
+// 等切到那个变体时再用。
+function colSanitize(row, key, defs, currentKey) {
+  const widths = {}, ratios = {}, same = key === currentKey;
+  const nameOf = k => {
+    const col = defs.find(c => c.key === k);
+    if (col) return col.key;
+    if (/^\d+$/.test(k)) { const byIndex = same ? defs[Number(k)] : null; return byIndex ? byIndex.key : ''; }
+    return k;
+  };
+  Object.keys(row.widths || {}).forEach(k => {
+    const v = Number(row.widths[k]), name = nameOf(k), col = name && defs.find(c => c.key === name);
+    if (!name || !Number.isFinite(v) || v <= 0) return;
+    widths[name] = col ? colClamp(v, col) : Math.round(v);
+  });
+  Object.keys(row.ratios || {}).forEach(k => {
+    const v = Number(row.ratios[k]), name = nameOf(k);
+    if (name && Number.isFinite(v) && v > 0 && v <= 1) ratios[name] = v;
+  });
+  return { version: COL_SCHEMA, key: key, widths: widths, ratios: ratios, updatedAt: Number(row.updatedAt) || Date.now() };
+}
+function colOpenDB() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+    const req = indexedDB.open(COL_DB, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(COL_STORE)) req.result.createObjectStore(COL_STORE, { keyPath: 'key' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+function colTx(mode, fn) {
+  return colOpenDB().then(db => new Promise((resolve, reject) => {
+    let done = false, result;
+    const finish = (ok, value) => { if (!done) { done = true; db.close(); ok ? resolve(value) : reject(value); } };
+    const tx = db.transaction(COL_STORE, mode), store = tx.objectStore(COL_STORE), req = fn(store);
+    // 请求 onsuccess 只代表“入队成功”，配额/事务中止要到 oncomplete/onerror 才见分晓。
+    // 以 oncomplete 作为成功信号，避免把没写进去的布局当成功。
+    if (req) req.onsuccess = () => { result = req.result; };
+    tx.oncomplete = () => finish(true, result === undefined ? true : result);
+    tx.onerror = () => finish(false, tx.error || new Error('IndexedDB transaction failed'));
+    tx.onabort = () => finish(false, tx.error || new Error('IndexedDB transaction aborted'));
+  }));
+}
+function colLoad() {
+  return colTx('readonly', store => store.getAll()).then(rows => {
+    (rows || []).forEach(row => {
+      const key = colStoredKey(row);
+      if (!key) return;
+      const entry = COL_REGISTRY.find(e => e.key === key.split('/')[0]);
+      if (!entry) return;
+      const current = colStoreKey(entry);
+      const target = entry.variant && key.indexOf('/') < 0 ? current : key;
+      // 页面渲染可能早于 IDB 读回：colApply 先给这张表建了空占位。空占位不能挡住
+      // 持久化布局，否则刷新会偶发退回默认列宽；已有实际列宽（用户刚拖过）才保留。
+      const existing = colLayouts[target];
+      if (existing && colPinned(existing)) return;
+      colLayouts[target] = colSanitize(row, target, colDefs(entry), current);
+    });
+  }).catch(() => {});
+}
+function colSave(layout) {
+  layout.updatedAt = Date.now();
+  return colTx('readwrite', store => store.put(layout)).catch(() => {
+    if (typeof toast === 'function' && !colPersistWarned) {
+      colPersistWarned = true;
+      toast('列宽偏好无法保存：浏览器存储不可用或已满', 'err');
+    }
+    return false;
+  });
+}
+// v1 的事件表把列宽存成「占整表宽度的比例」（fixed-total）。老代码每次应用都按
+// 当前总宽重算，表格一变宽比例就跟着变大，会来回漂。这里在第一次应用时按当时的
+// 总宽折算成 px 落库，之后只认 widths，不再参与比例缩放。
+function colFreezeRatios(table, entry, layout) {
+  const defs = colDefs(entry);
+  const base = table.clientWidth || (table.getBoundingClientRect ? table.getBoundingClientRect().width : 0);
+  if (!base) return;
+  defs.forEach((def) => {
+    const ratio = Number(layout.ratios[def.key]);
+    if (ratio > 0 && ratio <= 1 && layout.widths[def.key] == null) layout.widths[def.key] = colClamp(ratio * base, def);
+  });
+  layout.ratios = {};
+  colSave(layout);
+}
+function colForget(key) {
+  delete colLayouts[key];
+  return colTx('readwrite', store => store.delete(key)).catch(() => false);
+}
+function colSavedWidth(table, index) {
+  const entry = colEntry(table), defs = colDefs(entry), def = defs[index];
+  if (!entry || !def) return 0;
+  const layout = colLayout(entry), saved = Number(layout.widths[def.key]);
+  if (Number.isFinite(saved) && saved > 0) return colClamp(saved, def);
+  const ratio = Number(layout.ratios[def.key]);
+  if (ratio > 0 && ratio <= 1) {
+    const base = entry.ratio ? 100 : (table.clientWidth || table.getBoundingClientRect?.().width || 0);
+    if (base > 0) return colClamp(ratio * base, def);
+  }
+  return 0;
+}
+function colMeasured(table, index) {
+  const head = table.tHead && table.tHead.rows[0], th = head && head.cells[index];
+  const w = th && th.getBoundingClientRect ? th.getBoundingClientRect().width : 0;
+  return Number.isFinite(w) && w > 0 ? Math.round(w) : 0;
+}
+function colCurrent(table, entry, index) {
+  const def = colDefs(entry)[index];
+  const saved = colSavedWidth(table, index);
+  if (saved) return saved;
+  const width = colMeasured(table, index);
+  if (entry.ratio) {
+    const total = table.clientWidth || (table.getBoundingClientRect ? table.getBoundingClientRect().width : 0);
+    return width > 0 && total > 0 ? Math.round(width / total * 1000) / 10 : def.width;
+  }
+  return width || def.width;
+}
+// ratio 表整行必须保持 100%：拖动列最大只能吃到「其余列最小值之外」的空间。
+function colRatioMax(entry, layout, index) {
+  const defs = colDefs(entry), last = defs.length - 1;
+  let used = 0;
+  defs.forEach((d, i) => {
+    if (i === index || i === last) return;
+    const ratio = Number(layout.ratios[d.key]);
+    used += ratio > 0 && ratio <= 1 ? ratio * 100 : d.width;
+  });
+  return Math.max(defs[index].min, 100 - used - (defs[last].min || 6));
+}
+function colPinMeasured(table, entry, layout) {
+  const defs = colDefs(entry), cells = colVisibleCells(table, defs);
+  const count = entry.fixed ? cells.length : cells.length - 1;
+  for (let v = 0; v < count; v++) {
+    const cell = cells[v], def = cell.def;
+    layout.widths[def.key] = colClamp(colMeasured(table, cell.i) || def.width, def);
+  }
+}
+function colSetWidth(table, index, value) {
+  if (!colResizable(table)) return;
+  const entry = colEntry(table), defs = colDefs(entry), def = defs[index];
+  if (!entry || !def || def.locked) return;
+  const cells = colVisibleCells(table, defs);
+  if (!cells.length || cells[cells.length - 1].i === index) return;
+  const layout = colLayout(entry);
+  if (entry.ratio) {
+    const max = colRatioMax(entry, layout, index);
+    layout.ratios[def.key] = colClamp(Math.min(colClamp(value, def), max), def) / 100;
+  } else {
+    if (!colPinned(layout)) colPinMeasured(table, entry, layout);
+    layout.widths[def.key] = colClamp(value, def);
+  }
+  colSave(layout);
+  colApply(table);
+}
+function colResetColumn(table, index) {
+  const entry = colEntry(table), defs = colDefs(entry), def = defs[index];
+  if (!entry || !def || def.locked) return;
+  const cells = colVisibleCells(table, defs);
+  if (!cells.length || cells[cells.length - 1].i === index) return;
+  const layout = colLayout(entry);
+  if (entry.ratio) {
+    if (!(Number(layout.ratios[def.key]) > 0)) return;
+    delete layout.ratios[def.key];
+  } else {
+    if (!colPinned(layout)) return;
+    delete layout.ratios[def.key];
+    layout.widths[def.key] = colClamp(def.width, def);
+  }
+  colSave(layout);
+  colApply(table);
+}
+function colResetAll(table) {
+  const entry = colEntry(table);
+  if (!entry) return;
+  colForget(colStoreKey(entry));
+  colApply(table);
+}
+function colGroup(table, count) {
+  let cg = table.querySelector(':scope > colgroup');
+  if (!cg) {
+    cg = document.createElement('colgroup');
+    table.insertBefore(cg, table.firstChild);
+  }
+  while (cg.children.length < count) cg.appendChild(document.createElement('col'));
+  while (cg.children.length > count) cg.removeChild(cg.lastChild);
+  return cg;
+}
+function colClearCols(table) {
+  const cg = table.querySelector(':scope > colgroup');
+  if (cg && cg.parentElement) cg.parentElement.removeChild(cg);
+}
+function headHandle(th) {
+  return Array.prototype.find.call(th.children, c => c.classList && c.classList.contains('col-resize-handle')) || null;
+}
+// 提示由引擎统一挂：只处理首行表头；已有 title 的追加，重复 apply 不叠加。
+// locked 列（行首 3px 标记）本身不是可操作表头，不加提示；末列不可双击复位，
+// 只提示「长按首个表头重置全表」，避免出现点了没反应的说明。
+function colRestoreHint(th) {
+  const base = th.dataset.colTitle;
+  if (base) th.title = base; else th.removeAttribute?.('title');
+  delete th.dataset.colTitle;
+}
+function colHints(table, cells) {
+  const head = table.tHead && table.tHead.rows[0];
+  if (!head) return;
+  // 只挂在首个可操作列（行首标记列 locked，跳过；隐藏列不在 cells 里）。
+  let first = null;
+  for (const c of cells) { if (c.def && !c.def.locked) { first = c; break; } }
+  for (const th of head.cells) {
+    if (!first || th !== first.th) {
+      if (th.dataset.colTitle !== undefined) colRestoreHint(th);
+      continue;
+    }
+    if (th.dataset.colTitle === undefined) th.dataset.colTitle = th.title || '';
+    const base = th.dataset.colTitle;
+    th.title = base ? base + '\n' + COL_HINT : COL_HINT;
+  }
+}
+function colClearHints(table) {
+  const head = table.tHead && table.tHead.rows[0];
+  if (!head) return;
+  for (const th of head.cells) {
+    if (th.dataset.colTitle !== undefined) colRestoreHint(th);
+  }
+}
+function colHandles(table, cells) {
+  const head = table.tHead && table.tHead.rows[0];
+  if (!head) return;
+  const pos = new Map(cells.map((c, v) => [c.i, v]));
+  for (let i = 0; i < head.cells.length; i++) {
+    const th = head.cells[i], old = headHandle(th), v = pos.get(i);
+    const resizable = v !== undefined && v < cells.length - 1 && !cells[v].def.locked;
+    if (!resizable) {
+      if (old) th.removeChild(old);
+      continue;
+    }
+    if (old) continue;
+    const h = document.createElement('span');
+    h.className = 'col-resize-handle';
+    h.setAttribute('aria-hidden', 'true');
+    h.dataset.colIndex = String(i);
+    th.appendChild(h);
+  }
+}
+// 末列若是操作列，不能无限吃剩余宽度：列被压窄时内容会溢出。量法要覆盖
+// grid 固定轨道的空槽（企业版/API Key 行的「签到/任务」槽是空 span，仍占宽），
+// 且要遍历所有行取最大值——只看第一条有按钮的行会在首行少按钮时低估。
+function colCellContentWidth(cell) {
+  if (!cell || !cell.children) return 0;
+  let left = Infinity, right = -Infinity;
+  const add = el => {
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (r && r.width > 0) { if (r.left < left) left = r.left; if (r.right > right) right = r.right; }
+  };
+  const inlineTag = el => !!(el.matches && el.matches('button,input,select,label,a,svg'));
+  const walk = el => {
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    const display = cs ? cs.display : '';
+    const inlineBox = display === 'inline' || display === 'inline-block' || display === 'inline-flex' || display === 'inline-grid';
+    if (el !== cell && (inlineTag(el) || inlineBox)) { add(el); return; }
+    if (display === 'grid' || display === 'inline-grid' || display === 'flex' || display === 'inline-flex') {
+      // 直接子项就是轨道/按钮/空槽；并集自然包含空槽与 gap。
+      for (const child of el.children) add(child);
+      return;
+    }
+    for (const child of el.children) walk(child);
+  };
+  walk(cell);
+  return right > left ? right - left : 0;
+}
+function colLastContentWidth(table, totalCells, cellIndex) {
+  const body = table.tBodies && table.tBodies[0];
+  if (!body || !body.rows || !totalCells || cellIndex < 0) return 0;
+  let need = 0;
+  for (const row of body.rows) {
+    if (!row.cells || row.cells.length !== totalCells) continue;
+    const cell = row.cells[cellIndex];
+    if (!cell) continue;
+    const w = colCellContentWidth(cell);
+    if (w > need) need = w;
+  }
+  return need > 0 ? Math.min(COL_MAX, Math.ceil(need + 24)) : 0;
+}
+function colApply(table) {
+  if (colDrag && colDrag.table === table) return;
+  const entry = colEntry(table), head = table.tHead && table.tHead.rows[0];
+  if (!entry || !head) return;
+  if (!colResizable(table)) {
+    colStripHandles(table);
+    colClearHints(table);
+    for (const th of head.cells) {
+      if (th.style && th.style.getPropertyValue('width')) th.style.removeProperty('width');
+    }
+    table.classList.remove('col-resize');
+    table.classList.remove('col-resize-fixed');
+    return;
+  }
+  const defs = colDefs(entry), cells = colVisibleCells(table, defs);
+  const count = cells.length;
+  if (!count) return;
+  colHints(table, cells);
+  const layout = colLayout(entry);
+  table.classList.add('col-resize');
+  if (entry.ratio) {
+    table.classList.add('col-resize-fixed');
+    const last = count - 1;
+    let used = 0;
+    for (let v = 0; v < last; v++) {
+      const def = cells[v].def, ratio = Number(layout.ratios[def.key]);
+      const pct = ratio > 0 && ratio <= 1 ? ratio * 100 : def.width;
+      cells[v].th.style.setProperty('width', pct + '%', 'important');
+      used += pct;
+    }
+    cells[last].th.style.setProperty('width', Math.max(0, 100 - used) + '%', 'important');
+    colHandles(table, cells);
+    return;
+  }
+  if (Object.keys(layout.ratios).length) colFreezeRatios(table, entry, layout);
+  const pinned = colPinned(layout) || !!entry.fixed;
+  table.classList.toggle('col-resize-fixed', pinned);
+  if (!pinned) {
+    colClearCols(table);
+    colHandles(table, cells);
+    return;
+  }
+  // 用外层滚动容器的内容盒宽度做分配基准：table.clientWidth 在表格已被拖宽时会
+  // 跟着变大，导致「越拖越宽、缩列也缩不回来」；.pad 的 padding 也不该算进表宽。
+  const total = colHostWidth(table.parentElement) || table.clientWidth || (table.getBoundingClientRect ? table.getBoundingClientRect().width : 0);
+  const lastCell = cells[count - 1];
+  const lastNeed = entry.fixed ? 0 : colLastContentWidth(table, head.cells.length, lastCell.i);
+  const cg = colGroup(table, count);
+  let used = 0;
+  for (let v = 0; v < count; v++) {
+    const cell = cells[v], def = cell.def;
+    let width = colSavedWidth(table, cell.i) || def.width || COL_MIN;
+    if (!entry.fixed && v === count - 1) {
+      const rest = total - used;
+      const picked = Math.max(rest > 0 ? rest : 0, lastNeed);
+      if (picked > 0) width = picked;
+    }
+    cg.children[v].style.setProperty('width', width + 'px', 'important');
+    used += width;
+    if (cell.th.style.getPropertyValue('min-width')) cell.th.style.removeProperty('min-width');
+  }
+  colHandles(table, cells);
+}
+function colApplyAll() {
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('table').forEach(t => { if (colEntry(t)) colApply(t); });
+    return;
+  }
+  COL_REGISTRY.forEach(e => { const t = e.id ? document.getElementById(e.id) : null; if (t) colApply(t); });
+}
+function colIndex(table, ev) {
+  const entry = colEntry(table);
+  if (!entry || !ev || !table.tHead || !colResizable(table)) return -1;
+  const cells = colVisibleCells(table, colDefs(entry));
+  if (cells.length < 2) return -1;
+  const rect = table.getBoundingClientRect?.();
+  if (rect && (ev.clientY < rect.top - 4 || ev.clientY > rect.bottom + 4)) return -1;
+  for (let v = cells.length - 2; v >= 0; v--) {
+    if (cells[v].def.locked) continue;
+    const r = cells[v].th.getBoundingClientRect?.();
+    if (r && ev.clientY >= r.top && ev.clientY <= r.bottom && ev.clientX >= r.right - COL_HIT && ev.clientX <= r.right + COL_HIT) return cells[v].i;
+  }
+  return -1;
+}
+function colClearHover() {
+  if (colHover) colHover.classList.remove('is-resize-hover');
+  colHover = null;
+  document.body.classList.remove('col-resize-hover');
+}
+function colDragValue(drag, x) {
+  const entry = colEntry(drag.table), def = colDefs(entry)[drag.index];
+  const value = colClamp(drag.startWidth + (x - drag.startX) / drag.scale, def);
+  return entry.ratio ? Math.min(value, colRatioMax(entry, colLayout(entry), drag.index)) : value;
+}
+function colEndDrag(commit, ev) {
+  if (!colDrag) return;
+  const drag = colDrag;
+  colDrag = null;
+  if (drag.guide && drag.guide.parentElement) drag.guide.parentElement.removeChild(drag.guide);
+  document.body.classList.remove('col-resize-active');
+  document.removeEventListener?.('pointermove', colMove, true);
+  document.removeEventListener?.('pointerup', colUp, true);
+  document.removeEventListener?.('pointercancel', colCancel, true);
+  if (drag.th) drag.th.classList.remove('is-col-resizing');
+  const x = ev && Number.isFinite(ev.clientX) ? ev.clientX : drag.lastX;
+  if (commit && Math.abs(x - drag.startX) >= COL_DRAG_PX) colSetWidth(drag.table, drag.index, colDragValue(drag, x));
+  colClearHover();
+}
+// 绑定到 pointerup 的是“结束并提交”而不是 colEndDrag 本身：事件对象不能当 commit 用，
+// 且提交点要取 pointerup 的坐标（没有 pointermove 时 lastX 还停在起点）。
+function colUp(ev) { colEndDrag(true, ev); }
+function colCancel() { colCancelReset(); colEndDrag(false, null); }
+function colEscape(ev) { if (ev && ev.key === 'Escape') { colCancelReset(); colCancel(); } }
+// 这两个挂在 document/window 上常驻：长按计时器可能在“还没开始拖动”时存在，
+// 只在拖动中挂 keydown/blur 会让 Esc/切窗后计时器继续跑到 550ms 静默清空整表。
+function colResetEscape(ev) { if (ev && ev.key === 'Escape') { colCancelReset(); if (colDrag) colCancel(); } }
+function colResetBlur() { colCancelReset(); if (colDrag) colCancel(); }
+function colMove(ev) {
+  if (!colDrag) return;
+  const next = colDragValue(colDrag, ev.clientX);
+  colDrag.lastX = ev.clientX;
+  if (colDrag.guide) colDrag.guide.style.left = Math.round(colDrag.startX + (next - colDrag.startWidth) * colDrag.scale) + 'px';
+}
+function colCancelReset() {
+  if (colResetTimer && colResetTimer.timer) clearTimeout(colResetTimer.timer);
+  colResetTimer = null;
+}
+function colCancelResetOnMove(ev) {
+  if (!colResetTimer || !ev) return;
+  if (Math.abs(ev.clientX - colResetTimer.x) > 8 || Math.abs(ev.clientY - colResetTimer.y) > 8) colCancelReset();
+}
+function colDown(ev) {
+  if (!ev || ev.button !== 0 || (ev.type === 'pointerdown' && ev.isPrimary === false)) return;
+  const th = ev.target?.closest?.('th'), table = th?.closest?.('table'), entry = colEntry(table);
+  if (!entry || !colResizable(table)) return;
+  const index = colIndex(table, ev);
+  if (index < 0) {
+    const cells = colVisibleCells(table, colDefs(entry));
+    const first = cells.find(c => !c.def.locked);
+    if (th && first && th.cellIndex === first.i) {
+      colCancelReset();
+      colResetTimer = { timer: setTimeout(() => {
+        colResetTimer = null;
+        colSuppressUntil = Date.now() + 700;
+        colSuppressTable = table;
+        colResetAll(table);
+        if (typeof toast === 'function') toast('已重置整表列宽', 'ok');
+      }, COL_RESET_MS), x: ev.clientX, y: ev.clientY };
+    }
+    return;
+  }
+  ev.preventDefault();
+  colCancelReset();
+  const rect = table.getBoundingClientRect?.() || { top: 0, height: 0, width: 0 };
+  const width = rect.width || table.clientWidth || 0;
+  const guide = document.createElement('div');
+  guide.className = 'col-resize-guide';
+  guide.style.left = Math.round(ev.clientX) + 'px';
+  guide.style.top = Math.round(rect.top || 0) + 'px';
+  guide.style.height = Math.round(rect.height || 0) + 'px';
+  document.body.appendChild(guide);
+  th.classList.add('is-col-resizing');
+  document.body.classList.add('col-resize-active');
+  colDrag = { table: table, th: th, index: index, guide: guide, startX: ev.clientX, lastX: ev.clientX, startWidth: colCurrent(table, entry, index), scale: entry.ratio && width > 0 ? width / 100 : 1 };
+  document.addEventListener?.('pointermove', colMove, true);
+  document.addEventListener?.('pointerup', colUp, true);
+  document.addEventListener?.('pointercancel', colCancel, true);
+}
+function colDoubleClick(ev) {
+  const th = ev.target?.closest?.('th'), table = th?.closest?.('table'), entry = colEntry(table);
+  if (!entry || !th || !colResizable(table)) return;
+  const cells = colVisibleCells(table, colDefs(entry));
+  const pos = cells.findIndex(c => c.i === th.cellIndex);
+  if (pos < 0 || pos >= cells.length - 1) return;
+  ev.preventDefault();
+  colResetColumn(table, th.cellIndex);
+}
+function colHoverMove(ev) {
+  colCancelResetOnMove(ev);
+  if (colDrag) return;
+  const th = ev.target?.closest?.('th'), table = th?.closest?.('table');
+  const index = table && colIndex(table, ev);
+  const hit = index >= 0 ? table.tHead.rows[0].cells[index] : null;
+  if (colHover && colHover !== hit) colHover.classList.remove('is-resize-hover');
+  colHover = hit;
+  if (colHover) colHover.classList.add('is-resize-hover');
+  document.body.classList.toggle('col-resize-hover', !!hit);
+}
+function colClickCapture(ev) {
+  if (!colSuppressUntil) return;
+  if (Date.now() > colSuppressUntil) { colSuppressUntil = 0; colSuppressTable = null; return; }
+  const th = ev.target?.closest?.('th');
+  if (!th || !colSuppressTable || th.closest?.('table') !== colSuppressTable) return;
+  colSuppressUntil = 0;
+  colSuppressTable = null;
+  ev.preventDefault();
+  ev.stopPropagation();
+}
+function initColResize() {
+  document.addEventListener?.('pointerdown', colDown, true);
+  document.addEventListener?.('dblclick', colDoubleClick, true);
+  document.addEventListener?.('pointermove', colHoverMove, true);
+  document.addEventListener?.('click', colClickCapture, true);
+  document.addEventListener?.('pointerup', colCancelReset, true);
+  document.addEventListener?.('pointercancel', colCancelReset, true);
+  document.addEventListener?.('keydown', colResetEscape, true);
+  document.addEventListener?.('visibilitychange', () => { if (document.hidden) { colCancelReset(); if (colDrag) colCancel(); } });
+  window.addEventListener?.('blur', colResetBlur);
+  window.addEventListener?.('resize', () => { clearTimeout(initColResize.timer); initColResize.timer = setTimeout(colApplyAll, 120); });
+  colLoad().then(colApplyAll);
+  if (typeof MutationObserver !== 'function' || !document.body) return;
+  let scheduled = false, all = false;
+  const pending = new Set();
+  const addTable = t => pending.add(t);
+  const observer = new MutationObserver(records => {
+    for (const rec of records) {
+      if (rec.type === 'attributes') { all = true; continue; }
+      for (const node of rec.addedNodes) colCollectTables(node, addTable);
+      for (const node of rec.removedNodes) {
+        if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) continue;
+        const table = node.tagName === 'TABLE' ? node : node.parentElement?.closest?.('table');
+        if (table && colEntry(table)) pending.add(table);
+      }
+    }
+    if ((!pending.size && !all) || scheduled) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      const runAll = all, list = [...pending];
+      all = false;
+      pending.clear();
+      if (runAll) colApplyAll(); else list.forEach(colApply);
+    }, 0);
+  });
+  if (typeof observer.observe === 'function') observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'open'] });
+}
+
 function ago(iso) {
   if (!iso || iso.startsWith('0001-')) return '—';
   const s = (Date.now() - new Date(iso)) / 1000;
@@ -2877,6 +3547,7 @@ function startPolling() {
   refTimer = setInterval(refreshVisible, pollIntervalMs);
 }
 function start() {
+  initColResize();
   loadOverview(true);
   startPolling();
 }
@@ -4557,7 +5228,7 @@ function renderPackages(d, detailLimit) {
       ' / 总额 ' + fmtTok(a.size) + ' · 可用 ' + (groups.visible.length + groups.rest.length) + ' 个包' +
       (groups.used.length ? ' / 已用完 ' + groups.used.length + ' 个' : '') +
       ' · 默认展示最早到期 ' + pkDetailLimitValue(detailLimit) + ' 条</span>' +
-      '</header><div class="tbl-wrap"><table class="acc"><thead><tr>' +
+      '</header><div class="tbl-wrap"><table class="acc pk-detail"><thead><tr>' +
       '<th class="mark" aria-hidden="true"></th><th>包名 / 来源</th>' +
       '<th class="num">面额</th><th class="num">剩余</th><th class="num">已用</th>' +
       '<th class="num">发放</th><th class="num">到期</th>' +
@@ -6126,7 +6797,7 @@ function renderEventTable() {
     return '<tr data-ev="' + i + '"' + (e.context ? ' title="点击查看请求上下文"' : '') + '>' +
       '<td class="time-cell"><div class="t-time">' + esc(tStr) + '</div><div class="t-date">' + esc(dStr) + '</div></td>' +
       '<td><div class="acct-cell"><span class="acct-icon"></span><span title="' + esc(acctRaw) + '">' + esc(acctClean) + '</span></div></td>' +
-      '<td class="model-cell"><div class="m-name">' + esc(mName) + realmTag + '</div></td>' +
+      '<td class="model-cell"><div class="m-name" title="' + esc(mName) + '">' + esc(mName) + realmTag + '</div></td>' +
       '<td>' + eventEffortPill(effort, effortReq, hasEffortReq) + '</td>' +
       '<td>' + resTag + '</td>' +
       '<td><span class="req-tag">' + esc(reqProto) + '</span><div class="req-path-sub">' + esc(reqPath) + '</div></td>' +
