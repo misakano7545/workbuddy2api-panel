@@ -171,6 +171,12 @@ type Manager struct {
 	exit map[string]ExitInfo
 	// exitLookupOn 是否在健康探测时查出口画像；缺省关闭（见 SetExitLookup）。
 	exitLookupOn bool
+	// firstProbe 首轮 CheckAll 结束时关闭；probeStarted/probeDone 记它的起止（issue #340）。
+	// 重启头几秒全池都还没探过，经代理的出站必须等这一轮，否则「进程刚起」会被当成
+	// 「没有可用线路」直接 503。只有 CheckAll 真的跑过才等——测试里从不探测的池不等。
+	firstProbe   chan struct{}
+	probeStarted bool
+	probeDone    bool
 }
 
 func New(path string, base *http.Transport, dialer *net.Dialer) (*Manager, error) {
@@ -185,7 +191,7 @@ func New(path string, base *http.Transport, dialer *net.Dialer) (*Manager, error
 		data:   disk{Nodes: []node{}, Bindings: map[string]Binding{}, Realms: map[string]Binding{}, Settings: DefaultSettings()},
 		health: map[string]health{}, generation: map[string]uint64{}, checking: map[string]bool{}, requested: map[string]bool{},
 		transports: map[string]*http.Transport{}, wake: make(chan struct{}, 1), slots: make(chan struct{}, 8),
-		exit: map[string]ExitInfo{},
+		exit: map[string]ExitInfo{}, firstProbe: make(chan struct{}),
 	}
 	if path != "" {
 		raw, err := safefile.Read(path, nil)
@@ -599,6 +605,16 @@ func (m *Manager) Configure(s Settings) error {
 		m.resetLocked(n.ID)
 	}
 	return nil
+}
+
+// unprobedLocked 是否还有启用中的节点一次都没探过（重启头几秒全池都是这种）。
+func (m *Manager) unprobedLocked() bool {
+	for _, n := range m.data.Nodes {
+		if n.Enabled && m.health[n.ID].status == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) selectLocked(uid, realm string) (node, bool, error) {
