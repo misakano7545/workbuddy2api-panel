@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,6 +40,85 @@ func TestLimitEventPersistsAndSorts(t *testing.T) {
 	})
 	if got := reloaded.Events(); len(got) != 2 || got[0].UID != "b" {
 		t.Fatalf("事件账本重启后未恢复: %+v", got)
+	}
+}
+
+func TestLimitEventMergesSameKeyInWindow(t *testing.T) {
+	dir := t.TempDir()
+	eventPath := filepath.Join(dir, "limit_events.json")
+	tr := NewTracker(TrackerConfig{
+		Path:      filepath.Join(dir, "limits.json"),
+		EventPath: eventPath,
+		Deps:      switchDeps(),
+	})
+	now := time.Unix(1_800_000_000, 0)
+	longReason := strings.Repeat("x", limitEventReasonMax+50)
+	tr.RecordLimitEvent(LimitEvent{
+		At: now, Realm: "cn", UID: "a", Model: "m1", Source: LimitSourceUpstream6004,
+		Scope: LimitEventScopeAccount, Tokens: 100, Credits: 1.5, CreditSamples: 1,
+		Reason: longReason,
+	})
+	tr.RecordLimitEvent(LimitEvent{
+		At: now.Add(time.Minute), Realm: "cn", UID: "a", Model: "m1", Source: LimitSourceUpstream6004,
+		Scope: LimitEventScopeAccount, Tokens: 120, Credits: 2.5, CreditSamples: 2,
+		Reason: "second",
+	})
+	events := tr.Events()
+	if len(events) != 1 {
+		t.Fatalf("同一 key 应合并成 1 条，得到 %d: %+v", len(events), events)
+	}
+	if events[0].Count != 2 || events[0].Tokens != 120 || events[0].Credits != 2.5 ||
+		events[0].CreditSamples != 2 || events[0].Reason != "second" {
+		t.Fatalf("合并后的字段不对: %+v", events[0])
+	}
+	if len([]byte(events[0].Reason)) > limitEventReasonMax {
+		t.Fatalf("reason 未截断: %d bytes", len([]byte(events[0].Reason)))
+	}
+
+	tr.RecordLimitEvent(LimitEvent{
+		At: now.Add(time.Minute + limitEventMergeWindow + time.Second), Realm: "cn", UID: "a", Model: "m1",
+		Source: LimitSourceUpstream6004, Scope: LimitEventScopeAccount, Tokens: 130,
+	})
+	tr.RecordLimitEvent(LimitEvent{
+		At: now.Add(2 * time.Minute), Realm: "cn", UID: "a", Model: "m1",
+		Source: LimitSourceUpstream429, Scope: LimitEventScopeAccount, Tokens: 140,
+	})
+	events = tr.Events()
+	if len(events) != 3 {
+		t.Fatalf("跨窗口/不同来源应新增行，得到 %d: %+v", len(events), events)
+	}
+	if events[0].Count != 1 || events[1].Count != 1 || events[2].Count != 2 {
+		t.Fatalf("count 不对: %+v", events)
+	}
+
+	reloaded := NewTracker(TrackerConfig{
+		Path:      filepath.Join(dir, "limits.json"),
+		EventPath: eventPath,
+		Deps:      switchDeps(),
+	})
+	got := reloaded.Events()
+	if len(got) != 3 || got[2].Count != 2 {
+		t.Fatalf("合并结果未持久化: %+v", got)
+	}
+}
+
+func TestLimitEventTruncatesReason(t *testing.T) {
+	dir := t.TempDir()
+	tr := NewTracker(TrackerConfig{Path: filepath.Join(dir, "limits.json"), Deps: switchDeps()})
+	longReason := strings.Repeat("错", limitEventReasonMax)
+	tr.RecordLimitEvent(LimitEvent{
+		Realm: "cn", UID: "a", Model: "m1", Source: LimitSourceUpstream6004,
+		Scope: LimitEventScopeAccount, Reason: longReason,
+	})
+	events := tr.Events()
+	if len(events) != 1 {
+		t.Fatalf("事件数 = %d", len(events))
+	}
+	if got := len([]byte(events[0].Reason)); got > limitEventReasonMax {
+		t.Fatalf("reason 截断后 = %d bytes, want <= %d", got, limitEventReasonMax)
+	}
+	if !strings.HasPrefix(events[0].Reason, "错") {
+		t.Fatalf("reason 截断破坏了正文: %q", events[0].Reason)
 	}
 }
 

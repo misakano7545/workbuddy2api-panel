@@ -408,7 +408,7 @@ func Build(p Policy, d Deps) View {
 					ar.LocalLimited = true
 					if !ar.UpstreamLimited {
 						ar.LimitKind = "tokens"
-						ar.LimitSource = "local_tokens"
+						ar.LimitSource = AccountLimitSourceLocalTokens
 					}
 				}
 				// 窗口边界：该号该模型在窗口内最早一笔消耗 + 窗口长度。
@@ -952,9 +952,9 @@ func accountRateLimit(limits []RateLimit, model string, now time.Time) (RateLimi
 func upstreamLimitSource(kind, reason string) string {
 	all := strings.ToLower(strings.TrimSpace(kind + " " + reason))
 	if strings.Contains(all, "6004") {
-		return "upstream_6004"
+		return LimitSourceUpstream6004
 	}
-	return "upstream_429"
+	return LimitSourceUpstream429
 }
 
 func pct(used, quota float64) float64 {

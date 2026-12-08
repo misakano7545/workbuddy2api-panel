@@ -1515,16 +1515,17 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if tr := h.cfg.ModelLimits; tr != nil {
 		if d := tr.Decide(realm, curModel); d.Action != "" {
 			if row, ok := tr.RowOf(realm, curModel); ok {
-				source := "local_hold"
+				source := ratelimit.LimitSourceLocalHold
 				switch d.Kind {
 				case "tokens":
-					source = "local_quota"
+					source = ratelimit.LimitSourceLocalQuota
 				case "pool_credit":
-					source = "pool_credit"
+					source = ratelimit.LimitSourcePoolCredit
 				}
 				resetAt, _ := time.Parse(time.RFC3339, row.QuotaResetAt)
 				tr.RecordLimitEvent(ratelimit.LimitEvent{
 					At: time.Now(), Realm: realm, Model: curModel, Source: source,
+					Scope:  ratelimit.LimitEventScopePool,
 					Tokens: row.Pool.UsedTokens, Credits: row.Pool.UsedCredits,
 					Requests: row.Usage.Requests, ResetAt: resetAt, Reason: d.Reason,
 				})
@@ -2011,7 +2012,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				row, _ := tr.RowOf(realm, curModel)
 				resetAt, _ := time.Parse(time.RFC3339, row.QuotaResetAt)
 				tr.RecordLimitEvent(ratelimit.LimitEvent{
-					At: time.Now(), Realm: realm, Model: curModel, Source: "local_quota",
+					At: time.Now(), Realm: realm, Model: curModel, Source: ratelimit.LimitSourceLocalQuota,
+					Scope:  ratelimit.LimitEventScopePool,
 					Tokens: row.Pool.UsedTokens, Credits: row.Pool.UsedCredits,
 					Requests: row.Usage.Requests, ResetAt: resetAt,
 					Reason: "all accounts reached the local token quota",
@@ -2269,7 +2271,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					snap := tr.UsageSnapshot(realm, acct.UID, curModel)
 					tr.RecordLimitEvent(ratelimit.LimitEvent{
 						At: time.Now(), Realm: realm, UID: acct.UID, Model: curModel,
-						Source: "upstream_6004", Tokens: snap.Tokens, Credits: snap.Credits,
+						Source: ratelimit.LimitSourceUpstream6004, Scope: ratelimit.LimitEventScopeAccount,
+						Tokens: snap.Tokens, Credits: snap.Credits,
 						CreditSamples: snap.CreditSamples, Requests: snap.Requests,
 						UpstreamCode: 6004, ResetAt: resetAt, Reason: string(respBody),
 					})
@@ -2505,10 +2508,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 同上：模型级冷却/窗口登记按本轮实际出站的模型，避免降级后把错误记到原模型。
 			h.applyErrorPolicy(acct.UID, kind, string(respBody), curModel, uerr)
 			if kind == upstream.ErrSoftRate {
-				source := "upstream_429"
+				source := ratelimit.LimitSourceUpstream429
 				code := 429
 				if upstream.IsModelRateLimit(string(respBody)) {
-					source, code = "upstream_6004", 6004
+					source, code = ratelimit.LimitSourceUpstream6004, 6004
 				}
 				resetAt, _ := upstream.ParseRateReset(string(respBody))
 				if resetAt.IsZero() && uerr.RetryAfter > 0 {
@@ -2615,10 +2618,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					// 出现在降级重试上时，撞墙的是等价模型，不是请求原模型）。
 					h.applyErrorPolicy(acct.UID, kind, hv.Payload, curModel, nil)
 					if kind == upstream.ErrSoftRate {
-						source := "upstream_429"
+						source := ratelimit.LimitSourceUpstream429
 						code := 429
 						if upstream.IsModelRateLimit(hv.Payload) {
-							source, code = "upstream_6004", 6004
+							source, code = ratelimit.LimitSourceUpstream6004, 6004
 						}
 						resetAt, _ := upstream.ParseRateReset(hv.Payload)
 						h.recordUpstreamLimitEvent(realm, acct.UID, curModel, source, code, hv.Payload, resetAt)
@@ -3496,6 +3499,7 @@ func (h *Handler) recordUpstreamLimitEvent(realm, uid, model, source string, cod
 	snap := h.cfg.ModelLimits.UsageSnapshot(realm, uid, model)
 	h.cfg.ModelLimits.RecordLimitEvent(ratelimit.LimitEvent{
 		At: time.Now(), Realm: realm, UID: uid, Model: model, Source: source,
+		Scope:  ratelimit.LimitEventScopeAccount,
 		Tokens: snap.Tokens, Credits: snap.Credits, CreditSamples: snap.CreditSamples,
 		Requests: snap.Requests, UpstreamCode: code, ResetAt: resetAt, Reason: body,
 		RequestID: rateLimitRequestID(body),

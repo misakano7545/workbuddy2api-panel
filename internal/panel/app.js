@@ -6916,6 +6916,15 @@ let mrlEditing = null;        // 弹窗正在编辑的行（null = 新增）
 let mrlFallback = {};         // GET model_limits 返回的 fallback 路由表
 let mrlEvents = [];           // 最近的真实限流事件快照
 
+// 与 Go 侧 ratelimit.LimitSource* 常量保持同一组 JSON 值；前端只在渲染时映射标签。
+const MRL_EVENT_SOURCE = Object.freeze({
+  upstream6004: 'upstream_6004',
+  upstream429: 'upstream_429',
+  localQuota: 'local_quota',
+  localHold: 'local_hold',
+  poolCredit: 'pool_credit',
+});
+
 
 // >>> modellimits-pure
 /* 纯渲染函数（不碰页面状态，node+vm 可以单独跑）：
@@ -7411,17 +7420,17 @@ function renderMrlFoot() {
 
 function mrlEventSourceLabel(src) {
   switch (String(src || '')) {
-    case 'upstream_6004': return '<span class="tag bad">上游 6004</span>';
-    case 'upstream_429': return '<span class="tag bad">上游 429</span>';
-    case 'local_quota': return '<span class="tag warn">本地配额</span>';
-    case 'local_hold': return '<span class="tag warn">本地拦截</span>';
-    case 'pool_credit': return '<span class="tag warn">池级积分</span>';
+    case MRL_EVENT_SOURCE.upstream6004: return '<span class="tag bad">上游 6004</span>';
+    case MRL_EVENT_SOURCE.upstream429: return '<span class="tag bad">上游 429</span>';
+    case MRL_EVENT_SOURCE.localQuota: return '<span class="tag warn">本地配额</span>';
+    case MRL_EVENT_SOURCE.localHold: return '<span class="tag warn">本地拦截</span>';
+    case MRL_EVENT_SOURCE.poolCredit: return '<span class="tag warn">池级积分</span>';
     default: return '<span class="tag mute">' + esc(String(src || '未知')) + '</span>';
   }
 }
 
 function mrlEventSuggested(ev) {
-  if (String((ev && ev.source) || '') !== 'upstream_6004') return 0;
+  if (String((ev && ev.source) || '') !== MRL_EVENT_SOURCE.upstream6004) return 0;
   const tokens = Number((ev && ev.tokens) || 0);
   return tokens > 0 ? Math.max(1, Math.floor(tokens * 0.95)) : 0;
 }
@@ -7433,7 +7442,7 @@ function renderMrlEvents() {
   const note = $('mrlEventNote');
   if (note) note.textContent = list.length ? '最近 ' + String(list.length) + ' 条' : '';
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="big">还没有限流事件</div>' +
+    tb.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">还没有限流事件</div>' +
       '真实上游 6004 / 429 或本地 429 触发后会记录在这里</div></td></tr>';
     return;
   }
@@ -7443,6 +7452,11 @@ function renderMrlEvents() {
     const reason = String(e.reason || '');
     const shown = reason.length > 120 ? reason.slice(0, 120) + '…' : reason;
     const sug = mrlEventSuggested(e);
+    const cnt = Math.max(1, Math.floor(Number(e.count || 0)));
+    const tokText = Number(e.tokens || 0) > 0 ? formatTokenCount(e.tokens) : '—';
+    const tokCell = tokText === '—'
+      ? '<span class="ml-dim">—</span>'
+      : (String(e.scope || '') === 'pool' ? '<span class="ml-dim">池</span> ' : '') + esc(tokText);
     const btn = sug > 0
       ? '<button class="xs" data-mrl-suggest="1" data-realm="' + esc(String(e.realm || '')) +
         '" data-model="' + esc(String(e.model || '')) + '" data-uid="' + esc(String(e.uid || '')) +
@@ -7455,7 +7469,8 @@ function renderMrlEvents() {
       '<td>' + esc(String(e.model || '')) + '</td>' +
       '<td>' + esc(String(e.uid || '—')) + '</td>' +
       '<td>' + mrlEventSourceLabel(e.source) + '</td>' +
-      '<td class="num">' + esc(Number(e.tokens || 0) > 0 ? formatTokenCount(e.tokens) : '—') + '</td>' +
+      '<td class="num">' + String(cnt) + '</td>' +
+      '<td class="num">' + tokCell + '</td>' +
       '<td class="num">' + esc(Number(e.credit_samples || 0) > 0 ? fmtCredit(e.credits) : '—') + '</td>' +
       '<td>' + esc(reset || '—') + (shown ? '<div class="ml-why" title="' + esc(reason) + '">' + esc(shown) + '</div>' : '') + '</td>' +
       '<td>' + btn + '</td>' +

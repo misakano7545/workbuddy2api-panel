@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
+	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 )
 
 // LimitEvent 是一次真实限流命中的可核对快照。
@@ -25,7 +28,9 @@ type LimitEvent struct {
 	Realm         string    `json:"realm,omitempty"`
 	UID           string    `json:"uid,omitempty"`
 	Model         string    `json:"model"`
-	Source        string    `json:"source"` // upstream_6004 | upstream_429 | local_quota | pool_credit
+	Source        string    `json:"source"`          // upstream_6004 | upstream_429 | local_quota | local_hold | pool_credit
+	Scope         string    `json:"scope,omitempty"` // account = 单号窗口；pool = 池级窗口
+	Count         int       `json:"count,omitempty"` // 同一 key 在合并窗口内累计触发次数
 	Tokens        int64     `json:"tokens,omitempty"`
 	Credits       float64   `json:"credits,omitempty"`
 	CreditSamples int64     `json:"credit_samples,omitempty"`
@@ -39,6 +44,30 @@ type LimitEvent struct {
 const (
 	limitEventsVersion = 1
 	maxLimitEvents     = 300
+	// limitEventMergeWindow：同一 (realm, uid, model, source) 在这段时间内
+	// 只更新已有事件，避免 hold / 本地全满按请求刷屏并把 6004 快照挤掉。
+	limitEventMergeWindow = 5 * time.Minute
+	// 合并更新不必每个请求都落盘；最多每 30 秒写一次，进程崩溃最多丢这半分钟
+	// 的计数增量，但不会把 6004 快照挤掉。
+	limitEventSaveEvery = 30 * time.Second
+	limitEventReasonMax = 200
+)
+
+// 事件来源是 JSON 契约的一部分，集中在这里，避免 handler / view / 前端各写一份。
+const (
+	LimitSourceUpstream6004 = "upstream_6004"
+	LimitSourceUpstream429  = "upstream_429"
+	LimitSourceLocalQuota   = "local_quota"
+	LimitSourceLocalHold    = "local_hold"
+	LimitSourcePoolCredit   = "pool_credit"
+
+	// AccountLimitSourceLocalTokens 是账号行（不是事件）的来源标签。
+	AccountLimitSourceLocalTokens = "local_tokens"
+)
+
+const (
+	LimitEventScopeAccount = "account"
+	LimitEventScopePool    = "pool"
 )
 
 type limitEventFile struct {
@@ -81,28 +110,19 @@ func saveLimitEvents(path string, events []LimitEvent) error {
 	}
 	dir := filepath.Dir(path)
 	if dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
+		// MkdirAll 不会收紧已存在目录的权限；状态目录统一 0700。
+		_ = os.Chmod(dir, 0o700)
 	}
-	tmp, err := os.CreateTemp(dir, ".limit-events-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return safefile.WriteKeep(path, raw, 0o600)
 }
 
-// RecordLimitEvent 追加一条限流事件。事件账本只保留最近 maxLimitEvents 条；
-// 写盘失败不阻断请求路径，错误通过 Tracker.Err 暴露给页面。
+// RecordLimitEvent 追加或合并一条限流事件。同一 (realm, uid, model, source)
+// 在 limitEventMergeWindow 内只更新已有行，避免 hold / 本地全满按请求刷屏，
+// 把真正需要留存的 6004 快照挤出 300 条上限。事件账本只保留最近
+// maxLimitEvents 条；写盘失败不阻断请求路径，错误通过 Tracker.Err 暴露给页面。
 func (t *Tracker) RecordLimitEvent(ev LimitEvent) {
 	if t == nil || strings.TrimSpace(ev.Source) == "" {
 		return
@@ -115,21 +135,84 @@ func (t *Tracker) RecordLimitEvent(ev LimitEvent) {
 	if ev.Model == "" {
 		return
 	}
+	if ev.Count < 1 {
+		ev.Count = 1
+	}
+	// 上游 body 可能很长，而 /panel/api/model_limits 每 5 秒全量拉一次；
+	// 在落账边界统一截断，避免把原始错误体反复推给面板。
+	ev.Reason = logfmt.Truncate(ev.Reason, limitEventReasonMax)
 
 	t.mu.Lock()
-	t.events = append(t.events, ev)
+	merged := false
+	for i := len(t.events) - 1; i >= 0; i-- {
+		prev := &t.events[i]
+		if !sameLimitEventKey(*prev, ev) {
+			continue
+		}
+		delta := ev.At.Sub(prev.At)
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta > limitEventMergeWindow {
+			continue
+		}
+		if prev.Count < 1 {
+			prev.Count = 1
+		}
+		prev.Count += ev.Count
+		prev.At = ev.At
+		prev.Realm = ev.Realm
+		prev.UID = ev.UID
+		prev.Model = ev.Model
+		prev.Source = ev.Source
+		prev.Scope = ev.Scope
+		prev.Tokens = ev.Tokens
+		prev.Credits = ev.Credits
+		prev.CreditSamples = ev.CreditSamples
+		prev.Requests = ev.Requests
+		prev.UpstreamCode = ev.UpstreamCode
+		prev.ResetAt = ev.ResetAt
+		prev.Reason = ev.Reason
+		prev.RequestID = ev.RequestID
+		merged = true
+		break
+	}
+	if !merged {
+		t.events = append(t.events, ev)
+	}
 	if len(t.events) > maxLimitEvents {
 		t.events = t.events[len(t.events)-maxLimitEvents:]
 	}
+	saveDelta := ev.At.Sub(t.lastEventAt)
+	if saveDelta < 0 {
+		saveDelta = -saveDelta
+	}
+	saveNeeded := !merged || t.lastEventAt.IsZero() || saveDelta >= limitEventSaveEvery
 	events := append([]LimitEvent(nil), t.events...)
 	t.mu.Unlock()
 
+	if !saveNeeded {
+		return
+	}
 	if err := saveLimitEvents(t.cfg.EventPath, events); err != nil {
 		t.mu.Lock()
 		t.lastErr = fmt.Errorf("保存限流事件账本: %w", err)
 		t.mu.Unlock()
 		t.logf("模型限流映射：保存限流事件账本失败: %v", err)
+		return
 	}
+	t.mu.Lock()
+	if t.lastEventAt.IsZero() || ev.At.After(t.lastEventAt) {
+		t.lastEventAt = ev.At
+	}
+	t.mu.Unlock()
+}
+
+func sameLimitEventKey(a, b LimitEvent) bool {
+	return normalizeRealm(a.Realm) == normalizeRealm(b.Realm) &&
+		strings.EqualFold(strings.TrimSpace(a.UID), strings.TrimSpace(b.UID)) &&
+		strings.EqualFold(strings.TrimSpace(a.Model), strings.TrimSpace(b.Model)) &&
+		a.Source == b.Source
 }
 
 // Events 返回最近的事件（新事件在前），供面板和导出读取。
