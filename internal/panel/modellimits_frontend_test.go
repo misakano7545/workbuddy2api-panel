@@ -83,7 +83,7 @@ func TestModelLimitsAppWiring(t *testing.T) {
 	for _, want := range []string{
 		"modellimits: '模型限流映射'",
 		"if (v === 'modellimits') loadModelLimits();",
-		"else if (view === 'modellimits') loadModelLimits(true);",
+		"else if (view === 'modellimits') { loadOverview(true); loadModelLimits(true); }",
 		"function limitRowHtml(",
 		"function limitDetailHtml(",
 		"function chainHtml(",
@@ -158,6 +158,7 @@ const end = src.indexOf('// <<< modellimits-pure');
 if (start < 0 || end < start) throw new Error('modellimits pure region not found');
 const ctx = {
   esc: s => String(s == null ? '' : s),
+  remarkName: (uid, html) => html,
   formatTokenCount: n => (n == null ? '—' : String(n)),
 };
 vm.createContext(ctx);
@@ -394,6 +395,7 @@ const end = src.indexOf('// <<< modellimits-pure');
 if (start < 0 || end < start) throw new Error('modellimits pure region not found');
 const ctx = {
   esc: s => String(s == null ? '' : s),
+  remarkName: (uid, html) => html,
   formatTokenCount: n => (n == null ? '—' : String(n)),
 };
 vm.createContext(ctx);

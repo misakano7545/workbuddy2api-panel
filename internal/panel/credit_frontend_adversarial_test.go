@@ -47,7 +47,7 @@ const end = src.indexOf('function creditLimitValue');
 if ([escStart, escEnd, start, end].some(v => v < 0)) throw new Error('credit history helpers not found');
 const els = {};
 const $ = id => (els[id] || (els[id] = { innerHTML: '', textContent: '' }));
-const ctx = { Date, Number, String, Math, RegExp, isNaN, $ };
+const ctx = { Date, Number, String, Math, RegExp, isNaN, $, remarkName: (uid, html) => html };
 vm.createContext(ctx);
 vm.runInContext(src.slice(escStart, escEnd) + src.slice(start, end) +
   '\nthis.renderCreditHistory=renderCreditHistory;', ctx);

@@ -1415,7 +1415,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <button class="xs" type="button" data-gact="pause">组内暂停选号</button>
             <button class="xs" type="button" data-gact="resume">组内恢复选号</button>
           </span>
-          <button class="xs" id="btnRemarks" title="批量编辑账号备注（本机）与分组（服务端）">备注 / 分组</button>
+          <button class="xs" id="btnRemarks" title="批量编辑账号备注与分组（都存服务端 state.json，跨浏览器保留）">备注 / 分组</button>
           <button class="xs" id="btnAccExport" title="导出全部账号凭证（JSON，含 token，可直接导入另一个实例；不含暂停/禁用/分组这类运行态）">导出账号</button>
           <button class="xs" id="btnAccStateCsv" title="导出当前筛选视图的账号状态清单（CSV，不含任何 token；派活/对账/发群里用）">导出状态清单</button>
           <button class="xs" id="btnCheckinAll">全部签到</button>
@@ -2656,19 +2656,20 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   </div>
 </div>
 
-<!-- 账号备注（只写本机 localStorage）与分组（服务端 state.json）；账号池与用量两个视图同步显示 -->
+<!-- 账号备注与分组（都存服务端 state.json）；账号池与用量两个视图同步显示 -->
 <div class="veil" id="remarkVeil">
   <div class="dlg" style="width:760px">
     <header>
       <h3>账号备注与分组</h3>
-      <div class="hint">备注只存在本机浏览器（localStorage: wb2api.remarks.v1），不写回后端；账号池与用量页会同时显示「备注 + 原昵称」。留空即清除该账号备注。<br>
-        分组写回服务端（state.json），用于账号池按组筛选与组内批量操作；只提交改动过的行。分组不参与选号 / 计费 / 鉴权。</div>
+      <div class="hint">备注与分组都存服务端（state.json），换浏览器 / 清缓存都保留；账号池与用量页会同时显示「备注 + 原昵称」。留空即清除该账号的备注或分组。<br>
+        分组用于账号池按组筛选与组内批量操作。两者都不参与选号 / 计费 / 鉴权；只提交改动过的行。<br>
+        旧版本机备注（localStorage: wb2api.remarks.v1）如有残留，可在下方逐条上传到服务端。</div>
     </header>
     <div class="body">
       <div class="rm-list" id="remarkBody"></div>
     </div>
     <footer>
-      <button class="danger" id="btnRemarkClear">清空全部</button>
+      <button class="danger" id="btnRemarkClear" title="清空服务端全部账号的备注（不含分组），会先列出受影响账号">清空全部备注</button>
       <span class="grow"></span>
       <button id="btnRemarkClose">关闭</button>
       <button class="primary" id="btnRemarkSave">保存</button>

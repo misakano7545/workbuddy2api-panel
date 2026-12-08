@@ -495,6 +495,9 @@ function go(v) {
   document.querySelectorAll('.view').forEach(s => s.hidden = s.id !== 'view-' + v);
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.view === v));
   $('ttl').textContent = TITLES[v];
+  // 备注来自 overview 快照：深链直接进非账号池页时先补一次，否则账号名要等 5 秒轮询
+  // 才带上备注。已加载过就不重复请求。
+  if (!overviewData && v !== 'accounts') loadOverview(true);
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'modelrules') loadModelRules();
   if (v === 'modellimits') loadModelLimits();
@@ -755,7 +758,7 @@ function renderAccounts(list) {
                 : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(s.uid) + '">恢复选号</button>'
                             : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (personal ? '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额' : '退出选号，但照常保活 / 刷新额度') + '">暂停选号</button>')),
         (s.disabled ? '' : '<button class="xs ghost" data-a="disable" data-u="' + esc(s.uid) + '">禁用</button>'),
-        '<button class="xs ghost" data-a="remark" data-u="' + esc(s.uid) + '" title="给这个账号起个本机备注（只存浏览器）">备注</button>',
+        '<button class="xs ghost" data-a="remark" data-u="' + esc(s.uid) + '" title="给这个账号起个备注（存服务端，跨浏览器保留）">备注</button>',
         '<button class="xs ghost danger" data-a="remove" data-u="' + esc(s.uid) + '">移除</button>',
       ].filter(html => html !== null).map(html => html || '<span class="slot" aria-hidden="true"></span>').join('') +
       '</div></td></tr>';
@@ -1163,7 +1166,8 @@ $('accBody').addEventListener('click', async ev => {
   const b = ev.target.closest('button[data-a]');
   if (!b) return;
   const u = b.dataset.u, a = b.dataset.a;
-  // 行内「备注」只开本机编辑器，不打后端接口：提前返回，跳过下面的 disable 与 confirm。
+  // 行内「备注」打开编辑器（备注 / 分组都存服务端，保存时才提交改动行）：提前返回，
+  // 跳过下面的 disable 与 confirm。
   if (a === 'remark') { openRemarks(u); return; }
   if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
   if (a === 'disable' && !confirm('禁用后该账号不再参与选号（保号任务默认也跳过），需手动解冻才能恢复。若只是想临时让位、仍要保号，请改用「暂停选号」。确认禁用？')) return;
@@ -1308,7 +1312,7 @@ if ($('accGroupActions')) {
     let ok = 0, already = 0, skippedN = 0;
     const bad = [];
     for (const s of targets) {
-      const name = s.nickname || String(s.uid).slice(0, 8);
+      const name = remarkText(s.uid, s.nickname || String(s.uid).slice(0, 8));
       try {
         const r = await api('accounts/' + encodeURIComponent(s.uid) + '/' + b.dataset.gact, { method: 'POST' });
         /* 签到端点对失败也回 200（错误在 body 里）：只按 HTTP 成功计数，会把「今天早就
@@ -1763,7 +1767,7 @@ $('mdBody').addEventListener('click', async ev => {
     if (!list.length) { toast('号池为空，没有可测的账号', 'err'); return; }
   }
   const opts = list.map(s => '<option value="' + esc(s.uid) + '">' +
-    esc(s.nickname || String(s.uid).slice(0, 8)) +
+    esc(remarkText(s.uid, s.nickname || String(s.uid).slice(0, 8))) +
     '（' + (s.realm === 'global' ? '国际版' : '国内版') + (s.disabled ? '·停用' : '') + '）</option>').join('');
   const box = document.createElement('div');
   box.setAttribute('data-test-pick', '1');
@@ -1931,7 +1935,7 @@ async function loadSysLogs() {
       const lvl = logLevel(e.text);
       const t = e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
       const ch = logCh === 'all' ? '<i class="lch c-' + esc(e.ch) + '">' + ({ task: '任务', chat: '对话', sys: '系统' }[e.ch] || e.ch) + '</i>' : '';
-      return '<span class="ln' + lvl + '">' + ch + esc(t + ' ' + e.text) + '</span>';
+      return '<span class="ln' + lvl + '">' + ch + esc(t + ' ' + remarkSysLog(e.text)) + '</span>';
     }).join('')
     : '<span style="color:var(--ink-3)">暂无日志</span>');
   if (logPin && atEnd) box.scrollTop = box.scrollHeight;
@@ -1963,7 +1967,7 @@ function renderErrorSummary(d) {
   const show = hideRead ? rows.filter(r => !isRead(r)) : rows;
   $('errBody').innerHTML = show.length ? show.map(r =>
     '<tr class="' + (isRead(r) ? 'is-read ' : '') + (r.sev === 'bad' ? 'lv-e' : r.sev === 'warn' ? 'lv-w' : '') + '">' +
-    '<td>' + esc(r.account || '—') + '</td>' +
+    '<td>' + esc(remarkLabel(r.account || '—')) + '</td>' +
     '<td>' + esc(r.kind) + '</td>' +
     '<td>' + esc(r.code || '—') + '</td>' +
     '<td>' + esc(r.model || '—') + '</td>' +
@@ -2048,7 +2052,7 @@ function renderCreditHistory(d) {
   setHTML(body, entries.length
     ? entries.map(e => '<tr>' +
       '<td>' + esc(creditTimeText(e)) + '</td>' +
-      '<td>' + esc(creditAccountText(e)) + '</td>' +
+      '<td>' + remarkName(e && e.uid, esc(creditAccountText(e))) + '</td>' +
       '<td class="num">' + esc(creditDeltaText(e && e.delta)) + '</td>' +
       '<td class="num">' + esc(creditBalanceText(e)) + '</td>' +
       '<td>' + esc(creditDescText(e)) + '</td>' +
@@ -2208,7 +2212,7 @@ function requestLogText(e) {
     String(e && e.status || '—') + ' ' + (outcomeLabel[e && e.outcome] || (e && e.outcome) || '—'),
     e && e.model || '—',
     (e && e.model_eff && e.model_eff !== e.model) ? '⤳ ' + e.model_eff : '',
-    e && e.account || '—',
+    remarkLabel(e && e.account) || e && e.account || '—',
     e && e.client_ip || '—',
     e && e.user_agent || '—',
     fmtMs(e && e.duration_ms),
@@ -2658,7 +2662,7 @@ async function pollLogin() {
       $('addReady').hidden = true;
       $('addDone').hidden = false;
       const warn = r.balance_error ? '；但余额校验失败：' + r.balance_error + '（若持续 401，请在浏览器退出腾讯账号后重登）' : '';
-      $('addDone').textContent = '已添加 ' + (r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中' + warn;
+      $('addDone').textContent = '已添加 ' + remarkText(r.uid, r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中' + warn;
       invalidatePackages(); // 凭据换新：缓存里的旧 401 行必须作废
       setTimeout(() => { closeAdd(); loadOverview(true); }, 1600);
     }
@@ -2718,7 +2722,7 @@ $('btnAddApiKey').onclick = async () => {
       }),
     });
     $('apiKeyDone').hidden = false;
-    $('apiKeyDone').textContent = '已添加 ' + (r.nickname || r.uid) + '（API Key 账号），账号已载入池中';
+    $('apiKeyDone').textContent = '已添加 ' + remarkText(r.uid, r.nickname || r.uid) + '（API Key 账号），账号已载入池中';
     $('apiKeyInput').value = '';
     setTimeout(() => { closeAdd(); loadOverview(true); }, 1600);
   } catch (e) {
@@ -2871,11 +2875,11 @@ function refreshVisible() {
   if (view === 'accounts') {
     loadOverview(true);
   }
-  else if (view === 'logs') loadLogs();
+  else if (view === 'logs') { loadOverview(true); loadLogs(); }
   else if (view === 'proxies') loadProxies(true);
-  else if (view === 'taskscenter') reattachQueueView();
+  else if (view === 'taskscenter') { loadOverview(true); reattachQueueView(); }
   // 模型限流映射页的数字是实时额度，同样只在它可见时刷；quiet=true 保住上一屏。
-  else if (view === 'modellimits') loadModelLimits(true);
+  else if (view === 'modellimits') { loadOverview(true); loadModelLimits(true); }
 }
 // startPolling（重）建轮询定时器。间隔取 pollIntervalMs（服务端配置可调）；
 // pollAutoRefresh=false（配置为负）时不开表——只在用户手动操作时更新。
@@ -3008,7 +3012,10 @@ function openTasks(uid) {
   $('taskJobView').hidden = true;
   $('btnTaskAutoAll').disabled = false;
   $('btnTaskAutoAll').textContent = '后台完成可自动任务';
-  $('taskWho').textContent = uid.slice(0, 16);
+  {
+    const a = ((overviewData && overviewData.accounts) || []).find(s => s.uid === uid);
+    $('taskWho').textContent = remarkText(uid, (a && a.nickname) || uid.slice(0, 16));
+  }
   $('taskVeil').classList.add('on');
   $('btnTaskReload').hidden = false;
   loadTasks();
@@ -3211,7 +3218,7 @@ function renderLiveTasks(d) {
     cnt: a.error ? '查询失败' : ((a.pending || 0) + ' 待办 · ' + (a.claimable || 0) + ' 可领 · ' + (a.claimed || 0) + ' 已领'),
     tip: a.error || '',
     rows: a.error
-      ? [{ code: '(账号)', title: a.nickname || String(a.uid).slice(0, 8), status: 'error', message: a.error }]
+      ? [{ code: '(账号)', title: remarkText(a.uid, a.nickname || String(a.uid).slice(0, 8)), status: 'error', message: a.error }]
       : (a.tasks || []).map(liveTaskRow),
   }));
   if (!groups.length) {
@@ -3224,7 +3231,7 @@ function renderLiveTasks(d) {
   }
   empty.style.display = 'none';
   list.innerHTML = groups.map(g =>
-    '<div class="qgroup" title="' + esc(g.tip) + '"><header><span class="nm">' + esc(g.nick) + '</span>' +
+    '<div class="qgroup" title="' + esc(g.tip) + '"><header><span class="nm">' + remarkName(g.uid, esc(g.nick || String(g.uid).slice(0, 8))) + '</span>' +
     '<span class="cnt">' + esc(g.cnt) + '</span><span class="grow"></span>' +
     '<button class="xs" data-live-uid="' + esc(g.uid) + '">打开任务</button></header>' +
     g.rows.map(qrowHTML).join('') + '</div>').join('');
@@ -3506,7 +3513,7 @@ function renderQueue(groups, progress, emptyTitle, emptyDesc) {
     const tasks = g.rows.filter(row => row.kind !== 'account' && row.kind !== 'job').length;
     // cnt 给后台任务用（"每日定时 · 执行中"）；扫描/队列按任务项数自己算
     const cnt = g.cnt ? g.cnt : (tasks ? tasks + ' 项任务' : '账号状态');
-    return '<div class="qgroup" title="' + esc(g.tip || '') + '"><header><span class="nm">' + esc(g.nick || g.uid.slice(0, 12)) + '</span><span class="cnt">' + esc(cnt) + '</span><span class="grow"></span>' +
+    return '<div class="qgroup" title="' + esc(g.tip || '') + '"><header><span class="nm">' + remarkName(g.uid, esc(g.nick || g.uid.slice(0, 12))) + '</span><span class="cnt">' + esc(cnt) + '</span><span class="grow"></span>' +
       '<button class="xs" data-task-uid="' + esc(g.uid) + '">查看任务</button></header>' +
       g.rows.map(qrowHTML).join('') + '</div>';
   }).join('');
@@ -4190,6 +4197,8 @@ async function warmUsageModelRates() {
 async function loadUsage() {
   const q = trangeQuery('usRange', true);
   try {
+    // 备注取自 overview 快照；深链直接进用量页时先补一次，否则备注列全空。
+    if (!overviewData) { try { await loadOverview(true); } catch (e) { /* 备注缺失不影响用量数字 */ } }
     await warmUsageModelRates();
     const d = await api('usage?' + q.toString());
     renderUsage(d);
@@ -4387,7 +4396,7 @@ function renderExpiryDistribution(list, now) {
       const color = colors.get(segment.uid) || 'var(--accent)';
       const title = segment.source + '\n' + fmtTok(segment.amount) + ' 积分\n到期时间 ' +
         pkExpiryDateTime(segment.expiresAt) + '（' + pkExpiryText(segment.expiresAt) + '）\n' +
-        segment.accountName;
+        remarkText(segment.uid, segment.accountName);
       return '<span class="pk-expiry-seg" style="--seg-color:' + color +
         ';opacity:' + pkCreditOpacity(segment.days).toFixed(5) +
         ';flex:' + Math.max(0.008, segment.amount / total).toFixed(4) +
@@ -4400,7 +4409,7 @@ function renderExpiryDistribution(list, now) {
     const detail = row.segments.map(segment => {
       const color = colors.get(segment.uid) || 'var(--accent)';
       return '<div><i style="background:' + color + '"></i><b>' + esc(fmtTok(segment.amount)) +
-        '</b><span>' + esc(segment.accountName) + ' · ' + esc(segment.source) + ' · ' +
+        '</b><span>' + remarkName(segment.uid, esc(segment.accountName)) + ' · ' + esc(segment.source) + ' · ' +
         esc(pkExpiryDateTime(segment.expiresAt)) + '</span></div>';
     }).join('');
     return '<details class="pk-expiry-row">' +
@@ -4413,7 +4422,7 @@ function renderExpiryDistribution(list, now) {
   const legend = (list || []).filter(a =>
     a && !a.error && a.uid && pkAccountSegments(a, now).some(s => s.days != null)
   ).map(a => '<span><i style="background:' + (colors.get(String(a.uid)) || 'var(--accent)') +
-    '"></i>' + esc(a.nickname || String(a.uid).slice(0, 8)) + '</span>').join('');
+    '"></i>' + remarkName(String(a.uid), esc(a.nickname || String(a.uid).slice(0, 8))) + '</span>').join('');
   const hdr = '<div class="pk-expiry-hdr"><span>剩余天数</span><span style="text-align:center">各账号该批剩余</span><b>剩余积分</b></div>';
   $('pkExpiry').innerHTML = (rows
     ? hdr + '<div class="pk-expiry-chart">' + rows + '</div>'
@@ -4493,7 +4502,7 @@ function renderPackages(d, detailLimit) {
   $('pkSummary').innerHTML = list.map(a => {
     if (a.error) {
       return '<div class="pk-card"><div class="who"><span class="nm">' +
-        esc((a.nickname || a.uid.slice(0, 8))) + '</span>' +
+        remarkName(a.uid, esc((a.nickname || a.uid.slice(0, 8)))) + '</span>' +
         '<span class="realm">' + esc(a.realm || '') + '</span></div>' +
         '<div class="err">查询失败：' + esc(a.error) + '</div></div>';
     }
@@ -4509,7 +4518,7 @@ function renderPackages(d, detailLimit) {
       (s.minCreated ? ' · 首发 ' + esc(s.minCreated.slice(5)) : '') + '</span>'
     ).join('');
     return '<div class="pk-card">' +
-      '<div class="who"><span class="nm">' + esc(a.nickname || a.uid.slice(0, 8)) + '</span>' +
+      '<div class="who"><span class="nm">' + remarkName(a.uid, esc(a.nickname || a.uid.slice(0, 8))) + '</span>' +
       '<span class="realm">' + esc(a.realm || '') + '</span></div>' +
       '<div class="big">' + fmtTok(a.remain) + '</div>' +
       '<div class="sub">共 ' + fmtTok(a.size) + ' · ' + (a.packages || []).length +
@@ -4560,7 +4569,7 @@ function renderPackages(d, detailLimit) {
         groups.used.map(p => rowOf(p, 'used')).join('')
       : '';
     return '<div class="box"><header><h3>' +
-      esc(a.nickname || a.uid.slice(0, 8)) + ' · ' + esc(a.realm || '') +
+      remarkName(a.uid, esc(a.nickname || a.uid.slice(0, 8))) + ' · ' + esc(a.realm || '') +
       '</h3><span class="grow"></span><span class="note">余额 ' + fmtTok(a.remain) +
       ' / 总额 ' + fmtTok(a.size) + ' · 可用 ' + (groups.visible.length + groups.rest.length) + ' 个包' +
       (groups.used.length ? ' / 已用完 ' + groups.used.length + ' 个' : '') +
@@ -4691,7 +4700,7 @@ function renderExpirySnapshot(d) {
       fmtTok(b.remain) + '</span>').join('');
     const more = bs.length > 4 ? '<span>等 ' + bs.length + ' 批</span>' : '';
     return '<tr' + (hidden ? ' data-exp-row="rest" hidden' : '') + '>' +
-      '<td>' + esc(a.nickname || String(a.uid || '').slice(0, 8)) + '</td>' +
+      '<td>' + remarkName(a.uid, esc(a.nickname || String(a.uid || '').slice(0, 8))) + '</td>' +
       '<td>' + head +
         (rest ? '<div class="exp-batches">' + rest + more + '</div>' : '') + '</td>' +
       '<td class="num" style="color:' + color + '">' +
@@ -5001,7 +5010,7 @@ async function loadSchoolVouchers() {
     const ok = arr.filter(a => !a.error);
     const total = ok.reduce((n, a) => n + (a.vouchers || []).length, 0);
     body.innerHTML = ok.filter(a => (a.vouchers || []).length).map(a =>
-      '<div class="vc-acct"><span class="nm">' + esc(a.nickname || a.uid) + '</span>' +
+      '<div class="vc-acct"><span class="nm">' + remarkName(a.uid, esc(a.nickname || a.uid)) + '</span>' +
       '<span>' + a.vouchers.length + ' 张</span></div>' +
       a.vouchers.map(vcCard).join('')
     ).join('') || '<div class="empty"><div class="big">🎟️</div>还没有抽到券</div>';
@@ -5009,7 +5018,7 @@ async function loadSchoolVouchers() {
     const errs = arr.filter(a => a.error);
     if (errs.length) {
       body.insertAdjacentHTML('beforeend', '<div class="note" style="color:var(--warn);margin-top:8px">查询失败：' +
-        errs.map(a => esc(a.nickname || a.uid.slice(0, 8)) + '（' + esc(a.error) + '）').join('、') + '</div>');
+        errs.map(a => remarkName(a.uid, esc(a.nickname || a.uid.slice(0, 8))) + '（' + esc(a.error) + '）').join('、') + '</div>');
     }
     body.querySelectorAll('button[data-copy]').forEach(b => b.onclick = async () => {
       try { await copyText(b.dataset.copy); toast('券码已复制', 'ok'); }
@@ -5068,114 +5077,181 @@ async function loadPackages(force) {
 // 「刷新」始终实时查：必须显式 force —— 直接 `onclick = loadPackages` 会把事件对象当真值传进去，恒等于强刷。
 if ($('btnPk')) $('btnPk').onclick = () => loadPackages(true);
 
-/* ══ 账号备注（只写本机 localStorage；账号池 / 用量两个视图共用同一份映射）══════
-   键取 uid 前 8 位——与 renderUsageDim 账号维度的 key 和积分扣除表的 uid 前缀同源，
-   三个表格因此都能直接 join。展示层只替换文本并挂 .rm-ghost 虚体，账号标识本身
-   仍由服务端下发，不写回后端；备注是纯展示层信息，不参与选号 / 计费 / 鉴权。 */
+/* ══ 账号备注（服务端 state.json；账号池 / 用量两个视图共用 overview 里的值）══════
+   备注存在服务端（与分组同一条通路），换浏览器 / 清缓存都还在。
+   展示层只替换文本并挂 .rm-ghost 虚体，账号标识本身仍由服务端下发；
+   备注是纯管理信息，不参与选号 / 计费 / 鉴权。 */
 function remarksAll() {
   if (remarksCache) return remarksCache;
   try { remarksCache = JSON.parse(localStorage.getItem(LS_REMARKS)) || {}; }
   catch (e) { remarksCache = {}; }
   return remarksCache;
 }
-function remarkKey(uid) { return String(uid == null ? '' : uid).slice(0, 8); }
+// 备注值取自服务端下发的 overviewData.accounts[].remark（完整 uid）。
 function remarkOf(uid) {
-  const k = remarkKey(uid);
-  return k ? String(remarksAll()[k] || '') : '';
+  const u = String(uid == null ? '' : uid);
+  if (!u) return '';
+  const acc = ((overviewData && overviewData.accounts) || []).find(s => s.uid === u);
+  return acc ? String(acc.remark || '') : '';
 }
 /* nameHtml 必须是已转义的 HTML；有备注时返回「备注 + 原标识（浅色虚体）」 */
 function remarkName(uid, nameHtml) {
   const r = remarkOf(uid);
   return r ? esc(r) + '<span class="rm-ghost">' + nameHtml + '</span>' : nameHtml;
 }
-// 返回是否真的落盘：localStorage 在隐私模式/配额满时会抛，吞掉就等于「界面说保存了、
-// 刷新后全没了」。调用方必须把 false 报出去。
-function storeRemarks(map) {
-  remarksCache = map;
-  try { localStorage.setItem(LS_REMARKS, JSON.stringify(map)); return true; } catch (e) { return false; }
+/* 纯文本上下文（title / toast / confirm / option / textContent）不能塞 HTML */
+function remarkText(uid, name) {
+  const r = remarkOf(uid);
+  return r ? r + ' ' + name : name;
 }
-
-/* 编辑器的行来自 overview 缓存（账号池加载过就有），另外补上「已有备注但当前列表里
-   没有」的键，避免账号被移除后备注看起来凭空消失。 */
-function remarkFormRows() {
-  // key = uid 前 8 位（备注映射的键）；uid 保留全值，分组要打真接口按完整 uid 走；
-  // inPool=false 的行是「账号已不在池里、但本机还留着备注」的孤儿，只能改备注。
-  const rows = ((overviewData && overviewData.accounts) || [])
-    .map(s => ({ key: remarkKey(s.uid), uid: s.uid, who: s.nickname || remarkKey(s.uid), group: s.group || '', inPool: true }))
-    .filter(r => r.key);
-  for (const k of Object.keys(remarksAll())) {
-    if (!rows.some(r => r.key === k)) rows.push({ key: k, uid: '', who: k, group: '', inPool: false });
+/* C 类：只拿得到「昵称(uid8)」标签，按 uid 前 8 位反查；前缀撞车或查不到就原样返回。
+   shown 可覆盖展示文本（请求记录表格只显示剥掉括号的昵称，但仍按完整标签反查）。 */
+function remarkLabel(acctLabel, shown) {
+  const label = String(acctLabel == null ? '' : acctLabel);
+  const out = shown == null ? label : String(shown);
+  const m = /^(.*)\(([^()]*)\)$/.exec(label);
+  if (!m || !m[2] || m[2].length > 8) return out;
+  const hits = ((overviewData && overviewData.accounts) || []).filter(s => String(s.uid || '').slice(0, 8) === m[2]);
+  if (hits.length !== 1) return out;
+  const r = remarkOf(hits[0].uid);
+  return r ? r + ' ' + out : out;
+}
+/* C006：日志行是「昵称(uid8)」自由文本，只按已知标签做精确子串替换（不用正则） */
+function remarkSysLog(text) {
+  let t = String(text == null ? '' : text);
+  for (const s of (overviewData && overviewData.accounts) || []) {
+    const nick = String(s.nickname || '').trim();
+    if (!nick || !s.remark) continue;
+    const label = nick + '(' + String(s.uid || '').slice(0, 8) + ')';
+    t = t.split(label).join(remarkOf(s.uid) + ' ' + label);
   }
-  return rows;
+  return t;
+}
+/* 旧版本机备注迁移：本地键是 uid 前 8 位，服务端按完整 uid 存。把前缀映射回池内
+   账号；前缀撞车（多个账号同前缀）或池里没有的，跳过不猜——宁可漏也不写到错的号上。 */
+function remarkMigrateMap(local, accounts) {
+  const byPrefix = {};
+  for (const s of accounts || []) {
+    const p = String(s.uid || '').slice(0, 8);
+    if (p) (byPrefix[p] = byPrefix[p] || []).push(s.uid);
+  }
+  const out = [];
+  for (const k of Object.keys(local || {})) {
+    const v = String(local[k] || '').trim();
+    const hits = byPrefix[k] || [];
+    if (v && hits.length === 1) out.push([hits[0], v]);
+  }
+  return out;
 }
 
-/* 分组编辑的原始值（保存时只提交真正改动过的行，避免「保存备注」顺手把几十个账号
-   的分组各打一次接口）。 */
-let remarkGroupOrig = {};
+/* 编辑器的行来自 overview 缓存（账号池加载过就有）。只列池内账号——账号移出池后
+   服务端不再下发它，本机也没有真值可改。 */
+function remarkFormRows() {
+  return ((overviewData && overviewData.accounts) || [])
+    .filter(s => s.uid)
+    .map(s => ({ uid: s.uid, who: s.nickname || s.uid, group: s.group || '', remark: s.remark || '' }));
+}
+
+/* 备注 / 分组的原始值（保存时只提交真正改动过的行，避免「保存」顺手把几十个账号
+   各打一次接口）。 */
+let remarkOrig = {};
 /* onlyUID 非空时只渲染该账号一行（账号池行内「备注」按钮走这条），避免为改一个号
    在几十行里翻找。 */
 function renderRemarkBody(onlyUID) {
   const box = $('remarkBody');
   if (!box) return;
   let rows = remarkFormRows();
-  if (onlyUID) {
-    const k = remarkKey(onlyUID);
-    rows = rows.filter(r => r.key === k);
-  }
-  remarkGroupOrig = {};
-  rows.forEach(r => { if (r.inPool) remarkGroupOrig[r.uid] = r.group; });
-  box.innerHTML = rows.length
+  if (onlyUID) rows = rows.filter(r => r.uid === onlyUID);
+  remarkOrig = {};
+  rows.forEach(r => { remarkOrig[r.uid] = { remark: r.remark, group: r.group }; });
+  // 旧版本机备注（uid 前 8 位）只在用户点按钮后逐条上传，不自动写服务端。
+  const pending = remarkMigrateMap(remarksAll(), (overviewData && overviewData.accounts) || []);
+  box.innerHTML = (rows.length
     ? rows.map(r => '<div class="rm-row"><span class="rm-who" title="' + esc(r.who) + '">' + esc(r.who) + '</span>' +
-        '<input type="text" data-uid="' + esc(r.key) + '" value="' + esc(remarksAll()[r.key] || '') + '" placeholder="备注（留空即清除）" maxlength="24">' +
-        (r.inPool
-          ? '<input type="text" data-guid="' + esc(r.uid) + '" value="' + esc(r.group) + '" placeholder="分组（留空即未分组）" maxlength="24">'
-          : '<input type="text" value="（账号已不在池里）" disabled>') +
+        '<input type="text" data-uid="' + esc(r.uid) + '" value="' + esc(r.remark) + '" placeholder="备注（留空即清除）" maxlength="24">' +
+        '<input type="text" data-guid="' + esc(r.uid) + '" value="' + esc(r.group) + '" placeholder="分组（留空即未分组）" maxlength="24">' +
         '</div>').join('')
-    : '<div class="empty">暂无账号：先在「账号池」加载一次账号列表。</div>';
+    : '<div class="empty">暂无账号：先在「账号池」加载一次账号列表。</div>') +
+    (pending.length
+      ? '<div class="rm-row"><span class="rm-who">本机旧备注</span>' +
+        '<button class="xs" data-rmigrate="1" type="button">把 ' + pending.length + ' 条本机旧备注上传到服务端</button></div>'
+      : '');
+  const mb = box.querySelector('[data-rmigrate]');
+  if (mb) mb.onclick = migrateLocalRemarks;
 }
 function openRemarks(onlyUID) {
   renderRemarkBody(typeof onlyUID === 'string' ? onlyUID : '');
   if ($('remarkVeil')) $('remarkVeil').classList.add('on');
 }
 function closeRemarks() { if ($('remarkVeil')) $('remarkVeil').classList.remove('on'); }
+/* 保存后重拉 overview（备注/分组都在它里面），用量视图再按新数据重渲染。 */
+async function reloadRemarkViews() {
+  try { await loadOverview(true); } catch (e) { /* 拉取失败保持旧画面，保存结果由 toast 报 */ }
+  if (view === 'usage' && usageData) renderUsage(usageData);
+}
+async function postRemarks(pairs) {
+  let ok = 0;
+  const bad = [];
+  for (const [uid, remark] of pairs) {
+    try { await api('accounts/' + encodeURIComponent(uid) + '/remark', { method: 'POST', body: JSON.stringify({ remark }) }); ok++; }
+    catch (e) { bad.push(remarkText(uid, uid.slice(0, 8)) + '：' + e.message); }
+  }
+  return { ok, bad };
+}
+async function migrateLocalRemarks() {
+  const pending = remarkMigrateMap(remarksAll(), (overviewData && overviewData.accounts) || []);
+  if (!pending.length) return;
+  const { ok, bad } = await postRemarks(pending);
+  // 全部成功才清本地键；部分失败保留，重试只会覆盖同值，无副作用。
+  if (!bad.length) {
+    try { localStorage.removeItem(LS_REMARKS); } catch (e) { /* 删不掉就下次再传，幂等 */ }
+    remarksCache = {};
+  }
+  await reloadRemarkViews();
+  renderRemarkBody('');
+  toast(bad.length
+    ? '本机备注已上传 ' + ok + ' 条，失败 ' + bad.length + ' 条（' + bad[0] + '）'
+    : '本机备注已全部上传到服务端（' + ok + ' 条）', bad.length ? 'err' : 'ok');
+}
 async function saveRemarkForm() {
-  // 在现有映射上合并：单账号编辑器里只有一行，整体替换会把其它号的备注全清掉。
-  const map = Object.assign({}, remarksAll());
-  document.querySelectorAll('#remarkBody input[data-uid]').forEach(inp => {
-    const k = inp.getAttribute('data-uid'), v = inp.value.trim();
-    if (v) map[k] = v;
-    else delete map[k];
-  });
-  const saved = storeRemarks(map);
-  // 分组是服务端字段：只提交真正改动过的行，其余账号不发请求。
+  // 备注与分组都是服务端字段：只提交真正改动过的行，其余账号不发请求。
   const changed = [];
+  document.querySelectorAll('#remarkBody input[data-uid]').forEach(inp => {
+    const uid = inp.getAttribute('data-uid'), v = inp.value.trim();
+    if (((remarkOrig[uid] || {}).remark || '') !== v) changed.push([uid, 'remark', { remark: v }]);
+  });
   document.querySelectorAll('#remarkBody input[data-guid]').forEach(inp => {
     const uid = inp.getAttribute('data-guid'), v = inp.value.trim();
-    if ((remarkGroupOrig[uid] || '') !== v) changed.push([uid, v]);
+    if (((remarkOrig[uid] || {}).group || '') !== v) changed.push([uid, 'group', { group: v }]);
   });
   closeRemarks();
   let ok = 0;
   const bad = [];
-  for (const [uid, group] of changed) {
-    try { await api('accounts/' + encodeURIComponent(uid) + '/group', { method: 'POST', body: JSON.stringify({ group }) }); ok++; }
-    catch (e) { bad.push(uid.slice(0, 8) + '：' + e.message); }
+  for (const [uid, kind, body] of changed) {
+    try { await api('accounts/' + encodeURIComponent(uid) + '/' + kind, { method: 'POST', body: JSON.stringify(body) }); ok++; }
+    catch (e) { bad.push(remarkText(uid, uid.slice(0, 8)) + '：' + e.message); }
   }
-  if (view === 'accounts') loadOverview(true);
-  else if (view === 'usage' && usageData) renderUsage(usageData);
-  if (changed.length) {
-    const head = bad.length
-      ? '分组已更新 ' + ok + ' 个，失败 ' + bad.length + ' 个（' + bad[0] + '）'
-      : '分组已更新 ' + ok + ' 个';
-    toast(head + (saved ? '' : '；备注未能写入浏览器存储（隐私模式或空间已满），刷新后会丢失'), bad.length || !saved ? 'err' : 'ok');
-  } else {
-    toast(saved ? '备注已保存（仅本机浏览器）' : '备注未能写入浏览器存储（隐私模式或空间已满），刷新后会丢失', saved ? '' : 'err');
-  }
+  await reloadRemarkViews();
+  if (!changed.length) { toast('没有改动'); return; }
+  const head = bad.length
+    ? '已更新 ' + ok + ' 项，失败 ' + bad.length + ' 项（' + bad[0] + '）'
+    : '已更新 ' + ok + ' 项';
+  toast(head, bad.length ? 'err' : 'ok');
 }
 if ($('btnRemarks')) $('btnRemarks').onclick = () => openRemarks('');
 if ($('btnRemarkClose')) $('btnRemarkClose').onclick = closeRemarks;
-if ($('btnRemarkClear')) $('btnRemarkClear').onclick = () => {
-  if (!storeRemarks({})) toast('清空未能写入浏览器存储，刷新后备注会回来', 'err');
-  renderRemarkBody();
+if ($('btnRemarkClear')) $('btnRemarkClear').onclick = async () => {
+  const rows = ((overviewData && overviewData.accounts) || []).filter(s => s.uid && s.remark);
+  if (!rows.length) { toast('当前没有备注可清空'); return; }
+  const names = rows.slice(0, 5).map(s => remarkText(s.uid, s.nickname || String(s.uid).slice(0, 8))).join('、');
+  if (!confirm('将清空服务端 ' + rows.length + ' 个账号的备注：' + names +
+    (rows.length > 5 ? ' 等' : '') + '。确认？')) return;
+  const { ok, bad } = await postRemarks(rows.map(s => [s.uid, '']));
+  await reloadRemarkViews();
+  renderRemarkBody('');
+  toast(bad.length
+    ? '已清空 ' + ok + ' 个，失败 ' + bad.length + ' 个（' + bad[0] + '）'
+    : '已清空 ' + ok + ' 个账号的备注', bad.length ? 'err' : 'ok');
 };
 if ($('btnRemarkSave')) $('btnRemarkSave').onclick = saveRemarkForm;
 
@@ -5367,7 +5443,7 @@ function renderBalanceChart(series) {
       const sig = prev && Math.abs(delta) >= markMin;
       const up = delta > 0;
       const when = new Date(p.t).toLocaleString('zh-CN', { hour12: false });
-      const head = (s.name || s.uid.slice(0, 8)) + '  ' + when + (p.g ? '（日粒度）' : '');
+      const head = remarkText(s.uid, s.name || s.uid.slice(0, 8)) + '  ' + when + (p.g ? '（日粒度）' : '');
       const tip = head + '\n余额 ' + fmtNum(p.c) +
         (prev ? '\n较上一点 ' + (delta > 0 ? '+' : '') + fmtNum(delta) : '');
       if (sig) {
@@ -5385,7 +5461,7 @@ function renderBalanceChart(series) {
     });
     const last = pts[pts.length - 1];          // 末点加大命中圈，便于悬停
     out += '<circle cx="' + last.x.toFixed(1) + '" cy="' + last.y.toFixed(1) + '" r="9" fill="transparent">' +
-      '<title>' + esc(s.name || s.uid.slice(0, 8)) + '  当前 ' + fmtNum(last.c) + '</title></circle>';
+      '<title>' + esc(remarkText(s.uid, s.name || s.uid.slice(0, 8))) + '  当前 ' + fmtNum(last.c) + '</title></circle>';
   });
   out += '</svg>';
   host.innerHTML = out;
@@ -5396,7 +5472,7 @@ function renderBalanceChart(series) {
   if (lg) lg.innerHTML = rows.map((s, i) => {
     const nm = s.name || s.uid.slice(0, 8);
     return '<i class="sw" style="background:' + BH_COLORS[i % BH_COLORS.length] + '"></i>' +
-      '<span class="lg-name" title="' + esc(nm) + '">' + esc(nm) + '</span>';
+      '<span class="lg-name" title="' + esc(remarkText(s.uid, nm)) + '">' + remarkName(s.uid, esc(nm)) + '</span>';
   }).join(' ');
 }
 /* renderDailyBars 画「每日变化」分组柱状图：x = 日期，每账号一根。
@@ -5512,7 +5588,7 @@ function renderDailyBars(series) {
       const incomplete = fullMap.get(s.uid + '|' + day);
       // <title> 必须挂在柱子自己身上：作为 <svg> 根的直接子节点时浏览器把它当整图
       // 说明，于是**所有柱子共用第一条**（issue #289；token 图同理，见 renderUsageChart）。
-      const tip = '<title>' + esc(s.name || s.uid.slice(0, 8)) + '  ' + esc(day) + '\n' +
+      const tip = '<title>' + esc(remarkText(s.uid, s.name || s.uid.slice(0, 8))) + '  ' + esc(day) + '\n' +
         (v > 0 ? '+' : '') + fmtNum(v) + (incomplete ? '\n⚠️ 该日采样不完整（当天未结束或中途启用）' : '') + '</title>';
       // 零值画一条中性底痕（与 buka 规范一致：0 值也要可见）
       if (v === 0) {
@@ -5554,7 +5630,7 @@ function renderDailyBars(series) {
     '<span class="lg-key"><i class="sw" style="background:var(--bad)"></i>净减</span>' +
     '<span class="lg-sep"></span>' +
     '<span class="lg-order">组内左→右：' +
-    series.map((s, i) => (i + 1) + '. ' + esc(s.name || s.uid.slice(0, 8))).join('　') +
+    series.map((s, i) => (i + 1) + '. ' + remarkName(s.uid, esc(s.name || s.uid.slice(0, 8)))).join('　') +
     '</span>';
 }
 /* 取某账号的「今日/昨日」变化（用于表格列）。 */
@@ -5795,8 +5871,8 @@ async function loadBalance() {
           : a.paused ? '<span class="tag warn" style="margin-left:6px">暂停选号</span>'
           : '';
         const nm = s.name || s.uid.slice(0, 8);
-        const tip = a && a.reason ? nm + ' · ' + a.reason : nm;
-        return '<td title="' + esc(tip) + '">' + esc(nm) + mark + '</td>';
+        const tip = a && a.reason ? remarkText(s.uid, nm) + ' · ' + a.reason : remarkText(s.uid, nm);
+        return '<td title="' + esc(tip) + '">' + remarkName(s.uid, esc(nm)) + mark + '</td>';
       })() +
       '<td class="num">' + fmtNum(s.current) + '</td>' +
       '<td class="num">' + fmtNum(s.min) + '</td>' +
@@ -6043,7 +6119,7 @@ function populateEventFilterOptions(list) {
   setHTML(modelSel, mOpt);
 
   let aOpt = '<option value="">全部 (' + accts.size + ')</option>';
-  accts.forEach(a => aOpt += '<option value="' + esc(a) + '"' + (a === currAcct ? ' selected' : '') + '>' + esc(a) + '</option>');
+  accts.forEach(a => aOpt += '<option value="' + esc(a) + '"' + (a === currAcct ? ' selected' : '') + '>' + esc(remarkLabel(a)) + '</option>');
   setHTML(acctSel, aOpt);
 }
 
@@ -6133,7 +6209,7 @@ function renderEventTable() {
 
     return '<tr data-ev="' + i + '"' + (e.context ? ' title="点击查看请求上下文"' : '') + '>' +
       '<td class="time-cell"><div class="t-time">' + esc(tStr) + '</div><div class="t-date">' + esc(dStr) + '</div></td>' +
-      '<td><div class="acct-cell"><span class="acct-icon"></span><span title="' + esc(acctRaw) + '">' + esc(acctClean) + '</span></div></td>' +
+      '<td><div class="acct-cell"><span class="acct-icon"></span><span title="' + esc(remarkLabel(acctRaw)) + '">' + esc(remarkLabel(acctRaw, acctClean)) + '</span></div></td>' +
       '<td class="model-cell"><div class="m-name">' + esc(mName) + realmTag + '</div></td>' +
       '<td>' + eventEffortPill(effort, effortReq, hasEffortReq) + '</td>' +
       '<td>' + resTag + '</td>' +
@@ -6789,7 +6865,7 @@ async function saveAccPick() {
 function openAccRuleDlg(uid) {
   mrAccUid = uid;
   const s = ((overviewData && overviewData.accounts) || []).find(x => x.uid === uid) || {};
-  $('accRuleTitle').textContent = '配置规则 · ' + (s.nickname || String(uid).slice(0, 16));
+  $('accRuleTitle').textContent = '配置规则 · ' + remarkText(uid, s.nickname || String(uid).slice(0, 16));
   $('accRuleVeil').classList.add('on');
   renderAccRulePick();
 }
@@ -7153,8 +7229,8 @@ function limitDetailHtml(row, showAll) {
     const accReset = mrlClockLabel(acc.quota_reset_at);
     const usedCredit = Number(acc.credit_samples || 0) > 0 ? fmtCredit(acc.credits) : '—';
     return '<tr>' +
-      '<td>' + esc(String(acc.uid || '')) +
-        (acc.nickname ? ' <span class="ml-dim">' + esc(String(acc.nickname)) + '</span>' : '') + routable + '</td>' +
+      '<td>' + remarkName(acc.uid, esc(String(acc.uid || '')) +
+        (acc.nickname ? ' ' + esc(String(acc.nickname)) : '')) + routable + '</td>' +
       '<td class="num">' + esc(formatTokenCount(acc.tokens)) + '</td>' +
       '<td class="num">' + esc(formatTokenCount(acc.remaining_tokens)) + '</td>' +
       '<td class="num">' + mrlPctRaw(acc.pct).toFixed(1) + '%</td>' +
@@ -8147,7 +8223,7 @@ function renderQuotaScan(d) {
   tb.innerHTML = rows.map(r => {
     const [tag, why] = qsState(r);
     return '<tr>' +
-      '<td><code>' + esc(String(r.uid || '').slice(0, 12)) + '</code></td>' +
+      '<td><code>' + remarkName(r.uid, esc(String(r.uid || '').slice(0, 12))) + '</code></td>' +
       '<td>' + esc(r.model || '') + '</td>' +
       '<td>' + esc(r.realm || '—') + '</td>' +
       '<td>' + tag + '</td>' +

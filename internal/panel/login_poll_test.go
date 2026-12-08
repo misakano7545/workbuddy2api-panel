@@ -38,6 +38,7 @@ const ctx = {
   Math, Number, String, JSON, encodeURIComponent, console,
   $: el,
   esc: (s) => String(s == null ? '' : s),
+  remarkText: (uid, name) => name,
   setInterval: () => 42,
   clearInterval: () => {},
   setTimeout: () => {},

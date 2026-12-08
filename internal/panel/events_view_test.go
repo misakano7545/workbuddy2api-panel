@@ -37,6 +37,7 @@ function makeCtx(apiImpl) {
   const ctx = {
     rawEventsData: [],
     esc: (x) => String(x == null ? '' : x),
+    remarkLabel: x => x,
     $: el,
     setHTML: (node, html) => { node.innerHTML = html; },
     api: apiImpl,

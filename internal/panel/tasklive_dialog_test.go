@@ -23,6 +23,7 @@ const ctx = {
   console, Promise, Object, Array, String, Number, Map, encodeURIComponent, document: doc,
   $: id => { if (!nodes.has(id)) nodes.set(id, {textContent: '', innerHTML: '', hidden: false, classList: {add(){}, remove(){}}, addEventListener(){}}); return nodes.get(id); },
   api: () => Promise.resolve({job: null}), toast(){}, esc: String, qrowHTML: () => '', ago: () => '', view: 'accounts',
+  remarkText: (uid, name) => name, overviewData: null,
   loadTasks: silent => loads.push(!!silent),
   setInterval: fn => { timers.push(fn); return timers.length; }, clearInterval(){},
 };
