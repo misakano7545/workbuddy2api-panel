@@ -531,8 +531,17 @@ type Config struct {
 	} `json:"upstash"`
 
 	Pool struct {
-		MaxInFlight        int    `json:"max_in_flight"`        // 单账号最大在途请求数，0 = 不限
-		MaxInFlightGlobal  int    `json:"max_in_flight_global"` // global 域单账号在途上限（WAF 风控紧域压低并发），0 = 回落默认 2
+		MaxInFlight       int `json:"max_in_flight"`        // 单账号最大在途请求数，0 = 不限
+		MaxInFlightGlobal int `json:"max_in_flight_global"` // global 域单账号在途上限（WAF 风控紧域压低并发），0 = 回落默认 2
+		// MinDispatchInterval 同一账号两次出站的最小间隔（Go 时长，如 "300ms"）；
+		// 空 / "0" = 关闭（默认）。只约束出站起点，不约束流式响应时长。
+		MinDispatchInterval string `json:"min_dispatch_interval"`
+		// MinDispatchJitter 在上面的间隔上叠加的随机抖动上限（Go 时长，"0" = 无抖动）。
+		// 每次出站重新抽 [0, jitter]，避免固定节拍被上游风控识别。
+		MinDispatchJitter string `json:"min_dispatch_jitter"`
+		// DispatchMaxWait 单次出站最多排队多久（Go 时长）；超过即放弃节拍直接出站。
+		// 空 = 默认 "2s"；"0" = 不限（不建议：高并发下会排成长队）。
+		DispatchMaxWait    string `json:"dispatch_max_wait"`
 		BreakerThreshold   int    `json:"breaker_threshold"`    // 连续失败次数触发熔断，默认 3
 		BreakerCooldown    string `json:"breaker_cooldown"`     // 基础熔断时长，默认 "30m"
 		BreakerCooldownMax string `json:"breaker_cooldown_max"` // 指数退避封顶，默认 "6h"
@@ -704,6 +713,11 @@ type Config struct {
 	CostExploreIntervalDur time.Duration `json:"-"`
 	// BalanceWindowDur 解析后的窗口用量调度窗口（issue #112）；0 = 关停。
 	BalanceWindowDur time.Duration `json:"-"`
+	// MinDispatchIntervalDur / MinDispatchJitterDur / DispatchMaxWaitDur 解析后的
+	// 账号级出站节拍（gap / 抖动上限 / 单次排队上限）。
+	MinDispatchIntervalDur time.Duration `json:"-"`
+	MinDispatchJitterDur   time.Duration `json:"-"`
+	DispatchMaxWaitDur     time.Duration `json:"-"`
 	// ServerReadTimeoutDur 解析后的入站请求读取上限（issue #100）；0 = 不限制。
 	ServerReadTimeoutDur time.Duration `json:"-"`
 	// HeadKeepaliveDur 解析后的首帧心跳间隔（缺省 1.5s，0 = 关闭）。
@@ -981,6 +995,11 @@ func Default() *Config {
 	// P1-1）；0/负数 normalize 回落默认（与 max_in_flight 的 0=不限语义不同，分档键
 	// 的 0 没有合理语义，回退分档默认最稳）。
 	c.Pool.MaxInFlightGlobal = 2
+	// 出站节拍缺省关闭：不配就与改动前完全一致。
+	c.Pool.MinDispatchInterval = "0"
+	c.Pool.MinDispatchJitter = "0"
+	// 排队上限缺省 2s：开了节拍也不会把请求排成黑洞。
+	c.Pool.DispatchMaxWait = "2s"
 	c.Pool.BreakerThreshold = 3
 	c.Pool.BreakerCooldown = "30m"
 	c.Pool.BreakerCooldownMax = "6h"
@@ -1556,6 +1575,47 @@ func (c *Config) normalize() error {
 	}
 	if c.DegradeCooldownMaxD, err = time.ParseDuration(c.Pool.DegradeCooldownMax); err != nil {
 		return fmt.Errorf("pool.degrade_cooldown_max: %w", err)
+	}
+	// 账号级出站节拍：空值回默认，负值钳 0（0 = 关闭/不限），上限 60s 报错——
+	// 节拍是整形不是停摆，配成分钟级只会让池子看起来挂了。
+	if c.Pool.MinDispatchInterval == "" {
+		c.Pool.MinDispatchInterval = "0"
+	}
+	if c.MinDispatchIntervalDur, err = time.ParseDuration(c.Pool.MinDispatchInterval); err != nil {
+		return fmt.Errorf("pool.min_dispatch_interval: %w", err)
+	}
+	if c.MinDispatchIntervalDur < 0 {
+		c.MinDispatchIntervalDur = 0
+		c.Pool.MinDispatchInterval = "0"
+	}
+	if c.MinDispatchIntervalDur > 60*time.Second {
+		return fmt.Errorf("pool.min_dispatch_interval: %q 超过 60s（节拍不是停摆）", c.Pool.MinDispatchInterval)
+	}
+	if c.Pool.MinDispatchJitter == "" {
+		c.Pool.MinDispatchJitter = "0"
+	}
+	if c.MinDispatchJitterDur, err = time.ParseDuration(c.Pool.MinDispatchJitter); err != nil {
+		return fmt.Errorf("pool.min_dispatch_jitter: %w", err)
+	}
+	if c.MinDispatchJitterDur < 0 {
+		c.MinDispatchJitterDur = 0
+		c.Pool.MinDispatchJitter = "0"
+	}
+	if c.MinDispatchJitterDur > 60*time.Second {
+		return fmt.Errorf("pool.min_dispatch_jitter: %q 超过 60s", c.Pool.MinDispatchJitter)
+	}
+	if c.Pool.DispatchMaxWait == "" {
+		c.Pool.DispatchMaxWait = "2s"
+	}
+	if c.DispatchMaxWaitDur, err = time.ParseDuration(c.Pool.DispatchMaxWait); err != nil {
+		return fmt.Errorf("pool.dispatch_max_wait: %w", err)
+	}
+	if c.DispatchMaxWaitDur < 0 {
+		c.DispatchMaxWaitDur = 0
+		c.Pool.DispatchMaxWait = "0"
+	}
+	if c.DispatchMaxWaitDur > 60*time.Second {
+		return fmt.Errorf("pool.dispatch_max_wait: %q 超过 60s", c.Pool.DispatchMaxWait)
 	}
 	if c.SessionTTL, err = time.ParseDuration(c.SessionSticky.TTL); err != nil {
 		return fmt.Errorf("session_sticky.ttl: %w", err)

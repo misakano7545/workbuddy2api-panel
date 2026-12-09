@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -2418,5 +2419,124 @@ func TestStatusExposesRenewDead(t *testing.T) {
 	p.ClearSessionDead("u1")
 	if st, _ := p.Status("u1"); st.RenewDead {
 		t.Error("ClearSessionDead 后 RenewDead 仍为 true")
+	}
+}
+
+// newDispatchPool 建一个只含指定 uid 的池（出站节拍测试用）。
+func newDispatchPool(t *testing.T, uids ...string) *Pool {
+	t.Helper()
+	p := New("")
+	for _, uid := range uids {
+		p.Add(&auth.Auth{UID: uid})
+	}
+	return p
+}
+
+// dispatchEntry 取出 uid 的运行态条目（读 p.byUID 需要在 p.mu 下）。
+func dispatchEntry(t *testing.T, p *Pool, uid string) *entry {
+	t.Helper()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		t.Fatalf("uid %q not in pool", uid)
+	}
+	return e
+}
+
+// noJitter 固定抖动为 0（注入确定性随机源用）。
+func noJitter(int64) int64 { return 0 }
+
+// 同一账号：第一次立即出站，间隔内出站要等剩余时间，间隔外立即。
+func TestReserveDispatchSpacesSameAccount(t *testing.T) {
+	p := newDispatchPool(t, "u1")
+	p.SetDispatchGate(100*time.Millisecond, 0, 0)
+	e := dispatchEntry(t, p, "u1")
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+	if w := p.reserveDispatch(e, t0, p.dispatch, noJitter); w != 0 {
+		t.Fatalf("首次出站不该等，got %v", w)
+	}
+	if w := p.reserveDispatch(e, t0.Add(30*time.Millisecond), p.dispatch, noJitter); w != 70*time.Millisecond {
+		t.Fatalf("间隔内出站应等 70ms，got %v", w)
+	}
+	if w := p.reserveDispatch(e, t0.Add(200*time.Millisecond), p.dispatch, noJitter); w != 0 {
+		t.Fatalf("槽位到点后不该等，got %v", w)
+	}
+	if w := p.reserveDispatch(e, t0.Add(250*time.Millisecond), p.dispatch, noJitter); w != 50*time.Millisecond {
+		t.Fatalf("下一槽位前应等 50ms，got %v", w)
+	}
+}
+
+// 节拍按账号隔离：一个号在等，另一个号不受影响。
+func TestReserveDispatchPerAccount(t *testing.T) {
+	p := newDispatchPool(t, "u1", "u2")
+	p.SetDispatchGate(100*time.Millisecond, 0, 0)
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	p.reserveDispatch(dispatchEntry(t, p, "u1"), t0, p.dispatch, noJitter)
+	if w := p.reserveDispatch(dispatchEntry(t, p, "u2"), t0, p.dispatch, noJitter); w != 0 {
+		t.Fatalf("另一个账号不该被 u1 的节拍拖住，got %v", w)
+	}
+}
+
+// 抖动含端点：注入最大随机值时应等到 gap+jitter。
+func TestReserveDispatchJitterUpperBound(t *testing.T) {
+	p := newDispatchPool(t, "u1")
+	p.SetDispatchGate(100*time.Millisecond, 50*time.Millisecond, 0)
+	maxJitter := func(n int64) int64 { return n - 1 }
+	e := dispatchEntry(t, p, "u1")
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	p.reserveDispatch(e, t0, p.dispatch, maxJitter)
+	if w := p.reserveDispatch(e, t0, p.dispatch, maxJitter); w != 150*time.Millisecond {
+		t.Fatalf("gap+jitter 应等 150ms，got %v", w)
+	}
+}
+
+// 排队超过 dispatch_max_wait：放弃预约立即出站，并从 now 重新起算，
+// 不让后续请求继续排在已经作废的槽位后面。
+func TestReserveDispatchMaxWaitBypass(t *testing.T) {
+	p := newDispatchPool(t, "u1")
+	p.SetDispatchGate(100*time.Millisecond, 0, 50*time.Millisecond)
+	e := dispatchEntry(t, p, "u1")
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+	p.reserveDispatch(e, t0, p.dispatch, noJitter) // dispatchAt = t0+100
+	if w := p.reserveDispatch(e, t0.Add(10*time.Millisecond), p.dispatch, noJitter); w != 0 {
+		t.Fatalf("超出排队上限应直接出站，got %v", w)
+	}
+	if want := t0.Add(110 * time.Millisecond); !e.dispatchAt.Equal(want) {
+		t.Fatalf("跳过槽位后 dispatchAt=%v want %v（应从 now 重新起算）", e.dispatchAt, want)
+	}
+}
+
+// 关闭 / 未知 uid 走快路径：不预约、不等待。
+func TestDispatchWaitFastPaths(t *testing.T) {
+	p := newDispatchPool(t, "u1")
+	if d := p.DispatchWait(nil, "u1"); d != 0 {
+		t.Fatalf("gap/jitter 均 0 时不该等，got %v", d)
+	}
+	p.SetDispatchGate(time.Hour, 0, 0)
+	if d := p.DispatchWait(context.Background(), "nope"); d != 0 {
+		t.Fatalf("未知 uid 不该等，got %v", d)
+	}
+	if d := p.DispatchWait(context.Background(), ""); d != 0 {
+		t.Fatalf("空 uid 不该等，got %v", d)
+	}
+}
+
+// ctx 取消立即返回：客户端已断连，不继续排队（槽位不回收，最坏浪费一个间隔）。
+func TestDispatchWaitRespectsCancel(t *testing.T) {
+	p := newDispatchPool(t, "u1")
+	p.SetDispatchGate(time.Hour, 0, 0)
+	p.DispatchWait(context.Background(), "u1") // 领走第一个槽位
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	d := p.DispatchWait(ctx, "u1")
+	if d > 2*time.Second {
+		t.Fatalf("ctx 已取消应立即返回，等了 %v", d)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("ctx 已取消应立即返回，实际耗时 %v", elapsed)
 	}
 }

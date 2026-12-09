@@ -980,6 +980,12 @@ type Client struct {
 	// IdleTimeout 聊天 SSE 流中空闲超时；<=0 表示禁用空闲监控。
 	IdleTimeout time.Duration
 
+	// BeforeDispatch 出站节拍钩子：真正发出请求前按账号 uid 调用一次（main 注入
+	// pool.DispatchWait）。nil = 不节流；实现必须尊重 ctx 且不得 panic。
+	// 返回实际等待时长，调用方忽略（仅供诊断）。挂在 do() 上，因此一次覆盖全部
+	// 账号感知出站点。
+	BeforeDispatch func(ctx context.Context, uid string) time.Duration
+
 	// TLSFingerprint 出站 ClientHello 指纹档位："node"（默认，复刻官方
 	// Node/OpenSSL 形态）或 "go"（crypto/tls 原生，排障/回滚用）。
 	// 空值等价 "node"。用 SetTLSFingerprint 改，别直接赋值——直接赋值不会
