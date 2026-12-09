@@ -97,6 +97,11 @@ type Config struct {
 	// issue #30；Live 为 nil 的裸用/测试路径经 loadLive() 归一化后使用）。
 	ModelsAliases []string
 
+	// Forwards 旁路前缀转发表（config.forward）：前缀名 → OpenAI 兼容旁路服务。
+	// 只在 /v1/chat/completions 生效，不进选号/冷却/积分记账管线。
+	// 启动时装配，面板改完要重启（见 cmd/server 的 restartRequiredFields）。
+	Forwards map[string]*ForwardTarget
+
 	// IPBlacklist 入站 IP 黑名单原始条目（config security.ip_blacklist，issue #244；
 	// Live 为 nil 的裸用/测试路径经 loadLive() 归一化后使用）。
 	IPBlacklist []string
@@ -726,9 +731,28 @@ const (
 // models 返回模型列表：纯动态（缓存 10min），失败/无号返回空列表（无静态兜底——
 // 拉不出目录即意味着上游不可用，假名单只会让客户端选到 11102 的模型）。
 func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
+	list := h.modelList()
+	// 旁路段合并（realmroute.go）：每个在线旁路服务的模型以 "<prefix>:" 前缀追加进
+	// 列表；实例没起/没配时静默跳过，主列表照常返回。白/黑名单同判据
+	// （forwardModelVisible）——与池内模型对称：只藏列表不够，chat 入口另有一道。
+	// 追加在 disambiguatePromoNames（modelList 内部已跑）之后：旁路条目没有 name /
+	// promo_label，不参与同名去重。
+	for _, prefix := range h.forwardPrefixes() {
+		for _, id := range h.forwardModelIDs(r.Context(), prefix) {
+			if !h.forwardModelVisible(prefix, id) {
+				continue
+			}
+			list = append(list, map[string]any{
+				"id":       prefix + ":" + id,
+				"object":   "model",
+				"created":  1753600000,
+				"owned_by": "forward:" + prefix,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
-		"data":   h.modelList(),
+		"data":   list,
 	})
 }
 
@@ -1309,6 +1333,36 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// 旁路前缀反代（realmroute.go）：routeModel 命中 config.forward 的整请求转交给
+	// 对应服务，不进选号/冷却/记账管线（各服务自带账号池与治理，本网关按 0 积分记）。
+	//
+	// 放在别名解析之后：models.aliases 可以指向 "trae:glm-5.2"（一条别名把 my-glm
+	// 交给旁路服务），命中的是别名目标而不是客户端原文；未命中别名时
+	// routeModel == peek.Model，行为就是「前缀即路由」。
+	// 放在 bareRealmRoute / curModel / ModelLimits 之前：这些都要读池子目录与健康，
+	// 旁路模型不在池里，走一遍只会白查（甚至把 "trae:glm-5.2" 当裸名去选域）。
+	// 只认 /v1/chat/completions：/v1/messages、/v1/responses 的 r.Clone 保留了原
+	// 路径（见 messages.go / responses.go 的 Clone 处），据此排除——那两条要把 OpenAI
+	// 形状的回程重新编码成 Anthropic / Responses，透传会直接写坏响应。
+	//
+	// 白/黑名单另判（forwardModelVisible）：旁路模型不在池目录里，allowedModel /
+	// hiddenModel 的常规入口覆盖不到；只藏列表不够，点名调用同样要拒。
+	if r.URL.Path == "/v1/chat/completions" {
+		if prefix, tgt, bare, ok := h.forwardModelName(routeModel); ok {
+			st := h.newRequestStat(r, routeModel, peek.Stream)
+			st.bypass = true // 日志照记，但不进上游劣化滑窗（见 logging.go）
+			defer st.done()
+			if !h.forwardModelVisible(prefix, bare) {
+				writeOpenAIErrorHint(w, http.StatusBadRequest, "model_unavailable",
+					"model is not exposed by gateway configuration, try another model", "")
+				st.status = http.StatusBadRequest
+				st.outcome = reqlog.OutcomeHTTPError
+				return
+			}
+			st.status = h.forwardChat(w, r, body, tgt, bare)
+			return
+		}
+	}
 	// 模型降级（pool.model_fallback）：curModel 是**本轮实际使用**的模型，初值 = 客户端
 	// 请求的 bareModel；某账号在本轮模型上被 6004 模型级限流、且配置了等价模型时，
 	// 本账号换用等价模型重试（curModel 改指向等价模型），随后重置回 bareModel。
@@ -1450,7 +1504,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 请求级统计：出口即打一行表格日志（任何路径都会走到）。
 	// routeModel：映射请求显示真实路由名（别名 INFO 行已记录 客户端名 -> 真实名，
 	// 两行合看即全链路；流水行与账本/上游口径一致，运维排查不用做心算翻译）。
-	st := newChatStat(time.Now(), routeModel, peek.Stream, h.budget)
+	st := h.newRequestStat(r, routeModel, peek.Stream)
 	// 等上游首帧期间向客户端补 SSE 注释帧（见 upstream/headkeepalive.go）：大上下文 TTFB
 	// 可达 3~6 秒，而 StreamHint 首帧否决窗口内一个字节都不写，客户端会把它当
 	// 「连接僵死」自行放弃（线上实测四次零内容中断全落在 3.46~4.09s）。
@@ -1460,16 +1514,6 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 的「已提交」分支降级成协议内 error 帧。
 	if h.cfg.HeadKeepalive > 0 && peek.Stream {
 		w = &sseCommitWriter{ResponseWriter: w}
-	}
-	if tr := requestTraceFrom(r); tr != nil {
-		tr.stat = st
-		// 来源在 ServeHTTP 入口采集（此时才知道开关与请求头），此处转交给统计对象，
-		// 让 stdout 流水行与归档事件共用同一份来源值，两处不会漂移。
-		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
-		// request_id 也要同步：此前只有 images 路径设过，chat 行因此永远缺
-		// `rid= | out= | try= | credit= ` 这一段 —— 上游末帧 usage.credit（本次真实
-		// 扣费）与付费/免费判断在流水里完全看不到，只能翻归档对 rid。
-		st.requestID = tr.id
 	}
 	defer st.done()
 

@@ -686,6 +686,13 @@ type Config struct {
 		CacheLowRate float64 `json:"cache_low_rate"`
 	} `json:"budget"`
 
+	// Forward 旁路前缀反代表（config.forward）：键 = 前缀名（小写字母/数字/连字符，
+	// 不得为 cn/global），值 = 一个 OpenAI 兼容旁路服务。model 写成 "<前缀>:<裸名>"
+	// 的 /v1/chat/completions 请求整体转交给该服务，不进本网关的选号/冷却/记账管线；
+	// /v1/models 会把各实例的模型以 "<前缀>:" 前缀并入。只在启动装配期读取，
+	// 修改需重启（见 restartRequiredFields）。
+	Forward map[string]ForwardConfig `json:"forward,omitempty"`
+
 	// 解析后
 	SoftRateDur            time.Duration `json:"-"`
 	SoftRateMaxDur         time.Duration `json:"-"`
@@ -712,6 +719,21 @@ type Config struct {
 	ShutdownTimeoutDur time.Duration `json:"-"`
 	// ReloadIntervalDur 解析后的账号目录轮询间隔（issue #199）；0 = 关闭轮询。
 	ReloadIntervalDur time.Duration `json:"-"`
+}
+
+// ForwardConfig 一个旁路反代服务（config.forward 的值）。
+//
+// 旁路服务（trae2api / doubao2api / chat2api / loomy2api 这类）各自绑不同上游、
+// 账号池互不相通，所以不做代码级合并，只按模型前缀把请求整体转过去。
+type ForwardConfig struct {
+	// BaseURL 服务实例地址，形如 "http://127.0.0.1:7867"（尾斜杠可有可无）。
+	// 留空 = 该前缀暂不接客：请求回 501 forward_disabled，提示查 config.forward。
+	BaseURL string `json:"base_url"`
+	// APIKey 服务的 API key；空 = 不带 Authorization（服务未设 key 时）。
+	APIKey string `json:"api_key"`
+	// PathPrefix URL 路径密钥前缀（chat2api 的 API_PREFIX 模式）：非空时出站路径
+	// 变为 "/<path_prefix>/v1/..."。普通 Bearer 服务留空。
+	PathPrefix string `json:"path_prefix"`
 }
 
 const legacyDefaultAuthDir = "./auths"
@@ -1426,10 +1448,45 @@ func splitCSV(raw string) []string {
 	return out
 }
 
+// validForwardPrefix 报告旁路前缀名是否合法：非空，且只有小写字母、数字、连字符。
+// 大写/下划线/空格一律拒——客户端写出来的 "<prefix>:" 必须和配置键逐字节一致，
+// 大小写宽松匹配只会让「配了却不生效」变成线上谜题。
+func validForwardPrefix(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (c *Config) normalize() error {
 	var err error
 	if strings.TrimSpace(c.AuthDir) == "" {
 		c.AuthDir = defaultAuthDir()
+	}
+	// 旁路前缀反代（config.forward）：前缀名既进 /v1/models 的 id，也决定 chat 入口
+	// 路由，写错只会在请求时表现成「这个模型不存在」，所以保存时就点名。base_url
+	// 留空是合法值（= 该前缀先不接客，请求回 501 forward_disabled）。
+	for name, f := range c.Forward {
+		if name == "cn" || name == "global" {
+			return fmt.Errorf("forward.%s: cn / global 是本网关的域前缀，不能用作旁路前缀", name)
+		}
+		if !validForwardPrefix(name) {
+			return fmt.Errorf("forward.%s: 前缀名只能用小写字母、数字、连字符（非空）", name)
+		}
+		if f.BaseURL == "" {
+			continue
+		}
+		u, perr := url.Parse(f.BaseURL)
+		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("forward.%s.base_url: %q 不是合法的 http(s) 地址", name, f.BaseURL)
+		}
 	}
 	// 裸名域偏好（issue #320）：写错的值静默跳过等于「配了不生效」，保存时就点名。
 	switch v := strings.ToLower(strings.TrimSpace(c.Models.BareRealm)); v {
