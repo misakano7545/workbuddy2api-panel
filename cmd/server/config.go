@@ -127,6 +127,11 @@ type Config struct {
 		// 缺省 "1500ms"；"0" = 关闭（回到首帧否决窗口内零字节的旧行为）。
 		// 改动需重启进程。
 		HeadKeepalive string `json:"head_keepalive"`
+		// PseudoStream 伪流式：流式请求先把上游完整聚合，成功后再合成 SSE 下发。
+		// 流内断流/空完成时客户端还只收到注释帧，可以无损换号；代价是首个内容帧
+		// 等到整段生成完成（配合 server.head_keepalive 喂活连接）。缺省 false。
+		// 改动需重启进程。
+		PseudoStream bool `json:"pseudo_stream"`
 		// MaxPayloadBytes 入站请求体安全上限（字节），缺省 67108864（64 MiB）。
 		// 这不是「大请求预拦截」：旧的 8 MB 紧上限因为多图/长会话被移除过（大请求
 		// 交上游自然响应）。这里只挡「大到能把进程读死」的上传——读体是 io.ReadAll
