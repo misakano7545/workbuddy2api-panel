@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -196,5 +197,100 @@ func TestCheckinNonTransientErrorNotQueued(t *testing.T) {
 		if got := upstream.IsTransientBilling(c.err); got != c.want {
 			t.Errorf("%s: IsTransientBilling=%v want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// CN 签到只在「活动可证明已结束」时停手：active=false 且 end_time 已过 → 一个写
+// 请求都不发（每天对着已结束的活动盲发必得 10001，补签跨过截止还会再撞一次）。
+// 其余含混情形（end_time 为空/在未来/解析不了、状态查询失败）必须维持 fail-open。
+func TestCheckinSkipsClosedActivity(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		activity string
+		want     int32
+	}{
+		{"活动已结束", 200, `{"code":0,"data":{"active":false,"today_checked_in":false,"end_time":"2026-01-01 00:00:00"}}`, 0},
+		{"纯日期截止且已过", 200, `{"code":0,"data":{"active":false,"end_time":"2026-01-01"}}`, 0},
+		{"active=false 但截止在未来", 200, `{"code":0,"data":{"active":false,"end_time":"2099-01-01 00:00:00"}}`, 1},
+		{"end_time 缺失（老上游）", 200, `{"code":0,"data":{"active":false}}`, 1},
+		{"end_time 解析不了", 200, `{"code":0,"data":{"active":false,"end_time":"下个月"}}`, 1},
+		{"active=true 不参与判断", 200, `{"code":0,"data":{"active":true,"end_time":"2026-01-01 00:00:00"}}`, 1},
+		{"状态查询失败仍照常签到", 500, ``, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/daily-checkin"):
+					calls.Add(1)
+					w.Write([]byte(`{"code":0,"msg":"ok","data":{}}`))
+				case strings.HasSuffix(r.URL.Path, "/checkin-activity-status"):
+					if c.status != http.StatusOK {
+						w.WriteHeader(c.status)
+						w.Write([]byte(`{"code":500,"msg":"boom"}`))
+						return
+					}
+					w.Write([]byte(c.activity))
+				default:
+					http.Error(w, "not found", 404)
+				}
+			}))
+			defer srv.Close()
+			p := pool.New("")
+			a := &auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999}
+			p.Add(a)
+			s := New(Config{Pool: p, Upstream: &upstream.Client{
+				HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL,
+			}})
+			_, err := s.checkinOne(a, "u1")
+			if got := calls.Load(); got != c.want {
+				t.Fatalf("daily-checkin 调用 %d 次，want %d", got, c.want)
+			}
+			if c.want == 0 {
+				// 跳过：哨兵错误 + 不能把账号记成今日已签（记了就不会再补签/巡检）。
+				if !errors.Is(err, errCheckinActivityClosed) {
+					t.Fatalf("活动已结束时应返回 errCheckinActivityClosed，实际 %v", err)
+				}
+				if p.CheckinDoneToday("u1") {
+					t.Fatal("跳过时不该把账号记成今日已签")
+				}
+			}
+		})
+	}
+}
+
+// 补签跨过活动截止：第二轮不能再对着已结束的活动发写请求，队列应当直接清空。
+func TestCheckinRetryStopsWhenActivityClosed(t *testing.T) {
+	shrinkRetryDelays(t, 10*time.Millisecond, 20*time.Millisecond)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/daily-checkin"):
+			calls.Add(1)
+			w.Write([]byte(`{"code":0,"msg":"ok","data":{}}`))
+		case strings.HasSuffix(r.URL.Path, "/checkin-activity-status"):
+			w.Write([]byte(`{"code":0,"data":{"active":false,"today_checked_in":false,"end_time":"2026-01-01 00:00:00"}}`))
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer srv.Close()
+	p := pool.New("")
+	a := &auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999}
+	p.Add(a)
+	s := New(Config{Pool: p, Upstream: &upstream.Client{
+		HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL,
+	}})
+	s.checkinRetryLoop(t.Context(), []string{"u1"}, checkinRetryDelays, 0)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("活动结束后仍打了 %d 次上游", got)
+	}
+	s.retryMu.Lock()
+	pending := len(s.retryPending)
+	s.retryMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("补签队列未清空，仍有 %d 个号", pending)
 	}
 }

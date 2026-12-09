@@ -2,12 +2,15 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -32,6 +35,39 @@ var checkinRetryDelays = []time.Duration{10 * time.Minute, 40 * time.Minute}
 // 变量：测试压到零。
 var checkinRetryMinGap = 2 * time.Second
 
+// errCheckinActivityClosed 上游活动已明确结束、本次一个写请求都没发。不是失败：
+// 调用方不该排补签（重试不会有不同结果），也不该落 taskhist（该包只记真实尝试）。
+var errCheckinActivityClosed = errors.New("签到活动已结束")
+
+// checkinActivityClosed 报告上游签到活动是否「可证明已经结束」：active=false 且
+// end_time 能解析成时刻并早于 now。只认这种确定性证据，其余一律 fail-open：
+//   - end_time 为空（老上游 / 活动未配置）：分不清「没开」还是「字段缺失」，照常签到；
+//   - end_time 在未来（尚未开始 / 状态滞后）：照常签到；
+//   - 解析失败（格式或时区变了）：照常签到。
+//
+// end_time 是上游的无时区墙钟（"2006-01-02 15:04:05"），按 cst.Loc 解读；纯日期
+// 口径按「当天有效」算到 23:59:59，否则最后一天 00:00 就被判成已结束。
+func checkinActivityClosed(act upstream.CheckinActivity, now time.Time) bool {
+	if act.Active {
+		return false
+	}
+	end := strings.TrimSpace(act.EndTime)
+	if end == "" {
+		return false
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02"} {
+		t, err := time.ParseInLocation(layout, end, cst.Loc)
+		if err != nil {
+			continue
+		}
+		if layout == "2006-01-02" {
+			t = t.Add(24*time.Hour - time.Second)
+		}
+		return now.In(cst.Loc).After(t)
+	}
+	return false
+}
+
 // checkinOne 对单个 CN 账号执行签到（不含余额查询）。返回 done 表示今天确实已签
 // （成功、上游显示已签、幂等拒绝三种都算），err 是真实失败原因供调用方判断可否重试。
 //
@@ -42,14 +78,13 @@ func (s *Scheduler) checkinOne(a *auth.Auth, uid string) (bool, error) {
 	// 先查活动状态（只读）：本机 checkin_done 只记录我们自己发起的签到，用户从手机 /
 	// 官方客户端签过就看不到；上游 today_checked_in 才是权威事实。已签则直接记账跳过
 	// （省掉 21:00 那一轮注定被幂等拒绝的写调用），顺带把连登与活动截止落进日志；
-	// active=false 说明活动已结束/未开始，提前显形。**查询失败 fail-open**——照常签到
+	// 活动可证明已结束（active=false 且 end_time 已过）时直接跳过、不发写请求——
+	// 那种情况下每天盲发必得 10001，补签跨过截止还会再撞一次。其余含混情形
+	// （end_time 缺失 / 在未来 / 解析失败）与查询失败一律 fail-open——照常签到
 	// （签到自身的幂等错误标记仍是兜底判据）。
 	act, actErr := s.cfg.Upstream.GetCheckinActivityStatus(a)
-	switch {
-	case actErr != nil:
+	if actErr != nil {
 		log.Printf("WARN: checkin %s: 活动状态查询失败（照常签到）: %v", label, actErr)
-	case !act.Active:
-		log.Printf("WARN: checkin %s: 上游签到活动当前不生效（截止 %s），仍尝试签到", label, act.EndTime)
 	}
 	if actErr == nil && act.TodayCheckedIn {
 		s.cfg.Pool.NoteCheckinDone(uid)
@@ -62,6 +97,15 @@ func (s *Scheduler) checkinOne(a *auth.Auth, uid string) (bool, error) {
 			Note: fmt.Sprintf("上游显示今天已签到（连登 %d 天）", act.StreakDays),
 		})
 		return true, nil
+	}
+	// 活动已证明结束：写请求必然被上游拒绝（10001），不再打。补签跨过截止也走这里。
+	if actErr == nil && checkinActivityClosed(act, cst.Now()) {
+		log.Printf("checkin %s: 上游签到活动已于 %s 结束，跳过（不发写请求）", label, act.EndTime)
+		return false, errCheckinActivityClosed
+	}
+	// active=false 但截止时间未到/不可解析：可能只是还没开始，照常签到（幂等错误兜底）。
+	if actErr == nil && !act.Active {
+		log.Printf("WARN: checkin %s: 上游签到活动当前不生效（截止 %s），仍尝试签到", label, act.EndTime)
 	}
 	if err := s.cfg.Upstream.DailyCheckin(a); err != nil {
 		// "今天已签到"是幂等成功（上游对重复签到返回 code!=0），不再当失败打 error 行。
@@ -171,6 +215,9 @@ func (s *Scheduler) checkinRetryLoop(ctx context.Context, pending []string, dela
 			case done:
 				log.Printf("[checkin] 补签成功 %s（第 %d 轮 / 共 %d 轮）",
 					logfmt.Label(uid, a.Nickname), round+1, len(delays))
+			case errors.Is(err, errCheckinActivityClosed):
+				// 截止后重试不会有不同结果；checkinOne 已经打过一行日志，这里不重复。
+				// 不放进 still：本轮队列到此结束。
 			case err != nil && upstream.IsTransientBilling(err):
 				still = append(still, uid)
 			default:
