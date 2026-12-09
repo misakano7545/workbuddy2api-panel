@@ -1871,6 +1871,25 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		ConversationID: session.ResolveConversationID(body),
 		CacheKeyID:     cacheKeyID,
 	}
+	// 对话级积分归集（面板「一次对话花了多少」）：按「客户端声明 > 网关推测」
+	// 的优先级选一个键。三个变量此时都已在作用域内（sessKey、cacheKeyID 都在
+	// 轮转循环外算过——重试/换号/降级共享同一个键）。
+	// sessKey 可能是客户端显式声明的会话键，也可能是 ExtractKey 的内容派生键；
+	// 后者是网关推测，来源必须分开标，否则面板会把「同一句开场白」并出来的账
+	// 当成客户端亲口说的一个对话。
+	switch {
+	case chatMeta.ConversationID != "":
+		st.convKey, st.convSource = chatMeta.ConversationID, reqlog.ConversationSourceID
+	case sessKey != "":
+		st.convKey = sessKey
+		st.convSource = reqlog.ConversationSourceKey
+		if session.IsDerivedKey(sessKey) {
+			st.convSource = reqlog.ConversationSourceDerived
+		}
+	case cacheKeyID != "":
+		// 走到这里说明 sessKey 为空，cacheKeyID 来自 DeriveCacheKey（不设 user_id 闸）。
+		st.convKey, st.convSource = cacheKeyID, reqlog.ConversationSourceDerived
+	}
 	if v := r.Header.Get("X-Conversation-Request-ID"); v != "" {
 		chatMeta.ConversationRequestID = v
 	} else if turnKey != "" && sessKey != "" {

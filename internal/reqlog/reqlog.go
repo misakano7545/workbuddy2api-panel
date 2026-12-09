@@ -80,18 +80,27 @@ type Event struct {
 	// Realm 实际服务本次请求的账号所在域（cn / global）。cn 与 global 有同名模型，
 	// 而 Model / ModelEff 常是不带域前缀的裸名：面板的模型可用性靠它区分
 	// 「这条成功流量属于哪个域的模型」，缺了它裸名只能两边都认。空 = 没选到账号。
-	Realm            string  `json:"realm,omitempty"`
-	Status           int     `json:"status"`
-	OK               bool    `json:"ok"`
-	Outcome          string  `json:"outcome"`
-	DurationMs       int64   `json:"duration_ms"`
-	TTFBMs           int64   `json:"ttfb_ms,omitempty"`
-	Attempts         int     `json:"attempts,omitempty"`
-	PromptTokens     int64   `json:"prompt_tokens,omitempty"`
-	CompletionTokens int64   `json:"completion_tokens,omitempty"`
-	TotalTokens      int64   `json:"total_tokens,omitempty"`
-	Credit           float64 `json:"credit,omitempty"`
-	HasCredit        bool    `json:"credit_known"`
+	Realm string `json:"realm,omitempty"`
+	// ConversationKey 对话级积分归集的键。取值顺序在 chatCompletions 里算一次：
+	// 客户端 conversation_id → 客户端会话键（metadata.conversation_id /
+	// prompt_cache_key）→ 网关派生键（system + 首条 user 的 SHA-256，d- 前缀）。
+	// 前两种是客户端声明，第三种是推测：同一句开场白开两个对话会被并成一笔，
+	// 所以 ConversationSource 必须一起落盘，聚合视图才能标注归属依据。
+	// 只记标识、不记提示词；派生键是截断哈希，不可反推正文。
+	ConversationKey string `json:"conversation_key,omitempty"`
+	// ConversationSource 上面这个键的来源，取值见 ConversationSourceID / Key / Derived。
+	ConversationSource string  `json:"conversation_source,omitempty"`
+	Status             int     `json:"status"`
+	OK                 bool    `json:"ok"`
+	Outcome            string  `json:"outcome"`
+	DurationMs         int64   `json:"duration_ms"`
+	TTFBMs             int64   `json:"ttfb_ms,omitempty"`
+	Attempts           int     `json:"attempts,omitempty"`
+	PromptTokens       int64   `json:"prompt_tokens,omitempty"`
+	CompletionTokens   int64   `json:"completion_tokens,omitempty"`
+	TotalTokens        int64   `json:"total_tokens,omitempty"`
+	Credit             float64 `json:"credit,omitempty"`
+	HasCredit          bool    `json:"credit_known"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92 同步）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
 	CacheHitTokens  int64  `json:"cache_hit_tokens,omitempty"`
@@ -263,6 +272,287 @@ func (r *Recorder) ReadArchive(limit int, filter Filter) ([]Event, error) {
 		return nil, nil
 	}
 	return r.archive.read(limit, filter)
+}
+
+// ---------------------------------------------------------------------------
+// 对话级积分归集：把归档里同一会话键的事件加总，回答「这一次对话花了多少」。
+//
+// 归集键在 chatCompletions 落盘时算好（见 server 侧 chatStat.convKey）。归档关闭时
+// 返回 Enabled=false 的空报告而不报错：面板据它显示「不可用」，不要把「没开归档」
+// 渲染成「没有对话」。
+// ---------------------------------------------------------------------------
+
+const (
+	// ConversationSourceID 客户端在请求体里声明的 conversation_id。
+	ConversationSourceID = "conversation_id"
+	// ConversationSourceKey 客户端声明的会话键（metadata.conversation_id /
+	// prompt_cache_key），不是网关算出来的。
+	ConversationSourceKey = "session_key"
+	// ConversationSourceDerived 网关派生键（system + 首条 user 的 SHA-256 前 16 字节）。
+	ConversationSourceDerived = "derived"
+
+	defaultConversationLimit  = 50
+	maxConversationLimit      = 200
+	conversationListMaxValues = 8
+)
+
+// conversationScanMaxBytes 一次归集最多读取的归档字节数（按文件从新到旧累计）。
+// 归档上限默认 100MB，而面板是秒级轮询：全量扫描会把看板变成磁盘压力源。
+// 超预算时置 Partial，前端标注「只扫描了最近 N MB」而不是假装覆盖全窗口。
+// var 而非 const：测试要把它调小才能覆盖 Partial 分支。
+var conversationScanMaxBytes = int64(32 << 20)
+
+// ConvTotals 一组事件的用量合计。Credit 只累计观测到 usage.credit 的请求
+// （CreditSamples 是样本数）；没观测到 ≠ 没花钱，前端按样本数为 0 显示「—」。
+type ConvTotals struct {
+	Requests         int64   `json:"requests"`
+	Errors           int64   `json:"errors"`
+	PromptTokens     int64   `json:"prompt_tokens"`
+	CompletionTokens int64   `json:"completion_tokens"`
+	TotalTokens      int64   `json:"total_tokens"`
+	Credit           float64 `json:"credit"`
+	CreditSamples    int64   `json:"credit_samples"`
+}
+
+func (t *ConvTotals) add(e Event) {
+	t.Requests++
+	if !e.OK {
+		t.Errors++
+	}
+	t.PromptTokens += e.PromptTokens
+	t.CompletionTokens += e.CompletionTokens
+	// Event 没有 HasTotal 位：上游给 total 就用，没给按 pt+ct 兜底（与 usage.Add 同口径）。
+	if e.TotalTokens > 0 {
+		t.TotalTokens += e.TotalTokens
+	} else {
+		t.TotalTokens += e.PromptTokens + e.CompletionTokens
+	}
+	if e.HasCredit {
+		t.Credit += e.Credit
+		t.CreditSamples++
+	}
+}
+
+// Conversation 一次对话（一个会话键）的合计。Accounts 是 "昵称(uid8)" 标签，
+// 与 Event.Account 同源；Models 优先取实际出站的 ModelEff。
+type Conversation struct {
+	Key       string    `json:"key"`
+	Source    string    `json:"source"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	ConvTotals
+	Accounts []string `json:"accounts,omitempty"`
+	Models   []string `json:"models,omitempty"`
+}
+
+// ConversationReport 一次归集的结果。
+type ConversationReport struct {
+	// Enabled=false 表示归档没开：下面字段全空不是「没有对话」，是「没有数据源」。
+	Enabled       bool           `json:"enabled"`
+	Conversations []Conversation `json:"conversations"`
+	// Unattributed 窗口内没有会话键的事件（出图/音频等非对话入口，或旧归档行）。
+	Unattributed       ConvTotals `json:"unattributed"`
+	ConversationsTotal int        `json:"conversations_total"`
+	ScannedEvents      int        `json:"scanned_events"`
+	ScannedBytes       int64      `json:"scanned_bytes"`
+	Partial            bool       `json:"partial,omitempty"`
+}
+
+// Conversations 扫描归档并按会话键归集窗口内的事件。limit<=0 回落 50，最大 200；
+// ConversationsTotal 是窗口内全部对话数（limit 只截返回行，不改变计数）。
+func (r *Recorder) Conversations(filter Filter, limit int) (ConversationReport, error) {
+	if r == nil || r.archive == nil {
+		return ConversationReport{Conversations: []Conversation{}}, nil
+	}
+	return r.archive.conversations(filter, limit)
+}
+
+func (w *archiveWriter) conversations(filter Filter, limit int) (ConversationReport, error) {
+	if !w.enabled() {
+		// 回 [] 而不是 nil：面板把 JSON null 与「归档关闭」混在一起会走错分支，
+		// 与 requestLogs 的「空结果回 []」同一契约。
+		return ConversationReport{Conversations: []Conversation{}}, nil
+	}
+	if limit <= 0 {
+		limit = defaultConversationLimit
+	}
+	if limit > maxConversationLimit {
+		limit = maxConversationLimit
+	}
+	files, err := listArchiveFiles(w.cfg.Dir)
+	if err != nil {
+		return ConversationReport{}, err
+	}
+	agg := newConvAggregator()
+	rep := ConversationReport{Enabled: true}
+	for _, f := range files {
+		if archiveWindowSkips(f.day, filter) {
+			continue
+		}
+		// 读过一个文件之后再判预算：保证至少推进一档，同时不把超出部分算成「已覆盖」。
+		if rep.ScannedEvents > 0 && rep.ScannedBytes+f.size > conversationScanMaxBytes {
+			rep.Partial = true
+			break
+		}
+		rows, _, err := readFile(f.path, filter)
+		if err != nil {
+			return rep, err
+		}
+		rep.ScannedBytes += f.size
+		rep.ScannedEvents += len(rows)
+		for i := range rows {
+			agg.add(rows[i])
+		}
+	}
+	rep.ConversationsTotal = len(agg.byKey)
+	rep.Conversations = agg.top(limit)
+	rep.Unattributed = agg.unattributed
+	return rep, nil
+}
+
+type convAgg struct {
+	key      string
+	source   string
+	totals   ConvTotals
+	first    time.Time
+	last     time.Time
+	accounts map[string]struct{}
+	models   map[string]struct{}
+}
+
+type convAggregator struct {
+	byKey        map[string]*convAgg
+	unattributed ConvTotals
+}
+
+func newConvAggregator() *convAggregator {
+	return &convAggregator{byKey: map[string]*convAgg{}}
+}
+
+func (a *convAggregator) add(e Event) {
+	if e.ConversationKey == "" {
+		a.unattributed.add(e)
+		return
+	}
+	source := e.ConversationSource
+	if source == "" {
+		// 旧行/手工写入的事件没有来源：按「会话键」处理，不冒充客户端声明。
+		source = ConversationSourceKey
+	}
+	// 来源进聚合键：客户端恰好传了一个与派生键同形的字符串时不能被并进同一笔。
+	id := source + "\x00" + e.ConversationKey
+	c := a.byKey[id]
+	if c == nil {
+		c = &convAgg{
+			key: e.ConversationKey, source: source,
+			first: e.Time, last: e.Time,
+			accounts: map[string]struct{}{}, models: map[string]struct{}{},
+		}
+		a.byKey[id] = c
+	}
+	c.totals.add(e)
+	if e.Time.Before(c.first) {
+		c.first = e.Time
+	}
+	if e.Time.After(c.last) {
+		c.last = e.Time
+	}
+	if e.Account != "" {
+		c.accounts[e.Account] = struct{}{}
+	}
+	model := e.ModelEff
+	if model == "" {
+		model = e.Model
+	}
+	if model != "" {
+		c.models[model] = struct{}{}
+	}
+}
+
+func (a *convAggregator) top(limit int) []Conversation {
+	out := make([]Conversation, 0, len(a.byKey))
+	for _, c := range a.byKey {
+		out = append(out, Conversation{
+			Key:        c.key,
+			Source:     c.source,
+			FirstSeen:  c.first,
+			LastSeen:   c.last,
+			ConvTotals: c.totals,
+			Accounts:   sortedSet(c.accounts, conversationListMaxValues),
+			Models:     sortedSet(c.models, conversationListMaxValues),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastSeen.Equal(out[j].LastSeen) {
+			return out[i].LastSeen.After(out[j].LastSeen)
+		}
+		return out[i].Key < out[j].Key
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func sortedSet(set map[string]struct{}, max int) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for v := range set {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	if len(out) > max {
+		out = out[:max]
+	}
+	return out
+}
+
+// archiveFile 归档目录里的一个分片文件。
+type archiveFile struct {
+	path  string
+	mtime time.Time
+	day   time.Time // 文件名日期零点；零值 = 解析不出（保守参与读取，不参与短路）
+	size  int64
+}
+
+// listArchiveFiles 列出 requests-*.jsonl，**新日期在前**（同日内 mtime 新的在前）。
+// 排序语义与 read() 原实现逐字一致：新在前配合「集满即停」与归集的字节预算。
+func listArchiveFiles(dir string) ([]archiveFile, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]archiveFile, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "requests-") || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, archiveFile{
+			path: filepath.Join(dir, name), mtime: info.ModTime(),
+			day: archiveFileDay(name), size: info.Size(),
+		})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		di, dj := files[i].day, files[j].day
+		if !di.Equal(dj) {
+			if di.IsZero() {
+				return false
+			}
+			if dj.IsZero() {
+				return true
+			}
+			return di.After(dj)
+		}
+		return files[i].mtime.After(files[j].mtime)
+	})
+	return files, nil
 }
 
 // PurgeResult 清空归档的结果：解掉的字节数 + 删掉的文件数。
@@ -638,42 +928,10 @@ func (w *archiveWriter) read(limit int, filter Filter) ([]Event, error) {
 	if limit > defaultReadMax {
 		limit = defaultReadMax
 	}
-	entries, err := os.ReadDir(w.cfg.Dir)
+	files, err := listArchiveFiles(w.cfg.Dir)
 	if err != nil {
 		return nil, err
 	}
-	type fileItem struct {
-		path  string
-		mtime time.Time
-		day   time.Time // 文件名日期零点；零值 = 解析不出（保守参与读取，不参与短路）
-	}
-	files := make([]fileItem, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, "requests-") || !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		files = append(files, fileItem{path: filepath.Join(w.cfg.Dir, name), mtime: info.ModTime(), day: archiveFileDay(name)})
-	}
-	// 新日期在前（同日内 mtime 新的在前）：配合下方「集满即停」，面板日志视图的
-	// 「最近 N 条」不必再解析整个归档（上限 100MB，且每 5s 轮询放大一次）。
-	sort.Slice(files, func(i, j int) bool {
-		di, dj := files[i].day, files[j].day
-		if !di.Equal(dj) {
-			if di.IsZero() {
-				return false
-			}
-			if dj.IsZero() {
-				return true
-			}
-			return di.After(dj)
-		}
-		return files[i].mtime.After(files[j].mtime)
-	})
 	var out []Event
 	maxDay := time.Time{}
 	totalSkipped := 0
