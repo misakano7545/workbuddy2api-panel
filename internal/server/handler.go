@@ -611,27 +611,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		// snapshot  = 含禁用号快照的总量（= 把死钱也算进去的旧口径，仅供诊断对照）；
 		// quota     = 可用号的总额度。三者分开写，避免读者猜。
 		"credits": func() map[string]any {
-			var available, snapshot, quota int64
-			byRealm := map[string]map[string]int64{}
-			for _, st := range h.cfg.Pool.List() {
-				available += st.Credits
-				snapshot += st.CreditsRaw
-				if st.CreditsTotal > 0 {
-					quota += st.CreditsTotal
-				}
-				r := st.Realm
-				if r == "" {
-					r = "cn"
-				}
-				agg := byRealm[r]
-				if agg == nil {
-					agg = map[string]int64{}
-					byRealm[r] = agg
-				}
-				agg["available"] += st.Credits
-				agg["snapshot"] += st.CreditsRaw
-				agg["quota"] += st.CreditsTotal
-			}
+			available, snapshot, quota, byRealm := h.creditsSummary("")
 			return map[string]any{
 				"available": available,
 				"snapshot":  snapshot,
@@ -705,6 +685,36 @@ func countsMapFrom(total, healthy, cooling, disabled, inFlightFull int) map[stri
 		"disabled":       disabled,
 		"in_flight_full": inFlightFull,
 	}
+}
+
+// creditsSummary 汇总池内积分（available / snapshot / quota）与按域分桶。
+// 与 /status 的 credits 块同一份口径；realm 为空 = 全部，cn/global = 只统计该域。
+// MCP 预检工具复用同一实现，避免两处求和漂移。
+func (h *Handler) creditsSummary(realm string) (available, snapshot, quota int64, byRealm map[string]map[string]int64) {
+	byRealm = map[string]map[string]int64{}
+	for _, st := range h.cfg.Pool.List() {
+		r := st.Realm
+		if r == "" {
+			r = "cn"
+		}
+		if realm != "" && r != realm {
+			continue
+		}
+		available += st.Credits
+		snapshot += st.CreditsRaw
+		if st.CreditsTotal > 0 {
+			quota += st.CreditsTotal
+		}
+		agg := byRealm[r]
+		if agg == nil {
+			agg = map[string]int64{}
+			byRealm[r] = agg
+		}
+		agg["available"] += st.Credits
+		agg["snapshot"] += st.CreditsRaw
+		agg["quota"] += st.CreditsTotal
+	}
+	return
 }
 
 // dynamicModelsCache 动态模型缓存。

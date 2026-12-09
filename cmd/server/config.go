@@ -582,6 +582,12 @@ type Config struct {
 		// 值为该域阈值（0 = 该域关闭）。场景是国内版留 1000 分养号、国际版只留 350
 		// 分接低流量模型——两域共用一个数值时只能取更严的那个。未写的域用全局值。
 		ReserveCreditsByRealm map[string]int64 `json:"reserve_credits_by_realm"`
+		// ReserveCreditsByUID 账号级覆盖上面的阈值（对应上游 #68）：键 = uid（面板账号
+		// 行的短 uid，悬停可看完整值），值 = 该号阈值；0 = 该号允许用到 0
+		// （「指定号清仓，其他号留底」）。优先级 uid > reserve_credits_by_realm >
+		// reserve_credits；未写的号照旧回落。负值/空键视为非法直接剔除（等价未配置），
+		// 不钳 0——钳 0 会悄悄变成「允许烧穿」。
+		ReserveCreditsByUID map[string]int64 `json:"reserve_credits_by_uid"`
 		// AccountPriority / AccountShare 账号级路由偏好（issue #62）。键 = uid（面板账号
 		// 行的短 uid，悬停看完整值）。缺省/空表 = 全部未配置，选号行为与旧版完全一致。
 		//   account_priority: {"<uid>": 1} 小 = 先消耗。配了的号构成「先烧层」，层内号
@@ -1683,6 +1689,12 @@ func (c *Config) normalize() error {
 		}
 		if v < 0 {
 			c.Pool.ReserveCreditsByRealm[k] = 0
+		}
+	}
+	// 账号级保留积分覆盖：空键与负值剔除（0 是合法值：该号允许用到 0）。
+	for uid, v := range c.Pool.ReserveCreditsByUID {
+		if strings.TrimSpace(uid) == "" || v < 0 {
+			delete(c.Pool.ReserveCreditsByUID, uid)
 		}
 	}
 	// 账号优先级/占比（issue #62）：非正值视为「未配置」直接剔除——0 在这里不是有意义的
