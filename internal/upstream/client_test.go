@@ -40,6 +40,11 @@ func TestClassify(t *testing.T) {
 		// 内容策略拦截（HTTP 400 + 审核文案）：误报信号，不罚账号，走降级重试。
 		{400, `Illegal API invocation from an unapproved channel`, ErrContentBlocked},
 		{400, `{"code":11128,"msg":"blocked by security policy"}`, ErrContentBlocked},
+		// 11128 换文案 / 只回业务码时也必须归内容拦截：落 ErrClient 会全池轮转并
+		// 喂 NoteFailures 连败降权（健康号被未知 4xx 拖下水）。
+		{400, `{"code":11128,"msg":"channel verification failed, resend the request"}`, ErrContentBlocked},
+		// 只有 requestId 带 11128 不算通道风控（业务码必须是 code 字段）。
+		{400, `{"requestId":"11128-abc","msg":"bad request"}`, ErrClient},
 		{400, `unapproved channel`, ErrContentBlocked},
 		// 11140 的第二种形态：内容安全审核（官方会打断会话的那条文案）。
 		// 未收录时落 ErrClient：只换号不罚号、也不走降级重试，客户端拿到必然失败的答复。
@@ -187,6 +192,30 @@ func TestClassify(t *testing.T) {
 		if got := Classify(c.status, c.body); got != c.want {
 			t.Errorf("Classify(%d,%q)=%v want %v", c.status, c.body, got, c.want)
 		}
+	}
+}
+
+// TestIsRefreshThrottled 刷新频控判据：按文案判瞬时拒绝，不按 12153 这个码判
+// （同一码还承载真死：Offline user session not found / invalid_grant）。
+func TestIsRefreshThrottled(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"12153 刷新太频繁", &Error{Kind: ErrSessionDead, Status: 401, Msg: `code=12153 msg=刷新太频繁，请稍后再试`}, true},
+		{"12153 本地化 稍后重试", &Error{Kind: ErrClient, Status: 200, Msg: `code=12153 msg=操作过于频繁，请稍后重试`}, true},
+		{"429 rate limit", &Error{Kind: ErrSoftRate, Status: 429, Msg: `{"code":12153,"msg":"rate limit exceeded"}`}, true},
+		{"12153 offline session（真死）", &Error{Kind: ErrSessionDead, Status: 401, Msg: `code=12153 msg=Offline user session not found`}, false},
+		{"12153 invalid_grant（真死）", &Error{Kind: ErrSessionDead, Status: 401, Msg: `code=12153 msg=invalid_grant: refresh token revoked`}, false},
+		{"传输层错误", errors.New("connection reset by peer"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsRefreshThrottled(tc.err); got != tc.want {
+				t.Fatalf("IsRefreshThrottled=%v want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -84,6 +84,15 @@ func TestVerifyInconclusiveOn429(t *testing.T) {
 	}
 }
 
+// TestVerifyInconclusiveOnRefreshThrottle 12153 + 频控文案是瞬时拒绝，不是死号证据。
+// 判死的代价是网关 401 求证路径按连续计数把健康号禁用（上游 04042c9 修的误判）。
+func TestVerifyInconclusiveOnRefreshThrottle(t *testing.T) {
+	c := verifyProbe{401, `{"code":12153,"msg":"刷新太频繁，请稍后再试"}`, "application/json"}.client()
+	if got := c.VerifySessionByRefresh(newAuthForVerify()); got != VerifyInconclusive {
+		t.Fatalf("verdict = %v, want VerifyInconclusive（频控不是死号证据）", got)
+	}
+}
+
 // TestSessionDeadButUsable 判据只看 AT 是否还有效，不看上游文案/azp（issue #83）。
 func TestSessionDeadButUsable(t *testing.T) {
 	future := &auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: time.Now().Add(26 * 24 * time.Hour).Unix()}

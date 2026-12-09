@@ -722,6 +722,9 @@ func main() {
 		// 6020/6021 渠道排队：网关内先等一轮（features.busy_retry / busy_wait_seconds）。
 		BusyRetry:   cfg.Features.BusyRetry,
 		BusyWaitMax: time.Duration(cfg.Features.BusyWaitSeconds) * time.Second,
+		// 11128 通道风控：等 1.6s（上游 2×800ms）后同号重发一次，仍拦才走 rescue 链。
+		// 写死不进配置：这是上游已验证的重发节奏，没有按部署调的必要。
+		BlockedRetryDelay: 1600 * time.Millisecond,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

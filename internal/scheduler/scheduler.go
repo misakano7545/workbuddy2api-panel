@@ -164,6 +164,12 @@ type Scheduler struct {
 	// 不加限流会把日志刷成 7 行/5 分钟；同一窗口只留一条即可证明退避在工作。
 	authHealLogAt map[string]time.Time
 
+	// refreshRetryMu/refreshRetryPending 频控类刷新失败的延迟重试去重（uid → 已排队）。
+	// 排程保活与手动保活可能接连触发同一个号，不设表会叠加成多次上游刷新；
+	// 只记进程内：重启后交给下一轮保活，无需持久化。
+	refreshRetryMu      sync.Mutex
+	refreshRetryPending map[string]bool
+
 	// lastBalanceRefresh 最近一次后台余额刷新的完成时刻（Unix 纳秒，0=尚未跑过）。
 	// 供面板「到期提醒」标注数据年龄：卡片展示的是这份快照，必须让年龄可读，
 	// 否则界面 5 秒轮询会让人误以为数据也是 5 秒级新鲜。
@@ -862,6 +868,7 @@ func (s *Scheduler) runKeepalive(ctx context.Context, spread, selective, force b
 	}
 	plan := s.spreadPlan(taskKeepalive, spread, cst.Now())
 	includeDisabled := s.includeDisabledInTasks() || force
+	var throttled []string
 	for _, st := range plan.order(s.cfg.Pool.List()) {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -879,6 +886,16 @@ func (s *Scheduler) runKeepalive(ctx context.Context, spread, selective, force b
 		}
 		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
 			var ue *upstream.Error
+			// 频控类瞬时失败：refresh token 没失效，既不是「需重登」也不是「不可续期」。
+			// 计 session dead 会在连续 3 轮后禁用健康账号；标 renewDead 会让面板误报
+			// 「refresh token 已死」而 AT 还能用几十天。排一次 5 分钟后的单账号重试，
+			// 重试仍频控则交给下次保活 / 请求路径的预刷新兜底。
+			if upstream.IsRefreshThrottled(err) {
+				throttled = append(throttled, st.UID)
+				log.Printf("INFO: keepalive %s: 刷新被频控，不计 session dead（%v）",
+					logfmt.Label(st.UID, st.Nickname), err)
+				continue
+			}
 			// refresh token 失效 ≠ 账号不可用：AT 还没过期时 chat 仍正常（issue #83）。
 			// 这种号既不计 session dead（连续 3 次保活就会禁用掉健康号），也不打 WARN——
 			// 面板的错误汇总按 WARN 聚合，打 WARN 会让「保活失败」一直挂在页面上。
@@ -903,6 +920,84 @@ func (s *Scheduler) runKeepalive(ctx context.Context, spread, selective, force b
 			log.Printf("WARN: keepalive %s save: %v", logfmt.Label(st.UID, st.Nickname), err)
 		}
 	}
+	s.startRefreshRetry(ctx, throttled)
+}
+
+// refreshRetryDelay 频控类刷新失败后单账号重试的延迟。
+//
+// 为什么是 5 分钟：上游刷新频控是分钟级窗口（与本仓余额探测的 5 分钟周期同量级）；
+// 太短会继续撞频控，太长会把「AT 即将过期」的号拖到真过期。
+// 变量而非常量：测试压到毫秒级，避免真等 5 分钟（同 checkinRetryDelays 的做法）。
+var refreshRetryDelay = 5 * time.Minute
+
+// startRefreshRetry 给频控失败的账号各排一次延迟重试。
+//
+// 语义与上游 wb-desktop 04042c9 的 scheduleTransientRetries 对齐：
+//   - 每账号同时只排一个（refreshRetryPending 去重）；
+//   - 重试仍频控**不叠加**，交给下一次保活兜底；
+//   - 用调用方 ctx 控制生命周期：停机时直接放弃，不拖住优雅退出。
+func (s *Scheduler) startRefreshRetry(ctx context.Context, uids []string) {
+	if len(uids) == 0 {
+		return
+	}
+	s.refreshRetryMu.Lock()
+	if s.refreshRetryPending == nil {
+		s.refreshRetryPending = map[string]bool{}
+	}
+	var pending []string
+	for _, uid := range uids {
+		if !s.refreshRetryPending[uid] {
+			s.refreshRetryPending[uid] = true
+			pending = append(pending, uid)
+		}
+	}
+	s.refreshRetryMu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	// 延迟在这里快照、作参数传进 goroutine：不在后台读包级变量（测试会临时改它）。
+	delay := refreshRetryDelay
+	log.Printf("[keepalive] %d 个账号刷新被频控，将在 %s 后各重试一次", len(pending), delay)
+	go func() {
+		defer func() {
+			s.refreshRetryMu.Lock()
+			for _, uid := range pending {
+				delete(s.refreshRetryPending, uid)
+			}
+			s.refreshRetryMu.Unlock()
+		}()
+		if !sleepCtx(ctx, delay) {
+			return
+		}
+		for _, uid := range pending {
+			if ctx.Err() != nil {
+				return
+			}
+			// 与主循环同一条禁用规则：禁用只关选号、不停保号，但要看开关。
+			if st, ok := s.cfg.Pool.Status(uid); ok && st.Disabled && !s.includeDisabledInTasks() {
+				continue
+			}
+			a := s.cfg.Pool.AuthByUID(uid)
+			if a == nil || a.RefreshTokenValue() == "" {
+				continue
+			}
+			if err := s.cfg.Upstream.RefreshToken(a); err != nil {
+				if upstream.IsRefreshThrottled(err) {
+					log.Printf("INFO: keepalive-retry %s: 仍被频控，交给下次保活（%v）",
+						logfmt.Label(uid, a.Nickname), err)
+					continue
+				}
+				log.Printf("WARN: keepalive-retry %s: %v", logfmt.Label(uid, a.Nickname), err)
+				continue
+			}
+			if err := a.SaveAtomicRetry(); err != nil {
+				log.Printf("WARN: keepalive-retry %s save: %v", logfmt.Label(uid, a.Nickname), err)
+			}
+			// 刷新成功即证明会话未死：清掉历史误判计数（与 runKeepalive 成功分支同口径）。
+			s.cfg.Pool.ClearSessionDead(uid)
+			log.Printf("keepalive-retry %s: 频控解除，已换新 token", logfmt.Label(uid, a.Nickname))
+		}
+	}()
 }
 
 // poolExpiryBuckets 把 upstream 的按日到期批次转换为 pool 结构。两个包字段同构，

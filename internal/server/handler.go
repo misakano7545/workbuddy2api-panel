@@ -133,6 +133,12 @@ type Config struct {
 	// <=0 = 不等，直接把排队交给客户端按 Retry-After 退避。
 	BusyWaitMax time.Duration
 
+	// BlockedRetryDelay 11128 通道风控拦截后，同号同 body 重发一次前的等待
+	// （上游 wb-desktop 是等 2×800ms 再重发）。<=0 = 不重发，直接把
+	// content_blocked 交给客户端。见 chatCompletions 的 ErrContentBlocked 分支。
+	// 做成字段是为了测试能压到毫秒级，生产在 cmd/server 里固定 1.6s。
+	BlockedRetryDelay time.Duration
+
 	// RecordClientInfo 是否在请求日志里记录调用来源（客户端 IP / User-Agent）。
 	// 来自 logging.request_client_info（缺省 true）；关闭时 reqlog 事件的来源字段
 	// 保持为空，归档与面板都不出现来源信息。
@@ -1603,6 +1609,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	queueWaited := false
 	// slotWaited 本次请求是否已经为「号都在途占满」等过一轮名额（issue #117）。
 	slotWaited := false
+	// blockedWaited 本次请求是否已经为 11128 通道风控等过一轮重发（见 ErrContentBlocked 分支）。
+	blockedWaited := false
+	// retryUID 11128 重发要复用的账号：下一轮选号先按 UID 取它，取不到才回落普通轮换。
+	retryUID := ""
 
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
@@ -1930,7 +1940,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// acct==nil 的 fallback/429 出口。这保证「最后一个号 6004」也能进入备用模型，
 		// 不会因为 for i < MaxRotate 的条件先退出循环。
 		var acct *auth.Auth
-		if !accountBudgetSpent && stickyUID != "" {
+		if !accountBudgetSpent && retryUID != "" {
+			// 11128 重发：优先复用被拦的那个号（同号同 body，换号必然撞同一处风控）。
+			// 本地配额到线的号不放行（与粘性路径同一条判据）。
+			if !quotaExcluded[retryUID] {
+				acct = h.cfg.Pool.PickByUIDForModel(retryUID, curModel)
+			}
+			retryUID = ""
+		}
+		if acct == nil && !accountBudgetSpent && stickyUID != "" {
 			// 本地配额是选号前判据：粘性号到线也必须让路，不能因为「粘性」绕过。
 			// ★这里用 Unbind 而不是 Demote：配额是按天（到 reset 才恢复）的结构性不可用，
 			// 到 reset 时前缀缓存早已过期，「保留暖号」收益接近零，却会长期占掉
@@ -2134,7 +2152,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				if st, ok := h.cfg.Pool.Status(acct.UID); ok && st.SessionDeadFails > 0 {
 					usable = false
 				}
-				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && usable {
+				if upstream.IsRefreshThrottled(err) {
+					// 刷新频控：RT 没失效，既不是「需重登」也不是「不可续期」。
+					// AT 还能用就照常发；AT 已过期也照常发——chat 侧 401 会走
+					// VerifySessionByRefresh（那里把频控判为 inconclusive），
+					// 一次都不禁号，频控窗口过去后请求路径会自动刷回。
+					log.Printf("INFO: [server] 账号 %s 刷新被频控，本次不判死（%v）",
+						logfmt.Label(acct.UID, acct.Nickname), err)
+				} else if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && usable {
 					h.cfg.Pool.MarkRenewDead(acct.UID)
 					log.Printf("INFO: [server] 账号 %s refresh token 已失效（%s）但 access token 仍有效，用现有 token 继续",
 						logfmt.Label(acct.UID, acct.Nickname), upstream.RefreshDeadKind(ue))
@@ -2331,6 +2356,22 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					accountBudgetSpent = true
 				}
 				i-- // 换号不消耗 MaxRotate：大池子要能用完所有账号；预算用尽时留给 fallback 出口
+				continue
+			}
+			// 11128 通道风控是上游明示「可重发」的瞬时拦截（官方客户端等 2×800ms
+			// 后同 body 再发一次）。先等一轮、同号重发，仍拦才走 rescue 链；最多一次。
+			// 换号没有意义：同一份 body 换任何号都会撞同一处风控。
+			if kind == upstream.ErrContentBlocked && !blockedWaited && h.cfg.BlockedRetryDelay > 0 &&
+				upstream.IsChannelBlockedBody(string(respBody)) {
+				blockedWaited = true
+				log.Printf("content-blocked: 11128 通道风控，等 %s 后同号重发一次（model=%s uid=%s）",
+					h.cfg.BlockedRetryDelay, bareModel, acct.UID)
+				if !sleepCtx(r.Context(), h.cfg.BlockedRetryDelay) {
+					break // 客户端已断连：不必再等
+				}
+				retryUID = acct.UID
+				releaseHeld()
+				i-- // 等待不算一次换号：槽位留给真正的尝试
 				continue
 			}
 			// Rescue has its own three-attempt budget; account/model failures

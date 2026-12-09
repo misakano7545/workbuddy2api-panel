@@ -51,6 +51,13 @@ func (s *Scheduler) noteBalanceAuthFailure(a *auth.Auth, uid string, probeErr er
 		log.Printf("balance %s: 401 经 refresh 求证为降级 token（会话仍活），已换新 token 并清 session dead 计数", label)
 		return
 	}
+	// 频控类失败不是「session 死亡」：RT 没失效，只是被上游限流。计死会在连续 3 轮
+	// 余额探测（5 分钟一轮）后禁用健康账号；MarkRenewDead 还会让面板误报「不可续期」。
+	// 不计罚、不记 authHeal 退避——下一轮 5 分钟后正好再试，频控窗口一过就自愈。
+	if upstream.IsRefreshThrottled(rerr) {
+		log.Printf("balance %s: 401 但 refresh 被频控，不计 session dead（%v）", label, rerr)
+		return
+	}
 	var re *upstream.Error
 	// Kind 之外再看一次 code=12153：doJSON 只用 env.Msg 做分类，而上游的 12153 文案
 	// 不总是英文原文（本地化后不含 marker 就会落成 ErrClient，死号便永远不计罚）。

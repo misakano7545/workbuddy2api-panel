@@ -150,6 +150,54 @@ var softRateMarkers = []string{
 
 var sessionDeadMarkers = []string{"Offline user session not found", "12153"}
 
+// refreshThrottleMarkers 刷新端点的频控/限流文案（小写比较；中文不受 ToLower 影响）。
+//
+// 为什么单列而不复用 softRateMarkers：本仓 12153 是 session dead 的权威码
+// （"Offline user session not found" / invalid_grant），同一码在刷新频控时也会出现
+// （上游原文「刷新太频繁，请稍后再试」）。只看码分不开两者，必须看文案；
+// 而 softRateMarkers 里的 "too many" 太宽（"too many sessions" 之类账号级文案
+// 会被误当频控），故只收刷新端点实证/上游已发布的形态。
+// 词表来源：wb-desktop 04042c9 的 isTransientRefreshFailure（其 CHANGELOG 把
+// 12153「刷新太频繁」明确归为瞬时拒绝）。
+var refreshThrottleMarkers = []string{
+	"刷新太频繁", "操作过于频繁", "请求过于频繁", "稍后再试", "稍后重试", "频率",
+	"rate limit", "rate-limit", "rate-limited", "too many requests",
+}
+
+// IsRefreshThrottled 报告一次 refresh 失败是否为频控类瞬时拒绝。
+//
+// 调用方（保活 / 余额 401 求证 / 请求路径预刷新 / 网关 401 求证）据此**不计 session
+// dead**：频控时 refresh token 并没有失效，手动或稍后刷新即可成功；按死号连败计数
+// 会在 3 轮后禁用健康账号（上游 04042c9 修的就是这个误判）。
+//
+// 只认 *Error 的原文：传输层错误（非 *Error）本来就不参与计罚。也不要求
+// Kind==ErrSessionDead——200 信封 + code 12153 + 本地化文案在 doJSONRaw 的
+// env.Code != 0 分支只用 env.Msg 分类，会落 ErrClient，那种形态同样是频控。
+func IsRefreshThrottled(err error) bool {
+	var ue *Error
+	if !errors.As(err, &ue) || ue == nil {
+		return false
+	}
+	msg := strings.ToLower(ue.Msg)
+	for _, m := range refreshThrottleMarkers {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsChannelBlockedBody 报告上游错误体里是否出现了 11128 通道风控码。
+//
+// 11128 是上游通道校验的错误码，文案随版本变化（"blocked by security policy" /
+// "channel verification failed, resend the request"）。上游客户端自己也是按 body
+// 里出现 "11128" 判定可重发，这里沿用同一口径用于「要不要先同号重发一次」。
+// 分类入口（Classify）另用严格的 hasBusinessCode，不拿子串当业务码——这里的
+// 子串判定只影响已经归为 ErrContentBlocked 的请求要不要多等一轮。
+func IsChannelBlockedBody(body string) bool {
+	return strings.Contains(body, "11128")
+}
+
 // accountFaultMarkers 账号级授权/配额故障关键词（大小写不敏感子串匹配）。
 //
 // 定位：这类错误是**账号本身状态**决定的本机故障，不是请求格式、不是临时限流、
@@ -901,6 +949,15 @@ func Classify(status int, body string) ErrKind {
 	// 正常请求误分类成「不再轮转」。
 	if status == http.StatusBadRequest && hasBusinessCode(body, "11151") {
 		return ErrEmptyContent
+	}
+	// 11128 是上游通道风控（反探测）的码，文案随版本变——"blocked by security
+	// policy"、"channel verification failed, resend the request" 至少两种，按文案
+	// 判会漏。归 ErrContentBlocked：不罚账号、不喂连败，由 handler 先同号重发一次，
+	// 仍拦才走 rescue 链。落 ErrClient 的代价是全池轮转 + NoteFailures 连败降权，
+	// 把健康号拖下水（上游 04042c9 把 11128 当可重发的瞬时错误）。
+	// 用 hasBusinessCode 而非子串：requestId 里碰巧带 11128 不算（同 11102 的判据）。
+	if status >= 400 && hasBusinessCode(body, "11128") {
+		return ErrContentBlocked
 	}
 	// 内容策略拦截（HTTP 400 + 审核文案）：判在通用 ErrClient 之前。
 	// 这是误报信号，不罚账号，由网关降级重试处理（见 handler.applyErrorPolicy）。

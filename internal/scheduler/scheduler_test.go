@@ -484,6 +484,74 @@ func TestRunKeepaliveSessionDeadDisables(t *testing.T) {
 	}
 }
 
+// 12153 + 频控文案是瞬时拒绝：不计 session dead，连续多轮也不禁用（上游 04042c9）。
+func TestRunKeepaliveRefreshThrottleNotSessionDead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		w.Write([]byte(`{"code":12153,"msg":"刷新太频繁，请稍后再试"}`))
+	}))
+	defer srv.Close()
+
+	// 延迟重试排在 1 小时后：本用例只验「不判死」，重试路径由下一条用例覆盖。
+	old := refreshRetryDelay
+	refreshRetryDelay = time.Hour
+	t.Cleanup(func() { refreshRetryDelay = old })
+
+	p := pool.New("")
+	a := &auth.Auth{UID: "u1", AccessToken: "old", RefreshToken: "rt", ExpiresAt: 1}
+	p.Add(a)
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	for i := 0; i < pool.SessionDeadThreshold()+2; i++ {
+		s.RunKeepaliveNow()
+	}
+	st, _ := p.Status("u1")
+	if st.Disabled || st.SessionDeadFails != 0 {
+		t.Fatalf("频控不该计 session dead: %+v", st)
+	}
+}
+
+// 频控后排一次延迟重试（测试压到 20ms）：重试成功换到新 token，计数保持清零。
+func TestRunKeepaliveRefreshThrottleRetryHeals(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(401)
+			w.Write([]byte(`{"code":12153,"msg":"刷新太频繁，请稍后再试"}`))
+			return
+		}
+		w.Write([]byte(`{"code":0,"data":{"accessToken":"new","expiresIn":3600}}`))
+	}))
+	defer srv.Close()
+
+	old := refreshRetryDelay
+	refreshRetryDelay = 20 * time.Millisecond
+	t.Cleanup(func() { refreshRetryDelay = old })
+
+	p := pool.New("")
+	a := &auth.Auth{UID: "u1", AccessToken: "old", RefreshToken: "rt", ExpiresAt: 1}
+	p.Add(a)
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	s.RunKeepaliveNow()
+	if st, _ := p.Status("u1"); st.Disabled || st.SessionDeadFails != 0 {
+		t.Fatalf("频控不该计 session dead: %+v", st)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.Lock()
+		at := a.AccessToken
+		a.Unlock()
+		if at == "new" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("延迟重试没有换到新 token")
+}
+
 // TestRunKeepaliveSessionDeadResetBySuccess 两次 12153 后刷新成功 → 计数清零，
 // 再来的 12153 从第 1 次重新计（不会因历史失败被继续追杀）。
 func TestRunKeepaliveSessionDeadResetBySuccess(t *testing.T) {

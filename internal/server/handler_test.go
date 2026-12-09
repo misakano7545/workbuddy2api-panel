@@ -2199,6 +2199,47 @@ func TestContentBlockedCustomModeDoesNotDegrade(t *testing.T) {
 	}
 }
 
+// TestContentBlocked11128RetriesSameAccountOnce 11128 是上游明示可重发的通道风控：
+// 等一轮后同号同 body 重发一次，仍拦才走 rescue 链；重发成功客户端无感。
+func TestContentBlocked11128RetriesSameAccountOnce(t *testing.T) {
+	var bodies [][]byte
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, raw)
+			if len(bodies) == 1 {
+				return &http.Response{
+					StatusCode: 400,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"code":11128,"msg":"channel verification failed, resend the request"}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sseOK)),
+			}, nil
+		})},
+		ChatBaseCN: "https://fake.example",
+	}
+	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
+	h := NewHandler(Config{Pool: p, Upstream: up, PromptMode: "passthrough", BlockedRetryDelay: time.Millisecond})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"hi"}]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s (want 200 after same-body resend)", rec.Code, rec.Body)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("want 2 upstream calls (400 + resend), got %d", len(bodies))
+	}
+	// 同 body 重发：第二次不能被 rescue 改写。
+	if string(bodies[0]) != string(bodies[1]) {
+		t.Errorf("resend body changed:\n1=%s\n2=%s", bodies[0], bodies[1])
+	}
+}
+
 // TestContentBlockedDoesNotPenalizeAccount ErrContentBlocked 不罚账号（无冷却/熔断/NoteError）。
 func TestContentBlockedDoesNotPenalizeAccount(t *testing.T) {
 	up := newFakeUpstream(t, func(authz string) (int, string, bool) {

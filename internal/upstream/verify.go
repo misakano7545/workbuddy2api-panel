@@ -105,6 +105,12 @@ func (c *Client) VerifySessionByRefresh(a *auth.Auth) VerifyVerdict {
 	if !errors.As(err, &re) {
 		return VerifyInconclusive // 传输层错误：没有判词
 	}
+	// 刷新频控同样是「没有判词」：RT 没失效，只是这次被限流。若判死，网关 401
+	// 求证路径会按 NoteSessionDead 连续计数把健康号禁用（见 chatCompletions 的
+	// 401 求证调用点）。
+	if IsRefreshThrottled(err) {
+		return VerifyInconclusive
+	}
 	// refresh 端点自身被拦截 / 上游抖动：都不是「token 失效」的证据。
 	if re.Status >= 500 || re.Status == http.StatusTooManyRequests ||
 		IsGatewayUnauthorized(re.Status, re.Msg) || IsWafBlocked(re.Status, re.Msg) {

@@ -166,3 +166,18 @@ func TestBalanceProbe401SessionDeadLocalizedMessage(t *testing.T) {
 		t.Fatalf("本地化 12153 文案也必须判死，session dead 计数=%d want 1", st.SessionDeadFails)
 	}
 }
+
+// 12153 + 频控文案不是死号证据：不计 session dead、不标「不可续期」。
+// 按死号处理会在连续 3 轮 5 分钟探测后禁用健康账号（上游 04042c9 的误判）。
+func TestBalanceProbe401RefreshThrottleNotSessionDead(t *testing.T) {
+	f := &healFake{sessionDie: true, dieMsg: "刷新太频繁，请稍后再试"}
+	srv := f.server(t)
+	a := &auth.Auth{UID: "u1", AccessToken: "at-old", RefreshToken: "rt-1", ExpiresAt: 1}
+	s := healScheduler(t, srv.URL, a)
+
+	s.RunBalanceRefreshNow()
+	st, _ := s.cfg.Pool.Status("u1")
+	if st.SessionDeadFails != 0 || st.Disabled || st.RenewDead {
+		t.Fatalf("频控不该计 session dead / 标 renew dead: %+v", st)
+	}
+}
