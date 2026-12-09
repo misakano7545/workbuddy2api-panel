@@ -1450,8 +1450,9 @@ if ($('accRealmTabs')) {
 
 // KPI 卡片动作（目前只有「总 token」切单位）。
 // 用事件委托绑在容器上：usStats 的 innerHTML 每轮刷新都重建，直接绑元素会失效。
-if ($('usStats')) {
-  $('usStats').addEventListener('click', ev => {
+const usStatsEl = $('usStats');
+if (usStatsEl && typeof usStatsEl.addEventListener === 'function') {
+  usStatsEl.addEventListener('click', ev => {
     const card = ev.target.closest('[data-kpi-act]');
     if (card && card.dataset.kpiAct === 'tokenUnit') toggleTokenUnit();
   });
@@ -5796,7 +5797,11 @@ function renderBalanceChart(series) {
   rows.forEach((s, si) => {
     const dead = bhIsDead(s);
     const color = bhColorOf(s.uid, dead ? 0 : liveIdx++, dead);
-    const pts = s.points.map(p => ({ x: X(Number(p.t) * 1000), y: Y(Number(p.c)), c: Number(p.c), t: Number(p.t) * 1000, g: p.d }));
+    // 先降采样再算坐标/画曲线：1434 点铺在 ~1700px 上每点仅 1.19px，
+    // 控制点比像素还密，平滑展不开。每 3px 一个点既保留形状又让曲线成形
+    // （保留桶内极值，尖峰不丢 —— 见 decimate 注释）。
+    const rawPts = decimate(s.points, Math.max(80, Math.round(iw / 3)));
+    const pts = rawPts.map(p => ({ x: X(Number(p.t) * 1000), y: Y(Number(p.c)), c: Number(p.c), t: Number(p.t) * 1000, g: p.d }));
     // 平滑 <path>（monotone，不过冲 —— 见 smoothPath 注释）+ 统一线宽/线帽。
     // 线宽按**本图系列数**取档，两处折线共用同一函数，风格不会各走各的。
     out += '<path fill="none" stroke="' + color + '" stroke-width="' + lineWidthFor(rows.length) +
@@ -6340,6 +6345,39 @@ function lineWidthFor(n) {
 
    边界：点数 <2 退回直线（无插值意义）；点数 ==2 直接给一条线段
    （两点之间任何"平滑"都是凭空造的弧度）。 */
+// decimate 按目标点数降采样，**每个桶保留首/尾/极值**。
+//
+// 为什么需要：采样是 30 分钟一点，30 天 = 1434 点；画布约 1700px，每点只占 1.19px。
+// 控制点比像素还密，贝塞尔曲线根本展不开 —— 平滑算法（Fritsch–Carlson）本身是对的，
+// 但输入密度超过显示能力，视觉上依然是锯齿。降采样后每点有 3px 以上空间，曲线才成形。
+//
+// 为什么不是「每隔 N 个取一个」：那样会**削掉尖峰**——余额突然暴涨/暴跌恰好落在被跳过
+// 的点上就看不见了。余额图的价值恰恰在「异常的跳变」，丢尖峰等于丢信息。
+// 故每桶保留首点、尾点、以及桶内最大/最小两个极值点。
+//
+// 顶点数上限 = 桶数 × 4（首尾各一 + 两极值），故实际返回 ≤ maxPts×4/2 量级；
+// 传入的 maxPts 按画布宽度/3 估，结果通常落在期望区间内。
+function decimate(pts, maxPts) {
+  if (!pts || pts.length <= maxPts || maxPts < 4) return pts;
+  const bucket = pts.length / maxPts;
+  const out = [];
+  for (let i = 0; i < pts.length; i += bucket) {
+    const seg = pts.slice(i, Math.min(pts.length, Math.ceil(i + bucket)));
+    if (!seg.length) break;
+    const first = seg[0], last = seg[seg.length - 1];
+    let mn = first, mx = first;
+    for (const p of seg) {
+      if (p.c < mn.c) mn = p;
+      if (p.c > mx.c) mx = p;
+    }
+    out.push(first);
+    // 极值点自己就是首尾时不重复 push（避免同点画两次导致切线退化）。
+    if (mn !== first && mn !== last) out.push(mn);
+    if (mx !== first && mx !== last && mx !== mn) out.push(mx);
+    if (last !== first) out.push(last);
+  }
+  return out;
+}
 function smoothPath(pts) {
   if (!pts || pts.length < 2) return '';
   if (pts.length === 2) {
