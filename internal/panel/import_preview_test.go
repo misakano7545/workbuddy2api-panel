@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -83,13 +85,30 @@ func (e *importPreviewEnv) post(t *testing.T, dryRun string, files map[string][]
 }
 
 type importPreviewResp struct {
-	DryRun     bool     `json:"dry_run"`
-	Total      int      `json:"total"`
-	Imported   int      `json:"imported"`
-	Skipped    int      `json:"skipped"`
-	Creates    int      `json:"creates"`
-	Overwrites int      `json:"overwrites"`
-	Errors     []string `json:"errors"`
+	DryRun     bool             `json:"dry_run"`
+	Total      int              `json:"total"`
+	Selected   int              `json:"selected"`
+	Imported   int              `json:"imported"`
+	Skipped    int              `json:"skipped"`
+	Creates    int              `json:"creates"`
+	Overwrites int              `json:"overwrites"`
+	Errors     []string         `json:"errors"`
+	Warnings   []string         `json:"warnings"`
+	BackupID   string           `json:"backup_id"`
+	Limits     map[string]int64 `json:"limits"`
+	Entries    []struct {
+		Index      int      `json:"index"`
+		Source     string   `json:"source"`
+		UID        string   `json:"uid"`
+		Realm      string   `json:"realm"`
+		Valid      bool     `json:"valid"`
+		Selected   bool     `json:"selected"`
+		Existing   bool     `json:"existing"`
+		Creates    bool     `json:"creates"`
+		Overwrites bool     `json:"overwrites"`
+		Warnings   []string `json:"warnings"`
+		Error      string   `json:"error"`
+	} `json:"entries"`
 }
 
 func decodePreview(t *testing.T, body string) importPreviewResp {
@@ -99,6 +118,70 @@ func decodePreview(t *testing.T, body string) importPreviewResp {
 		t.Fatalf("decode response: %v (%s)", err, body)
 	}
 	return r
+}
+
+// zipMembers 把若干成员打成一个内存 ZIP（按名字排序，保证字节确定）。
+func zipMembers(t *testing.T, members map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	names := make([]string, 0, len(members))
+	for n := range members {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		w, err := zw.Create(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(members[n]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// postFields 发一次带任意表单字段的导入请求（fields 按名字排序，保证可复现）。
+func (e *importPreviewEnv) postFields(t *testing.T, fields map[string]string, files map[string][]byte) (int, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fw, err := mw.CreateFormFile("file", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(files[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := mw.WriteField(k, fields[k]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/panel/api/import/cockpit", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	e.panel.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
 }
 
 func cockpitFile(t *testing.T, rows ...map[string]any) []byte {
@@ -249,5 +332,161 @@ func TestImportMultiFileCommitsWhenNotDryRun(t *testing.T) {
 	}
 	if n := len(e.panel.cfg.Pool.List()); n != 2 {
 		t.Fatalf("pool=%d want 2", n)
+	}
+}
+
+// ZIP 导入：只认 .json 成员，预览可按 selectedIndexes 只勾一部分；source 要能指到
+// 「哪个压缩包里的哪个成员」，预览同样零上游请求、零落盘。
+func TestImportZipPreviewSelectsSubset(t *testing.T) {
+	e := newImportPreviewEnv(t)
+	z := zipMembers(t, map[string][]byte{
+		"a.json": cockpitFile(t, map[string]any{
+			"uid": "u1", "access_token": "at1", "refresh_token": "rt1", "expires_at": time.Now().UnixMilli(),
+		}),
+		"b.json": cockpitFile(t, map[string]any{
+			"uid": "u2", "access_token": "at2", "refresh_token": "rt2", "expires_at": time.Now().UnixMilli(),
+		}),
+		"_manifest.tsv": []byte("file\tuid\n"),
+	})
+	code, out := e.postFields(t, map[string]string{"dryRun": "1", "selectedIndexes": "[1]"}, map[string][]byte{"accounts.zip": z})
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", code, out)
+	}
+	got := decodePreview(t, out)
+	if got.Total != 2 || got.Selected != 1 || got.Imported != 1 || got.Skipped != 0 {
+		t.Fatalf("total/selected/imported/skipped = %d/%d/%d/%d want 2/1/1/0（%s）",
+			got.Total, got.Selected, got.Imported, got.Skipped, out)
+	}
+	if len(got.Entries) != 2 {
+		t.Fatalf("entries=%d want 2（%s）", len(got.Entries), out)
+	}
+	if got.Entries[0].Source != "accounts.zip:a.json" || got.Entries[1].Source != "accounts.zip:b.json" {
+		t.Fatalf("source 没指到 ZIP 成员：%+v", got.Entries)
+	}
+	if got.Entries[0].Selected || !got.Entries[1].Selected {
+		t.Fatalf("selectedIndexes=[1] 应只勾第二条：%+v", got.Entries)
+	}
+	if got.Limits["accounts"] != 128 || got.Limits["input_bytes"] != 4<<20 {
+		t.Fatalf("limits 未透出：%+v", got.Limits)
+	}
+	if e.refreshCalls != 0 || e.upstreamHits != 0 {
+		t.Fatalf("预览发了上游请求：refresh=%d total=%d", e.refreshCalls, e.upstreamHits)
+	}
+	ents, err := os.ReadDir(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 0 {
+		t.Fatalf("预览写入了文件：%v", ents)
+	}
+}
+
+// duplicatePolicy=skip：池里已有的号直接跳过，不计数为覆盖，也不进求证队列。
+func TestImportDuplicatePolicySkip(t *testing.T) {
+	e := newImportPreviewEnv(t)
+	old := &auth.Auth{UID: "u9", AccessToken: "old-at", RefreshToken: "old-rt",
+		ExpiresAt: time.Now().Add(48 * time.Hour).Unix(), FilePath: filepath.Join(e.dir, "workbuddy-u9.json")}
+	if err := old.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	e.panel.cfg.Pool.Add(old)
+
+	body := cockpitFile(t, map[string]any{
+		"uid": "u9", "access_token": "new-at", "refresh_token": "new-rt", "expires_at": time.Now().UnixMilli(),
+	})
+	code, out := e.postFields(t, map[string]string{"dryRun": "1", "duplicatePolicy": "skip"}, map[string][]byte{"a.json": body})
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", code, out)
+	}
+	got := decodePreview(t, out)
+	if got.Imported != 0 || got.Skipped != 1 || got.Creates != 0 || got.Overwrites != 0 {
+		t.Fatalf("imported/skipped/creates/overwrites = %d/%d/%d/%d want 0/1/0/0（%s）",
+			got.Imported, got.Skipped, got.Creates, got.Overwrites, out)
+	}
+	if !strings.Contains(strings.Join(got.Warnings, " | "), "duplicatePolicy=skip") {
+		t.Fatalf("跳过原因要说清是策略所致：%v", got.Warnings)
+	}
+	saved, err := os.ReadFile(filepath.Join(e.dir, "workbuddy-u9.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), "old-at") {
+		t.Fatalf("skip 策略改动了已有凭据：%s", saved)
+	}
+}
+
+// selectedIndexes 越界要整体 400，不能静默少导。
+func TestImportSelectedIndexesOutOfRange(t *testing.T) {
+	e := newImportPreviewEnv(t)
+	body := cockpitFile(t, map[string]any{
+		"uid": "u1", "access_token": "at1", "refresh_token": "rt1", "expires_at": time.Now().UnixMilli(),
+	})
+	code, out := e.postFields(t, map[string]string{"dryRun": "1", "selectedIndexes": "5"}, map[string][]byte{"a.json": body})
+	if code != http.StatusBadRequest || !strings.Contains(out, "selectedIndexes") {
+		t.Fatalf("越界索引应 400 并点名参数：code=%d %s", code, out)
+	}
+}
+
+// 真实导入会留批次备份；rollback 把这一批新建的号删掉、出池，重复回滚 409。
+func TestTransferRollbackRemovesImportedAccounts(t *testing.T) {
+	e := newImportPreviewEnv(t)
+	body := cockpitFile(t, map[string]any{
+		"uid": "u1", "access_token": "at1", "refresh_token": "rt1", "expires_at": time.Now().UnixMilli(),
+	})
+	code, out := e.postFields(t, nil, map[string][]byte{"a.json": body})
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", code, out)
+	}
+	got := decodePreview(t, out)
+	if got.BackupID == "" {
+		t.Fatalf("真实导入应返回 backup_id：%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "workbuddy-u1.json")); err != nil {
+		t.Fatalf("导入未落盘：%v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/panel/api/accounts/transfer/rollback",
+		strings.NewReader(`{"backup_id":"`+got.BackupID+`"}`))
+	e.panel.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rollback code=%d body=%s", rec.Code, rec.Body)
+	}
+	var rb struct {
+		OK      bool `json:"ok"`
+		Removed int  `json:"removed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rb); err != nil {
+		t.Fatal(err)
+	}
+	if !rb.OK || rb.Removed != 1 {
+		t.Fatalf("rollback 结果 ok=%v removed=%d want true/1（%s）", rb.OK, rb.Removed, rec.Body)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "workbuddy-u1.json")); !os.IsNotExist(err) {
+		t.Fatalf("回滚后凭据文件应已删除：err=%v", err)
+	}
+	if n := len(e.panel.cfg.Pool.List()); n != 0 {
+		t.Fatalf("回滚后池应为空：%d", n)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/panel/api/accounts/transfer/rollback",
+		strings.NewReader(`{"backup_id":"`+got.BackupID+`"}`))
+	e.panel.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("重复回滚应 409：code=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
+// auth_dir 是相对路径时，同级目录会落到工作目录：必须退回 auth_dir 内的隐藏子目录，
+// 否则备份会躺在进程 cwd 里（且和任何「文件系统根同级」的推断都无关）。
+func TestTransferBackupRootFallsBackForRelativeAuthDir(t *testing.T) {
+	p := New(Config{AuthDir: "auths"})
+	if got := p.transferBackupRoot(); got != filepath.Join("auths", ".transfer-backups") {
+		t.Fatalf("transferBackupRoot=%q want auths/.transfer-backups", got)
+	}
+	p = New(Config{AuthDir: "/var/lib/wb2api/auths"})
+	if got := p.transferBackupRoot(); got != filepath.Join("/var/lib/wb2api", "account-transfer-backups") {
+		t.Fatalf("transferBackupRoot=%q want /var/lib/wb2api/account-transfer-backups", got)
 	}
 }
