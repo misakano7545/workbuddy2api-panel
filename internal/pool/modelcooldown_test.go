@@ -618,3 +618,46 @@ func TestCooldownModelBusyKeepsLaterCooldown(t *testing.T) {
 		t.Errorf("繁忙窗口把已有冷却从 50m 缩短到了 %v", d)
 	}
 }
+
+// 只解一个模型：同号其他模型的冷却与账号级 until 必须保留（上游 #687）。
+func TestClearCooldownOneModelLeavesOthers(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	now := time.Now()
+	p.CooldownSoftForModel("u1", time.Minute, now.Add(time.Hour), "glm-5.3", "6004 model rate limit")
+	p.CooldownSoftForModel("u1", time.Minute, now.Add(time.Hour), "hy3-x", "6004 model rate limit")
+
+	if !p.ClearCooldown("u1", "glm-5.3") {
+		t.Fatal("ClearCooldown 报告账号不存在")
+	}
+	p.mu.RLock()
+	_, keptA := p.byUID["u1"].modelCooldowns["glm-5.3"]
+	_, keptB := p.byUID["u1"].modelCooldowns["hy3-x"]
+	until := p.byUID["u1"].until
+	p.mu.RUnlock()
+	if keptA {
+		t.Error("glm-5.3 的冷却条目应被删除")
+	}
+	if !keptB {
+		t.Error("hy3-x 的冷却条目不得被连带清掉")
+	}
+	if !until.IsZero() {
+		t.Errorf("until=%v 不得被按模型解冷却改写", until)
+	}
+}
+
+// 清全部冷却不得把禁用/暂停一起打开（与 Revive 的分工）；未知 uid 返回 false。
+func TestClearCooldownDoesNotReviveDisabled(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.Disable("u1", "人工禁用")
+	if !p.ClearCooldown("u1", "") {
+		t.Fatal("ClearCooldown 报告账号不存在")
+	}
+	if st, _ := p.Status("u1"); !st.Disabled {
+		t.Fatal("清冷却不得解除禁用")
+	}
+	if p.ClearCooldown("missing", "") {
+		t.Fatal("未知 uid 应返回 false")
+	}
+}

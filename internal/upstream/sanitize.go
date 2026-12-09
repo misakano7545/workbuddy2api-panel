@@ -156,7 +156,27 @@ var sanitizeIdentityVerbs = []string{
 	"powered by", "built on", "built by", "created by", "developed by", "made by", "trained by",
 }
 
-// sanitizeRewrites 改写层：全模板句逐字替换（每句只改一个词，语义不变）。
+// sanitizeCodexIntroRe Codex CLI 基础指令首句（上游 #675 → #689）。
+//
+// 两种拼写都是指纹：原文 `…in the Codex CLI, a terminal-based…`，以及本仓旧版
+// 为绕过第一版规则而发的 `…in the Codex CLI tool, a terminal-based…` —— 上游
+// 后来把 `CLI tool` 变体一并纳入逐字匹配（#689 用例对两种拼写都断言被改写），
+// 「换一个词」的改法随之失效。这里整句换成中性句：句子里不含任何品牌/渠道标识，
+// 语义（"你是一个编码代理"）保留，后续句子与行为指令原样不动。
+//
+// 用正则而非字面量表项：两种拼写只差 ` tool`，一条正则同时覆盖；句尾按第一个
+// 句点收（[^.\n]*\.），不会把后面的 "Codex CLI is an open source project…"
+// 一起吃进来。替换结果不再匹配本正则，幂等。
+//
+// 大小写：正则是 (?i)，但预检（sanitizeFeatures）是大小写敏感的，所以真正保住的
+// 是「首句大小写固定」的官方客户端形态；这条与 sanitizeFeatures 其它项的口径一致。
+var sanitizeCodexIntroRe = regexp.MustCompile(
+	`(?i)You are a coding agent running in the Codex CLI(?: tool)?[^.\n]*\.`)
+
+const sanitizeCodexIntroReplacement = "You are a helpful AI assistant."
+
+// sanitizeRewrites 改写层：全模板句逐字替换。前几项只换一个词、语义不变；
+// Codex 首句例外，整句中性化（见 sanitizeCodexIntroRe，两种拼写都是指纹）。
 //
 // 身份句的匹配串**不带结尾标点**（只到 "…for Claude" 为止）：
 // CLI 版这句以句号收尾（"…for Claude."），桌面版（claude-desktop-3p / Agent SDK）
@@ -173,10 +193,6 @@ var sanitizeRewrites = [][2]string{
 	{
 		"Main branch (you will usually use this for PRs)",
 		"Default branch (you will usually use this for PRs)",
-	},
-	{
-		"You are a coding agent running in the Codex CLI, a terminal-based coding assistant.",
-		"You are a coding agent running in the Codex CLI tool, a terminal-based coding assistant.",
 	},
 	{
 		// 反馈句：整句带 Anthropic 仓库链接，上游按整句拦截（只留链接或只留半边均不拦，
@@ -237,6 +253,9 @@ func sanitizeTextWith(text string, brand bool) string {
 	for _, rw := range sanitizeRewrites {
 		text = strings.ReplaceAll(text, rw[0], rw[1])
 	}
+	// Codex 首句整句中性化。放在字面量循环之后：即便客户端已经发的是旧版
+	// `CLI tool` 拼写，也一并收掉（正则里 `(?: tool)?` 两种都覆盖）。
+	text = sanitizeCodexIntroRe.ReplaceAllString(text, sanitizeCodexIntroReplacement)
 	if brand {
 		// 身份句式先于品牌词：正则要匹配原文里的品牌全名，先换品牌会让规则失配。
 		text = sanitizeIdentitySentenceRe.ReplaceAllString(text, sanitizeIdentitySentenceReplacement)
