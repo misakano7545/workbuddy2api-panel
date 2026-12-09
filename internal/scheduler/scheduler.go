@@ -4,10 +4,14 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
+	"math"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +22,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
+	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/session"
 	"github.com/misakano7545/workbuddy2api-panel/internal/taskhist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -101,6 +106,15 @@ type Config struct {
 	// RunStampFile 启动补跑去重记录的落盘路径（见 runstamps.go）。空 = 不持久化，
 	// 每次重启都补一轮（旧行为）。
 	RunStampFile string
+
+	// CreditReminderFile 积分到期提醒的「已发记账」落盘路径（见 credit_expiry 段）。
+	// 空 = 只记进程内，重启后当天会重发一次。
+	CreditReminderFile string
+
+	// Notifier 排程侧通知出口（main 装配期注入 alerting 的 Notify；nil = 只写进程日志）。
+	// 与 GrowthRunner / SweepRunner 同款：Config 给默认值，SetNotifier 供装配期后置注入
+	// （main 里 mon 比 sch 晚创建）。
+	Notifier func(string)
 }
 
 // Scheduler 调度器。
@@ -155,6 +169,16 @@ type Scheduler struct {
 	benefitGuardMu sync.Mutex
 	benefitGuard   map[string]bool
 
+	// creditReminderMu/creditReminder 积分到期提醒的去重记账（key = uid|YYYY-MM-DD）。
+	// 有 CreditReminderFile 时以磁盘为准（见本文件 credit expiry 段的 load/save），这个
+	// map 只在未配置路径时当进程内兜底。
+	creditReminderMu sync.Mutex
+	creditReminder   map[string]creditReminderMark
+
+	// notifyMu 保护 notify：装配期之后才注入，读取时可能并发。
+	notifyMu sync.Mutex
+	notify   func(string)
+
 	// authHealMu/authHealAt 401→refresh 求证的退避记账（uid → 上次求证成功时刻）。
 	// 降级 token（billing 恒 401、chat 仍可用）会让每轮探测都 401，不设退避就是每
 	// 5 分钟轮换一次 RT——换不来可用凭据，只放大上游风控与并发竞态。
@@ -194,11 +218,13 @@ func New(cfg Config) *Scheduler {
 		cfg.KeepaliveRefreshWindow = 7 * 24 * time.Hour
 	}
 	return &Scheduler{
-		cfg:           cfg,
-		adoptTried:    make(map[string]string),
-		rearmSchedule: make(chan struct{}, 1),
-		rearmBalance:  make(chan struct{}, 1),
-		rearmSweep:    make(chan struct{}, 1),
+		cfg:            cfg,
+		adoptTried:     make(map[string]string),
+		rearmSchedule:  make(chan struct{}, 1),
+		rearmBalance:   make(chan struct{}, 1),
+		rearmSweep:     make(chan struct{}, 1),
+		creditReminder: map[string]creditReminderMark{},
+		notify:         cfg.Notifier,
 	}
 }
 
@@ -263,6 +289,21 @@ func (s *Scheduler) SetKeepaliveRefreshWindow(d time.Duration) {
 	s.schedMu.Lock()
 	s.cfg.KeepaliveRefreshWindow = d
 	s.schedMu.Unlock()
+}
+
+// SetNotifier 后置注入排程侧通知出口（main 里 alerting Monitor 比 Scheduler 晚创建）。
+// nil（或未注入）= 只写进程日志。
+func (s *Scheduler) SetNotifier(fn func(string)) {
+	s.notifyMu.Lock()
+	s.notify = fn
+	s.notifyMu.Unlock()
+}
+
+// notifier 当前通知出口；未注入返回 nil。
+func (s *Scheduler) notifier() func(string) {
+	s.notifyMu.Lock()
+	defer s.notifyMu.Unlock()
+	return s.notify
 }
 
 // Reconfigure 热更新排程参数（面板保存配置后调用）：改时点/开关并通知运行中的循环重算。
@@ -976,6 +1017,9 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 	}
 	wg.Wait()
 	s.lastBalanceRefresh.Store(time.Now().UnixNano())
+	// 余额快照刚写完，顺手看一眼到期批次（见本文件 credit expiry 段）。必须放在
+	// wg.Wait() 之后：buckets 是各 goroutine 并发写进去的，提前看会漏掉本轮刚更新的账号。
+	s.checkCreditExpiryReminders(cst.Now())
 }
 
 // SetJitter 热改周期抖动比例（千分比；<=0 关闭）。balance 与 sweep 各自独立。
@@ -1080,4 +1124,181 @@ func (s *Scheduler) BalanceRefreshedAt() time.Time {
 		return time.Unix(0, v)
 	}
 	return time.Time{}
+}
+
+// ── 积分到期主动提醒 ──────────────────────────────────────────────────────
+//
+// 余额快照里早就有「哪天到期多少分」（pool.Status.CreditsExpiryBuckets），但此前只有
+// 面板展示与「优先烧快到期」路由，没有任何推送出口——积分到期当天静默作废。
+//
+// 口径对齐上游 credit-expiry.js：提前 3 天进窗口，同一批次最多提醒 3 次（D-3/D-2/D-1），
+// 同一天不重复发，已过期/已消失的批次记账自动清掉。
+//
+// 为什么不加配置键：新增对外配置项必须同时出现在 config.example.json（TestConfigExampleIsValid
+// 守着），而那是本仓禁改文件。默认值就在这里，要可调时再由人补 schedule.* 键与示例。
+
+const (
+	// creditExpiryAdvanceDays 进入提醒窗口的提前天数（上游默认 3）。
+	creditExpiryAdvanceDays = 3
+	// creditExpiryMaxReminders 同一到期批次最多提醒几次（上游默认 3：D-3 / D-2 / D-1）。
+	creditExpiryMaxReminders = 3
+	// creditExpiryNotifyHour 最早几点开始推（CST）。余额刷新是分钟级循环，不加这道闸
+	// 会把提醒推到凌晨；上游默认 09:00，这里同口径。
+	creditExpiryNotifyHour = 9
+	// creditExpiryMaxLines 一条通知最多列几个批次：账号多时防 webhook / 日志被撑爆。
+	creditExpiryMaxLines = 20
+)
+
+// creditReminderMark 一个到期批次（uid|日期）的已发记账。
+type creditReminderMark struct {
+	Count   int    `json:"count"`
+	LastDay string `json:"last_day"`
+}
+
+// creditExpiryItem 本轮要提醒的一行。
+type creditExpiryItem struct {
+	key      string
+	who      string
+	date     string
+	daysLeft int
+	remain   int64
+}
+
+// checkCreditExpiryReminders 扫一遍池内到期批次，按去重规则发一条汇总通知。
+// 返回本次记账（= 已提醒）的批次数。由 RunBalanceRefreshNow 在余额快照写完之后调用。
+//
+// 整段持 creditReminderMu：面板「刷新余额」与后台 ticker 可能同时进来，两边各自读到
+// 「本批还没发过」就会各推一条。持锁期间会做一次 webhook POST（5s 超时），可接受——
+// 另一个调用方原本也要等这一轮余额刷完。
+func (s *Scheduler) checkCreditExpiryReminders(now time.Time) int {
+	if s.cfg.Pool == nil {
+		return 0
+	}
+	now = now.In(cst.Loc)
+	if now.Hour() < creditExpiryNotifyHour {
+		return 0
+	}
+	today := cst.Day(now)
+
+	s.creditReminderMu.Lock()
+	defer s.creditReminderMu.Unlock()
+
+	marks := s.loadCreditRemindersLocked()
+	var items []creditExpiryItem
+	for _, st := range s.cfg.Pool.List() {
+		// 禁用号不提醒：上游对 enabled=false 的任务同样跳过；这些号不接单，余额冻结
+		// 在池里，等 revive 后下一轮会照常提醒。
+		if st.Disabled {
+			continue
+		}
+		for _, b := range st.CreditsExpiryBuckets {
+			if b.Remain <= 0 || b.Date == "" || b.Date < today {
+				continue
+			}
+			daysLeft := dayDiff(today, b.Date)
+			if daysLeft > creditExpiryAdvanceDays {
+				continue
+			}
+			key := st.UID + "|" + b.Date
+			m := marks[key]
+			// 次数用尽 / 同一天已发：都不再发。
+			if m.Count >= creditExpiryMaxReminders || m.LastDay == today {
+				continue
+			}
+			items = append(items, creditExpiryItem{
+				key: key, who: logfmt.Label(st.UID, st.Nickname),
+				date: b.Date, daysLeft: daysLeft, remain: b.Remain,
+			})
+		}
+	}
+	if len(items) == 0 {
+		return 0
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].date != items[j].date {
+			return items[i].date < items[j].date
+		}
+		return items[i].who < items[j].who
+	})
+
+	msg := creditExpiryMessage(items)
+	log.Printf("credit-expiry: %s", msg) // 未配 webhook 时这条就是唯一出口
+	if fn := s.notifier(); fn != nil {
+		fn(msg)
+	}
+	for _, it := range items {
+		marks[it.key] = creditReminderMark{Count: marks[it.key].Count + 1, LastDay: today}
+	}
+	s.saveCreditRemindersLocked(marks, today)
+	return len(items)
+}
+
+// creditExpiryMessage 组装一条人话通知。多行纯文本：webhook 接收方（企业微信/钉钉/
+// Slack 的 text 字段）都不需要额外解析。
+func creditExpiryMessage(items []creditExpiryItem) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "积分到期提醒：%d 个批次将在 %d 天内过期", len(items), creditExpiryAdvanceDays)
+	shown := items
+	if len(shown) > creditExpiryMaxLines {
+		shown = shown[:creditExpiryMaxLines]
+	}
+	for _, it := range shown {
+		left := "今天到期"
+		if it.daysLeft > 0 {
+			left = fmt.Sprintf("还剩 %d 天", it.daysLeft)
+		}
+		fmt.Fprintf(&b, "\n- %s：%d 积分，%s到期（%s）", it.who, it.remain, left, it.date)
+	}
+	if n := len(items) - len(shown); n > 0 {
+		fmt.Fprintf(&b, "\n- …… 另有 %d 个批次未列出（详见面板「积分到期提醒」）", n)
+	}
+	return b.String()
+}
+
+// dayDiff to-from 的自然日差（两个日期都按 CST 零点解析）。解析失败返回一个远大于
+// 窗口的数——脏日期按「还早」处理，宁可漏提醒也不误报。
+func dayDiff(from, to string) int {
+	a, err1 := time.ParseInLocation("2006-01-02", from, cst.Loc)
+	b, err2 := time.ParseInLocation("2006-01-02", to, cst.Loc)
+	if err1 != nil || err2 != nil {
+		return 1 << 30
+	}
+	return int(math.Round(b.Sub(a).Hours() / 24))
+}
+
+// loadCreditRemindersLocked 读记账（调用方持 creditReminderMu）。
+// 配置了文件时以磁盘为准；读不到/解析失败当空表——最多多提醒一次，不能因此不提醒。
+func (s *Scheduler) loadCreditRemindersLocked() map[string]creditReminderMark {
+	if s.cfg.CreditReminderFile == "" {
+		if s.creditReminder == nil {
+			s.creditReminder = map[string]creditReminderMark{}
+		}
+		return s.creditReminder
+	}
+	out := map[string]creditReminderMark{}
+	if raw, err := safefile.Read(s.cfg.CreditReminderFile, nil); err == nil && len(raw) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+// saveCreditRemindersLocked 先清掉已过期批次的记账（到期日 < 今天）再落盘。
+// 不清的话，下一期同一天数的批次会被旧计数卡住（上游同一处清理逻辑）。
+func (s *Scheduler) saveCreditRemindersLocked(marks map[string]creditReminderMark, today string) {
+	for k := range marks {
+		if i := strings.LastIndexByte(k, '|'); i >= 0 && k[i+1:] < today {
+			delete(marks, k)
+		}
+	}
+	if s.cfg.CreditReminderFile == "" {
+		s.creditReminder = marks
+		return
+	}
+	raw, err := json.Marshal(marks)
+	if err == nil {
+		err = safefile.Write(s.cfg.CreditReminderFile, raw, 0o600)
+	}
+	if err != nil {
+		log.Printf("scheduler: 积分提醒记账落盘失败（重启后当天会重发一次）: %v", err)
+	}
 }

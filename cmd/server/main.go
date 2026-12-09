@@ -388,6 +388,8 @@ func main() {
 		AccountSpreadMinGapSeconds: cfg.Schedule.AccountSpreadMinGapSeconds,
 		// 启动补跑去重：与 state.json 同目录，重启多次只在当天补一轮。
 		RunStampFile: filepath.Join(filepath.Dir(cfg.StateFile), "task-runs.json"),
+		// 积分到期提醒去重记账：与 state.json 同目录，重启不重发当天已发过的。
+		CreditReminderFile: filepath.Join(filepath.Dir(cfg.StateFile), "credit-reminders.json"),
 	})
 	// 扫描周期：0 = 关闭（开关关着时也不启动）。热改走同一入口。
 	if cfg.Pool.QuotaScanEnabled {
@@ -796,6 +798,8 @@ func main() {
 		go mon.Run(ctx)
 		// 排程轮次结果汇总的推送出口（告警 webhook 同一条管道；未启用则只落面板日志）。
 		pn.SetNotifier(mon.Notify)
+		// 积分到期提醒复用同一条 webhook（未启用告警时这里不注入，只剩进程日志）。
+		sch.SetNotifier(mon.Notify)
 		log.Printf("alerting: webhook on, every %ds", cfg.Alerting.IntervalSeconds)
 		// 上游目录改版监控也走这条管道（未启用告警时只写日志，见下方 watchdog 段）。
 		if cfg.Watchdog.Enabled {
