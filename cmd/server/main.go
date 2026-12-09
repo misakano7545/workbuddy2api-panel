@@ -716,6 +716,8 @@ func main() {
 		CacheLowRate:     cfg.Budget.CacheLowRate,
 		// 入站请求体 OOM 护栏 + 11140 连坐暂停（两处都只在启动时读，改完需重启）。
 		MaxPayloadBytes: cfg.Server.MaxPayloadBytes,
+		// 大请求体图片整形（默认关闭；WB2A_SHAPE_MAX_BYTES 开启）。
+		Shape:           server.ShapeOptionsFromEnv(),
 		RestrictionHold: time.Duration(cfg.Upstream.RestrictionHoldSeconds) * time.Second,
 		// 等上游首帧期间的 SSE 注释帧间隔（server.head_keepalive，缺省 1.5s）。
 		HeadKeepalive: cfg.HeadKeepaliveDur,

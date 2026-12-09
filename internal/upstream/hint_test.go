@@ -127,3 +127,32 @@ func TestNoHealthyAccountHintForModel(t *testing.T) {
 		}
 	}
 }
+
+// TestIsAdvisoryBlock 11-128 / 11128「请求被拦截，请重新发送」的判定必须窄：
+// 只认这两个 code 与建议重发文案，其它请求级 400 不命中（否则会把普通参数错误
+// 也重发两遍、并误报「换号无用」）。
+func TestIsAdvisoryBlock(t *testing.T) {
+	cases := []struct {
+		body string
+		want bool
+	}{
+		{`{"code":"11-128","msg":"request illegal","displayMsg":{"zh":"请求被拦截，请重新发送"}}`, true},
+		{`{"code":11128,"msg":"Illegal API invocation from an unapproved channel"}`, true},
+		{`{"error":{"message":"Request blocked. Please send it again."}}`, true},
+		{`{"code":11001,"msg":"请求参数错误"}`, false},
+		// 11-128 也被内容审核复用：不带建议重发文案的不得重发（本仓既有
+		// content_blocked 用例就是 `{"code":11-128,"msg":"blocked by security policy"}`）。
+		{`{"code":11-128,"msg":"blocked by security policy"}`, false},
+		{`{"code":11140,"msg":"request illegal"}`, false},
+		{``, false},
+	}
+	for _, c := range cases {
+		if got := IsAdvisoryBlock(c.body); got != c.want {
+			t.Errorf("IsAdvisoryBlock(%q)=%v want %v", c.body, got, c.want)
+		}
+	}
+	// GatewayHint 接到 advisory 形态时要明确「换号无用」，而不是回中性 Kind 文案。
+	if got := GatewayHint(ErrAccountFault, cases[0].body, HintContext{}); got != "upstream's channel check rejected this request (11-128) even after automatic resends; retry the turn — switching accounts will not help" {
+		t.Errorf("advisory hint = %q", got)
+	}
+}
