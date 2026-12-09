@@ -255,3 +255,20 @@ func TestTaskByCodeFallsBackToMPList(t *testing.T) {
 		t.Fatal("默认列表未命中时应回落 mp 口径找到该任务")
 	}
 }
+
+// TestRestoredTaskActionsRegistered 补回的四个任务必须有可跑的 run：
+// 表项存在但 run 为 nil 会掉进「补领：无自动动作」，任务永远停在 0/N。
+// 名单只钉「表项在且 run 非 nil」，不钉具体实现（Buddy_App_QQ 与 Buddy_App 共用
+// runBuddyApp 是刻意的：同一组事件同时满足两个判据）。
+func TestRestoredTaskActionsRegistered(t *testing.T) {
+	for _, code := range []string{"Model_chat_GLM5.2", "Buddy_App_QQ", "create_canvas", "black_cat"} {
+		act := autoActionFor(code)
+		if act == nil {
+			t.Errorf("%s 不在 autoActions 里：任务中心点了没有动作", code)
+			continue
+		}
+		if act.run == nil {
+			t.Errorf("%s 表项存在但 run 为 nil：执行器只会补领，永远做不动进度", code)
+		}
+	}
+}

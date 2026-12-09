@@ -1,6 +1,4 @@
 // streak_extras.go 新手礼包 / 连登 heatmap / 补签卡 API（growth / billing 域的增补接口）。
-//
-// 原 blackcat.go：夜猫子 black_cat 已从上游下架，任务链与排程一并删除。
 package upstream
 
 import (

@@ -6,8 +6,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 )
 
 // TestGrowthStreakParsesDays 解析 data.streak.days（probe_active.py 同口径）。
@@ -173,5 +175,30 @@ func TestHeatmapBrokenDatesStopsOnBadContract(t *testing.T) {
 	}
 	if _, err := (&Client{}).HeatmapBrokenDates(&auth.Auth{}, nil); err == nil {
 		t.Error("full=nil 应返回错误（不猜窗口）")
+	}
+}
+
+// TestInNightWindow 夜猫子计数窗口按 CST 判定（23:00–08:00），
+// 不受宿主时区影响：UTC 容器里必须显式转 cst.Loc，否则窗口整体错 8 小时。
+func TestInNightWindow(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 9, h, m, 0, 0, cst.Loc) }
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{
+		{at(22, 59), false},
+		{at(23, 0), true},
+		{at(0, 0), true},
+		{at(7, 59), true},
+		{at(8, 0), false},
+		{at(12, 0), false},
+	} {
+		if got := InNightWindow(c.at); got != c.want {
+			t.Errorf("InNightWindow(%s) = %v, want %v", c.at.Format("15:04"), got, c.want)
+		}
+	}
+	// 同一瞬间换宿主时区（UTC 16:00 = CST 次日 00:00）仍在窗口内。
+	if !InNightWindow(time.Date(2026, 12, 9, 16, 0, 0, 0, time.UTC)) {
+		t.Error("16:00Z（CST 00:00）应落在计数窗口内")
 	}
 }

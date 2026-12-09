@@ -150,6 +150,7 @@ type Config struct {
 		TravelHours    []int `json:"travel_hours"`    // [9,21]
 		ActivityHours  []int `json:"activity_hours"`  // [10]
 		KeepaliveHours []int `json:"keepalive_hours"` // [22]
+		BlackcatHours  []int `json:"blackcat_hours"`  // [23] 夜猫子窗口（23:00–08:00 计数）
 		// KeepaliveRefreshWindow 周期 token 保活的临期窗口（如 "720h"=30 天）：排程到点
 		// 的保活只刷新剩余有效期 <= 窗口（或已过期/无 expiry）的凭证；面板手动
 		// 「全部保活」始终全量，不受影响。空 = 默认 "720h"；非法或 <=0 的值 fail fast。
@@ -175,6 +176,7 @@ type Config struct {
 		TravelEnabled    bool `json:"travel_enabled"`    // 缺省 true；false = 完全停猫猫旅行
 		ActivityEnabled  bool `json:"activity_enabled"`  // 缺省 true；false = 停活跃上报
 		KeepaliveEnabled bool `json:"keepalive_enabled"` // 缺省 true；false = 关 token 保活
+		BlackcatEnabled  bool `json:"blackcat_enabled"`  // 缺省 true；false = 关夜猫子
 		GrowthEnabled    bool `json:"growth_enabled"`    // 缺省 true；false = 关成长任务队列
 		// WebActivityEnabled 国际版「网页通道」每日活跃腿（issue #111）。**缺省 false**，
 		// 与上面五个「缺省 true」的开关相反：上游实测每日 30 积分由活跃上报本身触发，
@@ -237,6 +239,11 @@ type Config struct {
 		// 「无卡/无断点/数据异常一律跳过，绝不瞎补」）。这里默认不动既有行为，
 		// 想保守的部署把它设成 1 即可——两轮之间还有次日签到，急不来。
 		MakeupCardsPerRound int `json:"makeup_cards_per_round"` // 缺省 0（不限）；>0 = 每轮上限
+
+		// 夜间参与上限（人味化）：夜猫子等夜间任务的参与账号收窄为积分最高的前 N 个，
+		// 0 = 不限（旧行为全池参加）。夜猫子是唯一「整任务都是真实模型对话」的任务，
+		// 深夜全池齐做真实对话指纹最重，故只收窄它。
+		NightAccountCap int `json:"night_account_cap"` // 缺省 0（不限）；>0 = Top-N 按积分
 
 		// 额度窗口探针（pool/window.go + scheduler/windowprobe.go）：上游 429 带
 		// 「将在 … 重置」时登记窗口，到点主动发一个最小请求，把新一轮额度窗口的
@@ -935,12 +942,14 @@ func Default() *Config {
 	// 周期保活临期窗口默认 7 天：排程保活只刷新一周内到期的凭证，其余账号不动。
 	c.Schedule.KeepaliveRefreshWindow = "720h"
 	c.Schedule.GrowthHours = []int{11}
+	c.Schedule.BlackcatHours = []int{23}
 	// 开关「缺省 true」靠这几行实现：Load 先取 Default() 再 json.Unmarshal 覆盖，
 	// 键缺席（或为 null）时字段原样保留 true，只有显式 false 才关。
 	c.Schedule.CheckinEnabled = true
 	c.Schedule.TravelEnabled = true
 	c.Schedule.ActivityEnabled = true
 	c.Schedule.KeepaliveEnabled = true
+	c.Schedule.BlackcatEnabled = true
 	c.Schedule.GrowthEnabled = true
 	c.Schedule.BalanceRefreshEnabled = true
 	c.Schedule.BalanceRefreshMinutes = 5
@@ -1749,6 +1758,9 @@ func (c *Config) normalize() error {
 	if c.KeepaliveRefreshWindowDur <= 0 {
 		return fmt.Errorf("schedule.keepalive_refresh_window: %q 必须为正时长（如 720h）", c.Schedule.KeepaliveRefreshWindow)
 	}
+	if len(c.Schedule.BlackcatHours) == 0 {
+		c.Schedule.BlackcatHours = []int{23}
+	}
 	if len(c.Schedule.GrowthHours) == 0 {
 		c.Schedule.GrowthHours = []int{11}
 	}
@@ -1819,6 +1831,9 @@ func (c *Config) normalize() error {
 	}
 	if c.Schedule.TaskSweepJitterPermill < 0 || c.Schedule.TaskSweepJitterPermill > 500 {
 		return fmt.Errorf("schedule.task_sweep_jitter_permill: %d 非法（0 = 关闭，上限 500）", c.Schedule.TaskSweepJitterPermill)
+	}
+	if c.Schedule.NightAccountCap < 0 {
+		return fmt.Errorf("schedule.night_account_cap: %d 非法（0 = 不限，>0 = Top-N）", c.Schedule.NightAccountCap)
 	}
 	if c.Schedule.MakeupCardsPerRound < 0 {
 		return fmt.Errorf("schedule.makeup_cards_per_round: %d 非法（0 = 不限，>0 = 每轮上限）", c.Schedule.MakeupCardsPerRound)
@@ -1928,6 +1943,9 @@ func (c *Config) validateScheduleHours() error {
 		return err
 	}
 	if err := checkHourRange("schedule.keepalive_hours", "keepalive_enabled", c.Schedule.KeepaliveHours); err != nil {
+		return err
+	}
+	if err := checkHourRange("schedule.blackcat_hours", "blackcat_enabled", c.Schedule.BlackcatHours); err != nil {
 		return err
 	}
 	return checkHourRange("schedule.growth_hours", "growth_enabled", c.Schedule.GrowthHours)

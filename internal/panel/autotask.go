@@ -18,8 +18,6 @@
 //
 // 仍未破解：skill_1（疑似要求真实 Skill 工具调用）。
 // 不做：Expert_lighthouse（需真实连接器授权）、Expert_Philanthropy（真实捐款）。
-// 已下架（上游列表里没有，动作代码一并删除）：Model_chat_GLM5.2 / Buddy_App_QQ /
-// create_canvas / black_cat。
 //
 // 已领取任务不重复执行，已达标未领奖的任务只领奖，不重复消耗对话配额。
 package panel
@@ -29,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/rand/v2"
 	"net/http"
@@ -85,6 +84,11 @@ var autoActions = []autoAction{
 		run:      runFirstBuddy,
 	},
 	{
+		TaskCode: "Model_chat_GLM5.2",
+		Desc:     "接受任务 → glm-5.2 真实对话一次 → 对齐模型上报",
+		run:      runModelChat,
+	},
+	{
 		TaskCode: "RichMeow_Chat",
 		Desc:     "桌面指纹事件链上报（已验证：纯 API 可点亮，三账号实测）",
 		run:      runRichMeow,
@@ -92,6 +96,11 @@ var autoActions = []autoAction{
 	{
 		TaskCode: "Buddy_App",
 		Desc:     "上报「进入 Buddy 应用」事件链（已验证：纯 API 可点亮）",
+		run:      runBuddyApp,
+	},
+	{
+		TaskCode: "Buddy_App_QQ",
+		Desc:     "上报「进入企鹅教师助手」事件链（已验证：纯 API 可点亮）",
 		run:      runBuddyApp,
 	},
 	{
@@ -113,6 +122,11 @@ var autoActions = []autoAction{
 		TaskCode: "playbook_prompt",
 		Desc:     "上报「灵感案例做同款发送 Prompt」事件组（已验证：三账号点亮）",
 		run:      runPlaybookPrompt,
+	},
+	{
+		TaskCode: "create_canvas",
+		Desc:     "上报「设计创意画布创建」事件组（已验证：三账号点亮，+300 分）",
+		run:      runCreateCanvas,
 	},
 	{
 		TaskCode: "expert_5",
@@ -163,6 +177,12 @@ var autoActions = []autoAction{
 		TaskCode: "expert_use_bowangwang",
 		Desc:     "直播电商教练召唤+使用链（专家页搜索口径；活动截止 2026-11-20，+50c+5e）",
 		run:      runExpertExperienceFor("expert_use_bowangwang"),
+	},
+	{
+		TaskCode: "black_cat",
+		Desc:     "夜猫子：23:00–08:00 窗口内 glm-5.2 对话补足（窗口外提示稍后再试）",
+		Attempt:  true,
+		run:      runBlackCat,
 	},
 	{
 		TaskCode: "Sequential_Tasks_1",
@@ -1043,6 +1063,38 @@ func runFirstBuddy(p *Panel, a *auth.Auth) (string, error) {
 	return "已领取 Buddy（+300 分 +8 能量）", nil
 }
 
+// runModelChat 完成 Model_chat_GLM5.2：accept → glm-5.2 真实对话一次 → 对齐模型上报。
+// PC 口径（与 runSequentialModelChat 的小程序口径分开）：判据是真实对话本身，
+// accept 只是报名，失败不阻塞行为链路。
+func runModelChat(p *Panel, a *auth.Auth) (string, error) {
+	const code, modelID, modelName = "Model_chat_GLM5.2", "glm-5.2", "GLM-5.2"
+	if err := p.cfg.Upstream.AcceptTasks(a, []string{code}); err != nil {
+		log.Printf("panel: accept %s: %v（继续走行为链路）", code, err)
+	}
+	time.Sleep(reportGap)
+	body, _ := json.Marshal(map[string]any{
+		"model":    modelID,
+		"messages": []map[string]any{{"role": "user", "content": "hi，请回复一句话"}},
+		"stream":   true,
+	})
+	rc, status, respBody, err := p.cfg.Upstream.ChatStream(a, body, "", upstream.ChatMeta{})
+	if err != nil {
+		return "", fmt.Errorf("对话请求: %w", err)
+	}
+	if status >= 400 {
+		rc.Close()
+		return "", fmt.Errorf("对话失败 http=%d: %s", status, truncateStr(string(respBody), 160))
+	}
+	// 读干 SSE（网关对上游强制 flow：不读完会残留连接）
+	_, _ = io.Copy(io.Discard, io.LimitReader(rc, 1<<20))
+	rc.Close()
+	time.Sleep(reportGap)
+	if err := p.cfg.Upstream.ReportChatActivityModel(a, session.NewConversationID(), "", modelID, modelName); err != nil {
+		return "", fmt.Errorf("对话已完成，但进度上报失败: %w", err)
+	}
+	return "已完成 glm-5.2 对话并上报", nil
+}
+
 // runRichMeow 完成 RichMeow_Chat（桌面端对话1次）。
 // 2026-09-12 三账号实测验证：以桌面指纹（extName=workbuddy-desktop）向
 // copilot.tencent.com/v2/report 上报完整对话事件链（agent_task_created →
@@ -1071,6 +1123,39 @@ func runBuddyApp(p *Panel, a *auth.Auth) (string, error) {
 		return "", err
 	}
 	return "已上报 buddyapp 进入五连事件（同时覆盖 Buddy_App 与 Buddy_App_QQ）", nil
+}
+
+// runCreateCanvas 完成 create_canvas（设计创意模式创建画布，+300 分）。
+// 判据是 wbx_design_canvas_task_create/open（Ardot create_design 工具完成遥测）。
+func runCreateCanvas(p *Panel, a *auth.Auth) (string, error) {
+	conv := session.NewConversationID()
+	req := session.NewMessageID()
+	events := upstream.DesktopDesignCanvasSequence(conv, req)
+	if err := p.cfg.Upstream.ReportDesktopEvent(a, events...); err != nil {
+		return "", err
+	}
+	return "已上报 wbx_design_canvas_task_create/open", nil
+}
+
+// runBlackCat 完成 black_cat（夜猫子，夜间 23:00–08:00 计数）。
+// 判据 = 夜间窗口内 glm-5.2 真实对话 + chat 事件上报；
+// 窗口外不做（提示等排程），排程路径见 scheduler.runBlackcat。
+func runBlackCat(p *Panel, a *auth.Auth) (string, error) {
+	if !upstream.InNightWindow(time.Now()) {
+		return "当前不在 23:00–08:00 计数窗口，行为不计分；网关会在每日 23 点自动补足", nil
+	}
+	need, err := p.cfg.Upstream.BlackcatNeed(a)
+	if err != nil {
+		return "", err
+	}
+	if need <= 0 {
+		return "进度已达标，无需补足", nil
+	}
+	ok, err := p.cfg.Upstream.RunNightChats(a, int(need))
+	if err != nil {
+		return "", fmt.Errorf("完成 %d/%d 次后中断: %w", ok, need, err)
+	}
+	return fmt.Sprintf("已完成 %d 次夜间对话并上报", ok), nil
 }
 
 // runAutomationCreate 完成 automation_1（设置自动化任务）。

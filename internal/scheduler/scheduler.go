@@ -49,7 +49,10 @@ type Config struct {
 	TravelHours         []int    // 默认 [9,21]：一趟派出 + 一趟领奖闭环
 	ActivityHours       []int    // 默认 [10]
 	KeepaliveHours      []int    // 默认 [22]
-	GrowthHours         []int    // 默认 [11]：成长任务队列（任务中心待办）每日自动跑一遍
+	// BlackcatHours 夜猫子时点，默认 [23]。只在 23:00–08:00 窗口内计分，
+	// 到点后 runBlackcat 二次校验窗口，窗口外只打一行跳过日志。
+	BlackcatHours []int
+	GrowthHours   []int // 默认 [11]：成长任务队列（任务中心待办）每日自动跑一遍
 
 	// ExpiringSoonWindow 快过期积分窗口：签到/余额刷新查余额时，把到期时间
 	// <= now+window 的套餐余额标记为"快过期"（pool 据此做最早到期优先，见
@@ -76,6 +79,8 @@ type Config struct {
 	WebActivityDisabled bool
 	// KeepaliveDisabled 显式关闭 token 保活排程（schedule.keepalive_enabled=false）。
 	KeepaliveDisabled bool
+	// BlackcatDisabled 显式关闭夜猫子排程（schedule.blackcat_enabled=false）。
+	BlackcatDisabled bool
 	// GrowthDisabled 显式关闭成长任务队列排程（schedule.growth_enabled=false）。
 	GrowthDisabled bool
 	// IncludeDisabledInTasks 让「保号类」四任务（签到 / 活跃上报 / token 保活 /
@@ -145,6 +150,10 @@ type Scheduler struct {
 	// atomic 读写，Reconfigure 可热改（schedule.makeup_cards_per_round）。
 	makeupPerRound atomic.Int64
 
+	// nightAccountCap 夜间任务参与上限（>0 = 只让积分最高的前 N 个号参加夜猫子）。
+	// atomic：面板保存配置可在运行期热改，见 SetNightAccountCap。
+	nightAccountCap atomic.Int64
+
 	// benefitGuardMu/benefitGuard 福利领取「本期已试过」记账（key = "gift|" + uid + "|" + end_time）。
 	//
 	// 为什么需要：上游福利类 status 端点的 claimed 字段**恒为 false**（2026-10-20 实测，
@@ -190,6 +199,9 @@ func New(cfg Config) *Scheduler {
 	if len(cfg.GrowthHours) == 0 {
 		cfg.GrowthHours = []int{11}
 	}
+	if len(cfg.BlackcatHours) == 0 {
+		cfg.BlackcatHours = []int{23}
+	}
 	if cfg.KeepaliveRefreshWindow == 0 {
 		cfg.KeepaliveRefreshWindow = 7 * 24 * time.Hour
 	}
@@ -210,6 +222,7 @@ type ScheduleParams struct {
 	TravelHours    []int
 	ActivityHours  []int
 	KeepaliveHours []int
+	BlackcatHours  []int
 	GrowthHours    []int
 
 	CheckinDisabled     bool
@@ -217,6 +230,7 @@ type ScheduleParams struct {
 	ActivityDisabled    bool
 	WebActivityDisabled bool
 	KeepaliveDisabled   bool
+	BlackcatDisabled    bool
 	GrowthDisabled      bool
 	// IncludeDisabledInTasks 保号类四任务是否覆盖禁用账号（见 Config 同名字段）。
 	IncludeDisabledInTasks bool
@@ -268,10 +282,10 @@ func (s *Scheduler) SetKeepaliveRefreshWindow(d time.Duration) {
 // Reconfigure 热更新排程参数（面板保存配置后调用）：改时点/开关并通知运行中的循环重算。
 // 空 hours 视为「未配置」保留原值（与 config.normalize 的回落语义一致）。
 func (s *Scheduler) Reconfigure(p ScheduleParams) {
-	hours := [][]int{p.CheckinHours, p.TravelHours, p.ActivityHours, p.KeepaliveHours, p.GrowthHours}
+	hours := [][]int{p.CheckinHours, p.TravelHours, p.ActivityHours, p.KeepaliveHours, p.BlackcatHours, p.GrowthHours}
 	s.schedMu.Lock()
 	dst := []*[]int{&s.cfg.CheckinHours, &s.cfg.TravelHours, &s.cfg.ActivityHours,
-		&s.cfg.KeepaliveHours, &s.cfg.GrowthHours}
+		&s.cfg.KeepaliveHours, &s.cfg.BlackcatHours, &s.cfg.GrowthHours}
 	for i, h := range hours {
 		if len(h) > 0 {
 			*dst[i] = h
@@ -282,6 +296,7 @@ func (s *Scheduler) Reconfigure(p ScheduleParams) {
 	s.cfg.ActivityDisabled = p.ActivityDisabled
 	s.cfg.WebActivityDisabled = p.WebActivityDisabled
 	s.cfg.KeepaliveDisabled = p.KeepaliveDisabled
+	s.cfg.BlackcatDisabled = p.BlackcatDisabled
 	s.cfg.GrowthDisabled = p.GrowthDisabled
 	s.cfg.IncludeDisabledInTasks = p.IncludeDisabledInTasks
 	s.cfg.JitterMinutes = p.JitterMinutes
@@ -344,6 +359,8 @@ func (k taskKind) String() string {
 		return "activity"
 	case taskKeepalive:
 		return "keepalive"
+	case taskBlackcat:
+		return "blackcat"
 	case taskGrowth:
 		return "growth"
 	default:
@@ -392,6 +409,7 @@ const (
 	taskTravel
 	taskActivity
 	taskKeepalive
+	taskBlackcat
 	taskGrowth
 )
 
@@ -417,6 +435,7 @@ func (s *Scheduler) enabledSlots(now time.Time) []plannedSlot {
 		{s.cfg.TravelDisabled, s.cfg.TravelHours, taskTravel},
 		{s.cfg.ActivityDisabled, s.cfg.ActivityHours, taskActivity},
 		{s.cfg.KeepaliveDisabled, s.cfg.KeepaliveHours, taskKeepalive},
+		{s.cfg.BlackcatDisabled, s.cfg.BlackcatHours, taskBlackcat},
 		{s.cfg.GrowthDisabled, s.cfg.GrowthHours, taskGrowth},
 	}
 	jitter := s.cfg.JitterMinutes
@@ -636,6 +655,8 @@ func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
 				s.runActivity(ctx, spread)
 			case taskKeepalive:
 				s.runKeepalive(ctx, spread, true, false)
+			case taskBlackcat:
+				s.runBlackcat(ctx, spread)
 			case taskGrowth:
 				s.RunGrowthNow()
 			}
@@ -988,6 +1009,32 @@ func (s *Scheduler) SetJitter(balancePermill, sweepPermill int) {
 	}
 	s.balanceJitter.Store(int64(balancePermill))
 	s.sweepJitter.Store(int64(sweepPermill))
+}
+
+// SetNightAccountCap 热改夜间参与上限；<0 视为 0（不限）。
+func (s *Scheduler) SetNightAccountCap(n int) {
+	if n < 0 {
+		n = 0
+	}
+	s.nightAccountCap.Store(int64(n))
+}
+
+// NightAccountCap 当前夜间参与上限（0 = 不限）。
+func (s *Scheduler) NightAccountCap() int { return int(s.nightAccountCap.Load()) }
+
+// capByCredits 夜间任务候选收窄：按积分降序取前 cap 个。
+// cap<=0 或候选不超上限时原样返回；不改入参底层数组。
+func capByCredits(list []pool.Status, cap int) []pool.Status {
+	if cap <= 0 || len(list) <= cap {
+		return list
+	}
+	sorted := append([]pool.Status(nil), list...)
+	for i := 1; i < len(sorted); i++ {
+		for j := i; j > 0 && sorted[j].Credits > sorted[j-1].Credits; j-- {
+			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
+		}
+	}
+	return sorted[:cap]
 }
 
 // SetMakeupCardsPerRound 热改每轮补签卡上限；<0 视为 0（不限）。
