@@ -120,6 +120,7 @@ upstream:
   # 放大每片只为少付 setup 开销（每片一次 pip install ≈2 分钟）
   shard_size: 4
   # 每轮最多真正落地几条（每条要起 agent 写代码、跑测试、开 PR）。
+  # 只对显式 phase=implement 的批量落地生效；片内落地（phase=all）用 --land-max，名额按片算。
   # 每条最坏 60 分钟（方案 30 + diff 30）——抬到 3 就必须同步抬 implement 的
   # job 超时，否则第 3 条落地到一半被 job 超时掐掉，前两条也白跑。
   # 注意：值得度同分（本轮 60/89 都是 3）时排序退化成文件名字母序，选哪三条

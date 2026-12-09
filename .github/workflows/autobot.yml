@@ -1,6 +1,7 @@
 name: autobot
 
-# 三步：clone 每个参考仓库 → agent 读代码写差异报告 → 汇总选优后写 Go 实现并开 PR。
+# 每个参考仓库：clone → agent 读代码写差异报告 → 该片自己选一条写 Go 实现并开 PR。
+# 只有显式 phase=implement 才走「汇总所有报告再落地」（复用历史 run 的报告那条路）。
 # 声明与禁项在仓库根的 AutoBot.yml；这里只做执行与分片。
 # 注意：用 AUTOBOT_TOKEN（PAT）而不是默认 GITHUB_TOKEN——后者触发的 push/PR
 # 不会再触发其它 workflow，PR 上就不会有 binaries 的 test 与四平台构建。
@@ -17,7 +18,7 @@ on:
         description: "只分析这一个仓库（owner/name），留空则按 AutoBot.yml 全量"
         required: false
       phase:
-        description: "analyze / implement / all"
+        description: "analyze / implement / all（all = 每片分析完就地开 PR；implement = 复用 reports_run 批量落地）"
         required: false
         default: all
       parallel:
@@ -80,6 +81,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 片内落地要 push 与开 PR：默认 GITHUB_TOKEN 推出来的提交不触发其它 workflow，
+          # PR 上就没有 binaries 的测试与四平台构建
+          token: ${{ secrets.AUTOBOT_TOKEN }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -181,14 +186,33 @@ jobs:
           AGENT: hermes
           SRC: ${{ inputs.repo }}
           # job 的 timeout-minutes 到点会 SIGKILL 正在跑的 hermes，整片连报告都不落盘
-          # （实测 15/22 死在 120 分钟）。给脚本 100 分钟预算，主动在收尾前停手。
-          SHARD_BUDGET_SECONDS: "6000"
+          # （实测 15/22 死在 120 分钟）。70 分钟留给分析，剩下给本片的落地步（45 分钟）。
+          SHARD_BUDGET_SECONDS: "4200"
         run: |
           if [ -n "$SRC" ]; then
             python3 scripts/autobot.py --phase analyze --repo "$SRC"
           else
             python3 scripts/autobot.py --phase analyze --shard "${{ matrix.shard }}"
           fi
+      - name: 落地并开 PR（本片）
+        # 分析完就地落地：不等全量汇总。名额按片算（--land-max 1），否则 22 片各用
+        # AutoBot.yml 的 land_max 会翻成 22 倍 PR，同一件事被几个仓各提一份。
+        # phase=analyze 是「只看报告」，不落地。
+        if: inputs.phase != 'analyze'
+        timeout-minutes: 45
+        env:
+          GH_TOKEN: ${{ secrets.AUTOBOT_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          HERMES_HOME: ${{ runner.temp }}/hermes
+          HERMES_YOLO_MODE: "1"
+          AGENT: hermes
+          # 方案段 + diff 段各 20 分钟，与 45 分钟的步骤上限留 5 分钟余量
+          AGENT_PLAN_TIMEOUT: "1200"
+          AGENT_IMPLEMENT_TIMEOUT: "1200"
+        run: python3 scripts/autobot.py --phase implement --land-max 1
       - name: 报告进 job summary
         if: always()
         run: cat autobot-report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
@@ -201,11 +225,12 @@ jobs:
 
   implement:
     needs: analyze
-    # phase=analyze 只出报告；不挡的话验证一次就会多开一个 PR。
-    # 故意不看 needs.analyze.result：phase=implement 复用自己的报告时 analyze 本身就是
-    # skipped，一片超时被判 cancelled 也会把整批报告废掉（实测 47747488226：17 片 66 份
-    # 报告，implement skipped）。拿现有报告开工，一份都没有时 autobot.py 自己红。
-    if: always() && inputs.phase != 'analyze'
+    # 只认显式 phase=implement（复用历史报告那条路）：phase=all 时每片自己落地，
+    # 再跑一遍批量汇总就是把同一批报告提第二遍。
+    # 故意不看 needs.analyze.result：复用别人那轮的报告时 analyze 本来就是 skipped，
+    # 一片超时被判 cancelled 也会把整批报告废掉（实测 47747488226：17 片 66 份报告，
+    # implement skipped）。拿现有报告开工，一份都没有时 autobot.py 自己红。
+    if: always() && inputs.phase == 'implement'
     runs-on: ubuntu-latest
     # land_max × 每条最坏 60 分钟（方案 30 + diff 30），留 60 分钟余量
     timeout-minutes: 240

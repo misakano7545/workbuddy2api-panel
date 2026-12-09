@@ -662,12 +662,22 @@ def shard(seq, spec):
     return [x for k, x in enumerate(seq) if k % n == i]
 
 
+def land_max_of(args, up):
+    """--land-max 覆盖 AutoBot.yml。
+
+    片内落地时名额是按片算的：22 片全用 yml 的 land_max 就是 22 倍 PR，同一件事被几个
+    仓各提一份，第一份合了其余全冲突。
+    """
+    return args.land_max or int(up.get("land_max") or 2)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", choices=["analyze", "implement", "all"], default="all")
     ap.add_argument("--shard", default="", help="i/n，只处理该片（matrix 并行用）")
     ap.add_argument("--repo", help="只处理这一个仓库")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--land-max", type=int, default=0, help="本轮最多落地几条，0 = 用 AutoBot.yml")
     args = ap.parse_args()
 
     cfg = yaml.safe_load(open(os.path.join(ROOT, "AutoBot.yml"), encoding="utf-8"))
@@ -712,7 +722,7 @@ def main():
             say(lines, "没有任何输入报告，落地步骤无事可做")
             write_report(lines)
             return 1
-        land_max = int(up.get("land_max") or 2)
+        land_max = land_max_of(args, up)
         picked, dups, banned = pick_candidates(reports, land_max, pol, branch_exists,
                                               cooling_down(hist, repos))
         # 总决策表：每份报告的去向都留痕，人审时不用回头翻 68 个 job
