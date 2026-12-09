@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -461,6 +462,15 @@ type Config struct {
 		// /v1/responses 三协议共用同一入口）；显式 cn: / global: 前缀与别名目标
 		// 永远不被改写。面板保存后经 livecfg 热生效，无需重启。
 		BareRealm string `json:"bare_realm"`
+		// Routes 模型路由表（对齐上游 #20）：数组顺序即优先级，首条命中生效。
+		// match 对客户端原发裸名做 * / ? 通配（大小写不敏感），不能带域前缀；
+		// target 可带 cn: / global: 锁定域（不带 = 只换名、域按现状）；target 不允许
+		// 通配。override_catalog=true 时目录已有同名裸模型也强制改写（把裸名钉到
+		// 指定渠道），缺省只在目录里没有该名字时生效。只作用于裸名请求：客户端写
+		// 了 cn: / global: 前缀就是点名，路由不介入；空 model 回落出的 "auto" 也
+		// 不接管。命中后 models.aliases 不再参与。面板保存后经 livecfg 热生效。
+		// 缺省为空（不路由，行为零变化）。
+		Routes []livecfg.ModelRoute `json:"routes"`
 		// MergeAliasesInUsage 统计层模型别名归并（默认 false）：开启后用量报表
 		// （按模型聚合 / 模型窗口额度）把 aliases 里的客户端名并到它指向的真实模型，
 		// 同一个上游模型不再因为调用名不同分裂成多行。只改报表口径——路由、出站
@@ -1426,6 +1436,39 @@ func splitCSV(raw string) []string {
 	return out
 }
 
+// normalizeModelRoutes 去掉两端空白并校验 models.routes。写错的值静默跳过等于
+// 「配了不生效」，所以保存时就点名第几项：
+//   - match / target 不能为空；
+//   - target 不能带通配（通配目标等于把请求发到不存在的名字上，上游只会回 4xx）；
+//   - match 不能带 cn:/global: 前缀（match 永远对裸名匹配，带前缀永远命中不了；
+//     要锁渠道请写在 target 上）；
+//   - target 一旦带前缀，只认 cn:/global:，且前缀后必须有模型名（写错前缀会被
+//     当成裸名 `globall:x` 原样发给上游，错误现场离配置太远）。
+func (c *Config) normalizeModelRoutes() error {
+	for i := range c.Models.Routes {
+		rt := &c.Models.Routes[i]
+		rt.Match, rt.Target = strings.TrimSpace(rt.Match), strings.TrimSpace(rt.Target)
+		if rt.Match == "" || rt.Target == "" {
+			return fmt.Errorf("models.routes[%d]: match 和 target 都不能为空", i)
+		}
+		if strings.ContainsAny(rt.Target, "*?") {
+			return fmt.Errorf("models.routes[%d]: target %q 不能带通配", i, rt.Target)
+		}
+		if prefix, _, cut := strings.Cut(rt.Match, ":"); cut && (prefix == "cn" || prefix == "global") {
+			return fmt.Errorf("models.routes[%d]: match %q 不能带域前缀，锁渠道请写在 target 上", i, rt.Match)
+		}
+		if prefix, bare, cut := strings.Cut(rt.Target, ":"); cut {
+			if prefix != "cn" && prefix != "global" {
+				return fmt.Errorf("models.routes[%d]: target %q 的前缀只能是 cn: 或 global:", i, rt.Target)
+			}
+			if strings.TrimSpace(bare) == "" {
+				return fmt.Errorf("models.routes[%d]: target %q 缺少模型名", i, rt.Target)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Config) normalize() error {
 	var err error
 	if strings.TrimSpace(c.AuthDir) == "" {
@@ -1437,6 +1480,9 @@ func (c *Config) normalize() error {
 		c.Models.BareRealm = v
 	default:
 		return fmt.Errorf("models.bare_realm: %q 不是合法档位（留空 / cn / global / auto）", c.Models.BareRealm)
+	}
+	if err = c.normalizeModelRoutes(); err != nil {
+		return err
 	}
 	if err = c.normalizeThinking(); err != nil {
 		return err

@@ -54,6 +54,10 @@ type Snapshot struct {
 	// 裸名固定走 cn（现状）；"global" = global 有号且有这个模型才走 global，否则回 cn；
 	// "auto" = 两域目录都已知时按可接号数取多、平手回 cn。目录未知一律退回 cn。
 	BareRealm string
+	// ModelRoutes 模型路由表（config models.routes，对齐上游 #20）：按顺序取第一条
+	// 命中，把客户端发的裸模型名改写到目标域/模型。规则只在客户端没写 cn:/global:
+	// 前缀时生效。nil = 不路由（现状零变化）。切片只读共享。
+	ModelRoutes []ModelRoute
 	// MergeAliasesInUsage 统计层模型别名归并（config models.merge_aliases_in_usage，
 	// 默认 false）：用量报表按 ModelAliases 把客户端名并到真实模型。
 	MergeAliasesInUsage bool
@@ -72,6 +76,16 @@ type Snapshot struct {
 	// IPBlacklist 入站 IP 黑名单（config security.ip_blacklist，issue #244）。
 	// 已归一化为前缀列表；零值 = 不拦。
 	IPBlacklist IPBlacklist
+}
+
+// ModelRoute 一条模型路由：客户端发的裸模型名匹配 Match（只认 * / ? 通配，大小写
+// 不敏感）时改用 Target。Target 可带 cn: / global: 前缀锁定域，不带则只换名。
+// OverrideCatalog 为 true 时，即使目标域目录里已有同名裸模型也强制改写（把裸名
+// 钉到指定渠道）；false 时只在目录里没有这个名字时才生效（兜底规则不劫持既有模型）。
+type ModelRoute struct {
+	Match           string `json:"match"`
+	Target          string `json:"target"`
+	OverrideCatalog bool   `json:"override_catalog,omitempty"`
 }
 
 // IPBlacklist 归一化后的入站 IP 黑名单。

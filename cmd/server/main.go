@@ -481,6 +481,8 @@ func main() {
 		ModelAliases:     livecfg.NormalizeModelAliases(cfg.Models.Aliases),
 		// 裸名域偏好（issue #320）：默认空 = 裸名固定走 cn（现状零变化）。
 		BareRealm: cfg.Models.BareRealm,
+		// 模型路由（models.routes，对齐上游 #20）：默认空 = 不路由。
+		ModelRoutes: cfg.Models.Routes,
 		// 统计层模型别名归并（默认关）：开关字段本身热生效，见下面 SetAliasMerge。
 		MergeAliasesInUsage: cfg.Models.MergeAliasesInUsage,
 		// 入站 IP 黑名单（security.ip_blacklist，issue #244）：命中即在入口 403。
@@ -703,6 +705,8 @@ func main() {
 		ModelsAllowed: cfg.Models.Allowed,
 		// 模型映射原始条目（issue #30）；同上，运行期以 livecfg 快照为准。
 		ModelsAliases: cfg.Models.Aliases,
+		// 模型路由原始条目（models.routes）；同上，运行期以 livecfg 快照为准。
+		ModelsRoutes: cfg.Models.Routes,
 		// 入站 IP 黑名单原始条目（security.ip_blacklist，issue #244）；同上。
 		IPBlacklist:    cfg.Security.IPBlacklist,
 		AdminEnabled:   cfg.Admin.Enabled,
@@ -1165,6 +1169,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		ModelAliases:     livecfg.NormalizeModelAliases(newCfg.Models.Aliases),
 		// 裸名域偏好热生效（issue #320）：面板保存即重建快照。
 		BareRealm: newCfg.Models.BareRealm,
+		// 模型路由热生效：面板保存即重建快照。
+		ModelRoutes: newCfg.Models.Routes,
 		// 统计层模型别名归并开关（聚合时读快照，保存即生效）。
 		MergeAliasesInUsage: newCfg.Models.MergeAliasesInUsage,
 		// 入站 IP 黑名单（issue #244）：面板保存即热生效。
