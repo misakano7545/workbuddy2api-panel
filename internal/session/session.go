@@ -554,6 +554,34 @@ func TooLongForStick(body []byte, max int) bool {
 	return n > max
 }
 
+// SessionHeader 客户端声明的会话 ID 请求头（对齐上游 BuddyHub 的 X-BuddyHub-Session-ID）。
+//
+// 为什么需要它：ExtractKey 的派生键取 system + 首条 user，客户端（Hermes 等）压缩上下文
+// 后这两个位置的内容都会被改写，派生键随之漂移——压缩前后被分配到不同账号，上游
+// prompt cache 按账号隔离（cache_key 掺 uid），整段前缀直接 miss。
+// 显式声明的会话 ID 不随压缩变化，是压缩前后仍是「同一会话」的唯一稳定来源。
+const SessionHeader = "X-BuddyHub-Session-ID"
+
+// headerKeyPrefix 头派生键的命名空间：与显式会话 id（原值）和内容派生键（"d-"）隔离，
+// 避免客户端头值恰好长得像另一类键时被混用。
+const headerKeyPrefix = "h-"
+
+// ExtractKeyWithHeader 与 ExtractKey 相同，但优先采用客户端声明的会话头。
+//
+// 头非空即视为「客户端明确说这就是同一会话」，优先于 body 里的任何键和内容派生键
+// （对齐上游 RequestContext::new：session_hint 非空时直接以它为会话键）。
+// 头值做 sha256 派生而不是原值入键：客户端字符串长度/字符集不受控，直接进内存 map
+// 与 Redis 键既无界也可能带分隔符；派生后恒为定长 hex，且同一头值恒得同值。
+//
+// 空 body 也认头（上游同样只看 hint）：纯工具续写/无 messages 的请求仍要保持会话。
+func ExtractKeyWithHeader(body []byte, sessionID string) string {
+	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
+		sum := sha256.Sum256([]byte(sessionID))
+		return headerKeyPrefix + hex.EncodeToString(sum[:16])
+	}
+	return ExtractKey(body)
+}
+
 func ExtractKey(body []byte) string {
 	if len(body) == 0 {
 		return ""

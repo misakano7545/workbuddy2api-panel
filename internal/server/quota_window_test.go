@@ -60,3 +60,71 @@ func TestChatParksAccountOnQuotaPercent(t *testing.T) {
 		t.Fatalf("error=%+v 应为额度语义（insufficient_quota + model_quota_window）", resp.Error)
 	}
 }
+
+// TestModelQuotaWindowFieldsLongWindow 只有「最早解封在 10 分钟以外」的窗口才标
+// retryable:false + reset_at；零值/几分钟内就恢复的窗口必须不带，否则客户端会
+// 放弃本可等到的那一轮。
+func TestModelQuotaWindowFieldsLongWindow(t *testing.T) {
+	if got := modelQuotaWindowFields(time.Time{}); got != nil {
+		t.Fatalf("零值 Until 不该带字段，got %v", got)
+	}
+	if got := modelQuotaWindowFields(time.Now().Add(2 * time.Minute)); got != nil {
+		t.Fatalf("剩余 2 分钟的窗口不该标不可重试，got %v", got)
+	}
+
+	until := time.Now().Add(20 * time.Minute)
+	got := modelQuotaWindowFields(until)
+	if got == nil {
+		t.Fatal("剩余 20 分钟的窗口应带字段")
+	}
+	if v, ok := got["retryable"].(bool); !ok || v {
+		t.Fatalf("retryable=%v want false", got["retryable"])
+	}
+	if secs, ok := got["reset_at"].(int64); !ok || secs != until.Unix() {
+		t.Fatalf("reset_at=%v want %d", got["reset_at"], until.Unix())
+	}
+}
+
+// TestChatQuotaWindowCarriesRetryableFalseAndResetAt 全池按窗口百分比停车且重置在
+// 10 分钟以外时，429 响应体要带 error.retryable=false 与 error.reset_at（Unix 秒），
+// 客户端不必再按默认退避空转。
+func TestChatQuotaWindowCarriesRetryableFalseAndResetAt(t *testing.T) {
+	reset := time.Now().Add(2 * time.Hour).Unix()
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		return 200, fmt.Sprintf(
+			`data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"quota":{"model":"glm-5.2","percent":95,"reset_at":"%d","shared_models":[]}}}`+"\n\n"+
+				"data: [DONE]\n\n", reset), false
+	})
+	p := testPoolWith(&auth.Auth{UID: "q2", AccessToken: "at-q2", ExpiresAt: 9999999999})
+	p.SetModelQuotaSkipPercent(90)
+	h := NewHandler(Config{Pool: p, Upstream: up})
+
+	body := `{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+	if rec.Code != 200 {
+		t.Fatalf("首发 code=%d body=%s (want 200)", rec.Code, rec.Body)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+	if rec.Code != 429 {
+		t.Fatalf("code=%d body=%s (want 429)", rec.Code, rec.Body)
+	}
+	var resp struct {
+		Error struct {
+			Type      string `json:"type"`
+			Retryable *bool  `json:"retryable"`
+			ResetAt   *int64 `json:"reset_at"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad json: %v body=%s", err, rec.Body)
+	}
+	if resp.Error.Retryable == nil || *resp.Error.Retryable {
+		t.Fatalf("error.retryable=%v want false; body=%s", resp.Error.Retryable, rec.Body)
+	}
+	if resp.Error.ResetAt == nil || *resp.Error.ResetAt != reset {
+		t.Fatalf("error.reset_at=%v want %d; body=%s", resp.Error.ResetAt, reset, rec.Body)
+	}
+}
