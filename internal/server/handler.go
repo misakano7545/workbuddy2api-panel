@@ -296,6 +296,10 @@ type Handler struct {
 	threeDLedger *threeDTaskStore
 	threeDProbe  taskProber
 	budget       *dailyBudget
+	// respStore Responses 有状态档案（store=true / previous_response_id / 子资源
+	// GET,DELETE,cancel,input_items）。进程内 TTL 表，重启即丢、不跨副本，语义见
+	// responses.go 末尾 responses_store 段落。
+	respStore *responsesStore
 }
 
 // NewHandler 构建 handler。
@@ -321,6 +325,7 @@ func NewHandler(cfg Config) *Handler {
 		threeDLedger: newThreeDTaskStore(),
 		threeDProbe:  newTaskProber(threeDProbeConfig),
 		budget:       newDailyBudget(cfg.BudgetLimit),
+		respStore:    newResponsesStore(),
 	}
 	h.budget.setGuards(cfg.BurstCreditLimit, cfg.CacheLowRate)
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
@@ -328,6 +333,12 @@ func NewHandler(cfg Config) *Handler {
 	// Codex 客户端在 supports_websockets/prefer_websockets 时先探 GET /v1/responses 升级 WS。
 	// 本网关不做连接内 previous_response_id 复用，回 426 让它立刻粘性回落 HTTPS。
 	h.mux.HandleFunc("GET /v1/responses", h.withAuth(h.responsesWebsocketUnsupported))
+	// Responses 子资源：只有显式 store=true（或带 previous_response_id 续链）的请求
+	// 才有档案，其余一律 404（见 responses.go 的 responses_store 段落）。
+	h.mux.HandleFunc("GET /v1/responses/{response_id}", h.withAuth(h.responsesGet))
+	h.mux.HandleFunc("DELETE /v1/responses/{response_id}", h.withAuth(h.responsesDelete))
+	h.mux.HandleFunc("POST /v1/responses/{response_id}/cancel", h.withAuth(h.responsesCancel))
+	h.mux.HandleFunc("GET /v1/responses/{response_id}/input_items", h.withAuth(h.responsesInputItems))
 	h.mux.HandleFunc("POST /v1/images/generations", h.withAuth(func(w http.ResponseWriter, r *http.Request) { h.images(w, r, false) }))
 	h.mux.HandleFunc("POST /v1/images/edits", h.withAuth(func(w http.ResponseWriter, r *http.Request) { h.images(w, r, true) }))
 	// 视频生成：上游 /v2/videos/* 是异步任务，网关拆成「提交 / 查任务」两个入口
