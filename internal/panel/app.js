@@ -1434,7 +1434,7 @@ function imageRateCell(m) {
   const shown = Number(used).toFixed(2);
   const base = m.credits ? ' <s style="color:var(--ink-3);font-size:11.5px">' + esc(m.credits) + '</s>' : '';
   const tierNote = tier ? '<div class="note">' + esc(tier) + '</div>' : '';
-  return '<span title="' + esc(tip) + '" style="cursor:help;color:var(--ink-1)">实扣 ' +
+  return '<span title="' + esc(tip) + '" style="cursor:help;color:var(--ink)">实扣 ' +
     esc(shown) + '/张' + base + tierNote + '</span>';
 }
 
