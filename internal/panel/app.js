@@ -3752,12 +3752,14 @@ function renderUsageDim() {
   $('usDimBody').innerHTML = rows.map(x => {
     const isAcct = usDim === 'account';
     const key = isAcct ? String(x.key || '').slice(0, 8) : x.key;
+    // 账号行：主文本「备注 / 昵称 / uid8」三档回落，另挂 uid8 虚体保证能定位；
+    // 副行只在有备注时放昵称——没备注时主文本已经是昵称，副行再写一遍是重复。
     return usRow(key,
-      isAcct ? (x.extra || '') : '',
+      isAcct ? (remarkOf(x.key) ? (x.extra || '') : '') : '',
       x,
       isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
       m.withPerf,
-      isAcct ? remarkName(x.key, esc(key)) : '');
+      isAcct ? remarkNameWithUID(x.key, esc(key)) : '');
   }).join('') || '<tr><td colspan="' + m.span + '" class="empty">暂无数据</td></tr>';
   $('usDimNote').textContent = rows.length + ' 行 · 请求数含失败尝试';
 }
@@ -5088,22 +5090,47 @@ function remarksAll() {
   catch (e) { remarksCache = {}; }
   return remarksCache;
 }
+// 账号记录（服务端 overview 快照里的一条），按完整 uid 精确匹配；查不到返回 null。
+function accountOf(uid) {
+  const u = String(uid == null ? '' : uid);
+  if (!u) return null;
+  return ((overviewData && overviewData.accounts) || []).find(s => String(s.uid || '') === u) || null;
+}
 // 备注值取自服务端下发的 overviewData.accounts[].remark（完整 uid）。
 function remarkOf(uid) {
-  const u = String(uid == null ? '' : uid);
-  if (!u) return '';
-  const acc = ((overviewData && overviewData.accounts) || []).find(s => s.uid === u);
+  const acc = accountOf(uid);
   return acc ? String(acc.remark || '') : '';
 }
-/* nameHtml 必须是已转义的 HTML；有备注时返回「备注 + 原标识（浅色虚体）」 */
+// 昵称（auth 文件里的 account.nickname，服务端经 overview 下发）；空 = 上游没给。
+function nicknameOf(uid) {
+  const acc = accountOf(uid);
+  return acc ? String(acc.nickname || '').trim() : '';
+}
+/* 显示名的判定顺序是「备注 → 昵称 → 调用点自己拼的兜底」，判定收在下面两个函数里。
+   为什么收进来：账号名此前由三十多个调用点各拼一份（uid.slice(0,8) / '未命名' /
+   uid / "uid 昵称"），同一个账号在不同页面显示不同名字，没写备注的账号尤其明显
+   ——备注只在有备注的号上生效，没备注的号各页面显示的是各自的兜底值。 */
+/* nameHtml 必须是已转义的 HTML。有备注时返回「备注 + 原标识（浅色虚体）」；
+   没备注但有昵称时直接用昵称（不再让各页面各拼各的）。 */
 function remarkName(uid, nameHtml) {
   const r = remarkOf(uid);
-  return r ? esc(r) + '<span class="rm-ghost">' + nameHtml + '</span>' : nameHtml;
+  if (r) return esc(r) + '<span class="rm-ghost">' + nameHtml + '</span>';
+  const nick = nicknameOf(uid);
+  return nick ? esc(nick) : nameHtml;
 }
 /* 纯文本上下文（title / toast / confirm / option / textContent）不能塞 HTML */
 function remarkText(uid, name) {
   const r = remarkOf(uid);
-  return r ? r + ' ' + name : name;
+  if (r) return r + ' ' + name;
+  return nicknameOf(uid) || name;
+}
+/* 只有一列账号标识的表（限流明细 / 配额扫描 / 用量按账号）用它代替 remarkName：
+   这些表没有独立的 uid 列，昵称顶掉 uid 之后就没法定位是哪个号了。有备注时与
+   remarkName 一致；没备注时输出「昵称 + 浅色 uid」，两样都留。 */
+function remarkNameWithUID(uid, uidHtml) {
+  if (remarkOf(uid)) return remarkName(uid, uidHtml);
+  const nick = nicknameOf(uid);
+  return nick ? esc(nick) + '<span class="rm-ghost">' + uidHtml + '</span>' : uidHtml;
 }
 /* C 类：只拿得到「昵称(uid8)」标签，按 uid 前 8 位反查；前缀撞车或查不到就原样返回。
    shown 可覆盖展示文本（请求记录表格只显示剥掉括号的昵称，但仍按完整标签反查）。 */
@@ -7230,8 +7257,7 @@ function limitDetailHtml(row, showAll) {
     const accReset = mrlClockLabel(acc.quota_reset_at);
     const usedCredit = Number(acc.credit_samples || 0) > 0 ? fmtCredit(acc.credits) : '—';
     return '<tr>' +
-      '<td>' + remarkName(acc.uid, esc(String(acc.uid || '')) +
-        (acc.nickname ? ' ' + esc(String(acc.nickname)) : '')) + routable + '</td>' +
+      '<td>' + remarkNameWithUID(acc.uid, esc(String(acc.uid || ''))) + routable + '</td>' +
       '<td class="num">' + esc(formatTokenCount(acc.tokens)) + '</td>' +
       '<td class="num">' + esc(formatTokenCount(acc.remaining_tokens)) + '</td>' +
       '<td class="num">' + mrlPctRaw(acc.pct).toFixed(1) + '%</td>' +
@@ -8224,7 +8250,7 @@ function renderQuotaScan(d) {
   tb.innerHTML = rows.map(r => {
     const [tag, why] = qsState(r);
     return '<tr>' +
-      '<td><code>' + remarkName(r.uid, esc(String(r.uid || '').slice(0, 12))) + '</code></td>' +
+      '<td><code>' + remarkNameWithUID(r.uid, esc(String(r.uid || '').slice(0, 12))) + '</code></td>' +
       '<td>' + esc(r.model || '') + '</td>' +
       '<td>' + esc(r.realm || '—') + '</td>' +
       '<td>' + tag + '</td>' +

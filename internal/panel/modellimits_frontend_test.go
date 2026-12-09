@@ -159,6 +159,7 @@ if (start < 0 || end < start) throw new Error('modellimits pure region not found
 const ctx = {
   esc: s => String(s == null ? '' : s),
   remarkName: (uid, html) => html,
+  remarkNameWithUID: (uid, html) => html,
   formatTokenCount: n => (n == null ? '—' : String(n)),
 };
 vm.createContext(ctx);
@@ -396,6 +397,7 @@ if (start < 0 || end < start) throw new Error('modellimits pure region not found
 const ctx = {
   esc: s => String(s == null ? '' : s),
   remarkName: (uid, html) => html,
+  remarkNameWithUID: (uid, html) => html,
   formatTokenCount: n => (n == null ? '—' : String(n)),
 };
 vm.createContext(ctx);
