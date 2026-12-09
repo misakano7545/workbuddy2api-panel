@@ -9,8 +9,10 @@ package scheduler
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -317,5 +319,167 @@ func TestWindowProbeBodyMinimal(t *testing.T) {
 	}
 	if len(got.Messages) != 1 || got.Messages[0]["role"] != "user" {
 		t.Fatalf("探针应只有一条 user 消息: %+v", got.Messages)
+	}
+}
+
+// TestCapabilityProbeBodyCarriesTool 能力探针的请求体要复现真实回路的形状：带
+// Read 工具、任务里带本次 token、max_tokens 装得下参数。漂移成纯文本请求，判据
+// 就退化成「模型会说话」——那正是这次要修掉的假绿。
+func TestCapabilityProbeBodyCarriesTool(t *testing.T) {
+	raw, err := capabilityProbeBody("glm-5.3", "deadbeef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Model     string `json:"model"`
+		Stream    bool   `json:"stream"`
+		MaxTokens int    `json:"max_tokens"`
+		Messages  []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+		Tools []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name       string `json:"name"`
+				Parameters struct {
+					Type     string         `json:"type"`
+					Required []string       `json:"required"`
+					Props    map[string]any `json:"properties"`
+				} `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "glm-5.3" || !got.Stream || got.MaxTokens != capabilityProbeMaxTokens {
+		t.Fatalf("能力探针体形态漂移: %+v", got)
+	}
+	if len(got.Tools) != 1 || got.Tools[0].Function.Name != capabilityProbeTool {
+		t.Fatalf("能力探针必须带一个 Read 工具: %+v", got.Tools)
+	}
+	if got.Tools[0].Type != "function" || got.Tools[0].Function.Parameters.Type != "object" {
+		t.Fatalf("工具定义形态漂移: %+v", got.Tools[0])
+	}
+	if req := got.Tools[0].Function.Parameters.Required; len(req) != 1 || req[0] != "file_path" {
+		t.Fatalf("Read 的必填参数应为 file_path: %+v", req)
+	}
+	if _, ok := got.Tools[0].Function.Parameters.Props["file_path"]; !ok {
+		t.Fatalf("Read 应声明 file_path 属性: %+v", got.Tools[0].Function.Parameters.Props)
+	}
+	if len(got.Messages) != 1 || !strings.Contains(got.Messages[0].Content, "/external/probe-deadbeef.txt") {
+		t.Fatalf("任务里应带上本次 token 的路径: %+v", got.Messages)
+	}
+}
+
+// TestScanProbeStreamEmptyDeltaNotOpened choices 里只有空 delta 不算有效帧：
+// 以前「见 choices 即成功」，这种帧会把一个什么都没回的模型标成可用。
+func TestScanProbeStreamEmptyDeltaNotOpened(t *testing.T) {
+	opened, limited, _, detail := scanProbeStream(strings.NewReader(
+		"data: {\"choices\":[{\"delta\":{}}]}\n\ndata: [DONE]\n\n"), probeForWindow, "")
+	if opened || limited {
+		t.Fatalf("空 delta 帧不该判成功: opened=%v limited=%v", opened, limited)
+	}
+	if detail != "流结束前没有有效帧" {
+		t.Fatalf("detail=%q want 流结束前没有有效帧", detail)
+	}
+}
+
+// TestScanProbeStreamCapabilityToken 能力探针只认「恰好一个 Read、参数带本次
+// token」的 tool_call。名字对但路径是自己编的，不算通过。
+func TestScanProbeStreamCapabilityToken(t *testing.T) {
+	const token = "deadbeef"
+	frame := func(body string) string { return "data: " + body + "\n\ndata: [DONE]\n\n" }
+	cases := map[string]struct {
+		stream string
+		want   bool
+	}{
+		"text-only": {
+			stream: frame(`{"choices":[{"delta":{"content":"好的"}}]}`),
+			want:   false,
+		},
+		"wrong-tool": {
+			stream: frame(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"Bash","arguments":"{\"file_path\":\"/external/probe-deadbeef.txt\"}"}}]}}]}`),
+			want:   false,
+		},
+		"no-token": {
+			stream: frame(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"Read","arguments":"{\"file_path\":\"/external/other.txt\"}"}}]}}]}`),
+			want:   false,
+		},
+		"split-args": {
+			// 名字与 arguments 分两帧到达，必须按 index 拼起来再判。
+			stream: frame(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"Read","arguments":"{\"file_path\":\"/external/probe-"}}]}}]}`) +
+				frame(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"deadbeef.txt\"}"}}]}}]}`),
+			want: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			opened, _, _, detail := scanProbeStream(strings.NewReader(tc.stream), probeForCapability, token)
+			if opened != tc.want {
+				t.Fatalf("opened=%v want %v (detail=%q)", opened, tc.want, detail)
+			}
+			if !tc.want && detail == "" {
+				t.Fatal("判失败要给出原因")
+			}
+		})
+	}
+	// 只回文本时的原因要点出 tool_calls，面板上才看得出「不是网络问题」。
+	_, _, _, detail := scanProbeStream(strings.NewReader(frame(`{"choices":[{"delta":{"content":"好的"}}]}`)), probeForCapability, token)
+	if !strings.Contains(detail, "tool_calls") {
+		t.Fatalf("只回文本的 detail 应提到 tool_calls: %q", detail)
+	}
+}
+
+// TestProbeModelRequiresToolCall 端到端：面板「测试」发出去的请求里必须带一个
+// 随机 token，只回文本 → 测试失败；回匹配的 Read 调用 → 通过。
+func TestProbeModelRequiresToolCall(t *testing.T) {
+	tokenRe := regexp.MustCompile(`/external/probe-([0-9a-f]+)\.txt`)
+	cases := map[string]struct {
+		reply  func(token string) string
+		wantOK bool
+	}{
+		"text-only": {
+			reply: func(string) string {
+				return "data: {\"choices\":[{\"delta\":{\"content\":\"好的\"}}]}\n\ndata: [DONE]\n\n"
+			},
+			wantOK: false,
+		},
+		"tool-call": {
+			reply: func(token string) string {
+				return fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"file_path\\\":\\\"/external/probe-%s.txt\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n", token)
+			},
+			wantOK: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				m := tokenRe.FindSubmatch(raw)
+				if len(m) != 2 {
+					t.Errorf("探针请求里没有随机 token: %s", raw)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.reply(string(m[1]))))
+			}))
+			t.Cleanup(srv.Close)
+			p := pool.New("")
+			p.Add(&auth.Auth{UID: "w1", AccessToken: "at-w1", ExpiresAt: 9999999999})
+			s := New(Config{Pool: p, Upstream: &upstream.Client{
+				HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL,
+			}})
+			res := s.ProbeModel(t.Context(), "w1", "glm-5.3")
+			if res.OK != tc.wantOK {
+				t.Fatalf("OK=%v want %v (detail=%q)", res.OK, tc.wantOK, res.Detail)
+			}
+			if !tc.wantOK && res.Detail == "" {
+				t.Fatal("判失败要给出 detail")
+			}
+		})
 	}
 }

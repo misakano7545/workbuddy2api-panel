@@ -2,9 +2,11 @@ package panel
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,14 +18,22 @@ import (
 
 // TestModelTestEndpoint 单模型测试（issue #334）：无调度器 501、未知账号 404、
 // 正常路径出站是**裸名**（前缀只决定域提示，不进上游 body）。
+//
+// 假上游要照能力探针的判据回话：面板「测试」只认「Read + 本次随机 token」的
+// tool_call，只回文本会被判不可用（见 scheduler.TestProbeModelRequiresToolCall）。
 func TestModelTestEndpoint(t *testing.T) {
 	useRealmForTest(t)
+	tokenRe := regexp.MustCompile(`/external/probe-([0-9a-f]+)\.txt`)
 	var gotBody atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		gotBody.Store(string(b))
+		token := "deadbeef"
+		if m := tokenRe.FindSubmatch(b); len(m) == 2 {
+			token = string(m[1])
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n"))
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"file_path\\\":\\\"/external/probe-%s.txt\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n", token)
 	}))
 	defer srv.Close()
 
