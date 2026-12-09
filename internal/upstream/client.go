@@ -1027,6 +1027,10 @@ type Client struct {
 	// KeepRecentRounds 只保留最近 N 轮对话（prompt.keep_recent_rounds，issue #99）；
 	// 0 = 关闭。热改由面板保存配置触发，见 payload.go trimHistory。
 	KeepRecentRounds atomic.Int64
+	// PromptTokenBudget 发送前输入 token 预算（prompt.token_budget，吸收上游
+	// context_budget.py 的 prepare_dispatch）：0 = 关闭（默认）；>0 时出站前按估算值
+	// 丢最老整轮，见 payload.go 的 token 预算裁剪。面板保存配置即热生效（main.go 的 saveConfig）。
+	PromptTokenBudget atomic.Int64
 	// SanitizeFingerprints 出站请求体黑名单指纹脱敏开关（默认 true；false 完全还原）。
 	// 面板保存配置热改 + chat 热路径并发读写，用 atomic.Bool 消除数据竞争。
 	SanitizeFingerprints atomic.Bool
@@ -1327,7 +1331,7 @@ func (c *Client) prepareBody(body []byte, realm, uid, conversationID, convReqID,
 	// prompt_cache_key 注入（P0 费用优化，费用降 ~17×）：按账号隔离的稳定缓存键，
 	// 让同一客户端对同一账号的连续请求命中上游前缀缓存。与 body 归一化共用
 	// prepareBodyOpt 的同一次 map 解析，不再二次 Unmarshal/Marshal。
-	return prepareBodyOpt(body, c.SanitizeFingerprints.Load(), c.brandScopeGlobal(), efforts, defs, maxOut, realm, c.EffortPolicy(), uid, conversationID, true, int(c.KeepRecentRounds.Load()), convReqID, traceID)
+	return prepareBodyOptBudget(body, c.SanitizeFingerprints.Load(), c.brandScopeGlobal(), efforts, defs, maxOut, realm, c.EffortPolicy(), uid, conversationID, true, int(c.KeepRecentRounds.Load()), int(c.PromptTokenBudget.Load()), convReqID, traceID)
 }
 
 // effortsSnapshot 返回 effort 能力缓存副本；nil 表示未知（透传不降级）。
