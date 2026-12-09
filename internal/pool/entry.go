@@ -89,6 +89,16 @@ type Status struct {
 	// 所以真实值必须保留；但 /status 的 credits 语义是「当前可用量」，禁用号必须报 0
 	// —— 否则面板顶部的积分总计会把死钱算进可用额度。两者都要，故分开。
 	CreditsRaw int64 `json:"credits_raw,omitempty"`
+	// DailyCreditSpent / DailyCreditLimit / DailyCreditCapped 每账号每日积分预算
+	// （config pool.daily_credit_limit）。Spent = 当日累计实扣 usage.credit（跨模型
+	// 求和，CST 自然日切日）；Limit = 配置值（0 = 未启用）；Capped = Limit > 0 且
+	// Spent >= Limit——此时该号不参与选号（粘性路径解绑换号），次日 0 点恢复。
+	// 上游插件 dsh-free-egg-credits 直接读这三个键渲染「已用/上限」，别改名。
+	// 不加 omitempty：与 credits / consecutive_fails 同口径，零值也要显式出现，
+	// 否则消费方分不清「0」与「这个网关没这个功能」。
+	DailyCreditSpent  float64 `json:"daily_credit_spent"`
+	DailyCreditLimit  float64 `json:"daily_credit_limit"`
+	DailyCreditCapped bool    `json:"daily_credit_capped"`
 	// LatencyEWMA 账号级首字节耗时指数加权平均（毫秒，0 = 尚无样本）。
 	// 只为可观测：选号降权用的是内部值，这里透出便于验证「慢号是否真被压下去」。
 	LatencyEWMA int64 `json:"latency_ewma,omitempty"`
@@ -273,6 +283,12 @@ type entry struct {
 	// ∈ [-0.5, 0.5)。没有它时 10 次 0.1 级扣费会被逐次四舍五入吞掉（余额虚高）。
 	creditsRemainder float64
 	creditsTotal     int64 // 积分总额度（UserResource 聚合；0 = 未知）
+	// dailySpent / dailyDay 账号当日累计实扣积分（跨模型求和）与该计数所属的上游
+	// 自然日（cst.Day，形如 2026-12-09）。只有 NoteModelCost 写（持 p.mu），读侧
+	// 只比较日期字符串——跨天就当 0，不在这里做清零写操作。持久化
+	// （stateAccount.DailyCreditSpent/Day）：重启后当天已用不归零，否则重启即绕过预算。
+	dailySpent float64
+	dailyDay   string
 	// creditsExpiring 配置窗口内即将过期的可用积分子集，是 credits 的一部分。
 	// creditsEarliestExpiry / creditsEarliestRemaining 是全部未来到期批次中的最早一批；
 	// 两者均由签到/余额刷新更新，供 earliest-expiry 路由和状态观测使用。
@@ -672,6 +688,10 @@ type stateAccount struct {
 	// CreditsExpiryBuckets 全部未来到期批次按自然日聚合。持久化后重启即可用完整
 	// 快照渲染首页卡片；恢复时惰性剔除已过期/零剩余条目。
 	CreditsExpiryBuckets []ExpiryBucket `json:"credits_expiry_buckets,omitempty"`
+	// DailyCreditSpent / DailyCreditDay 当日累计实扣积分与所属自然日（见 entry.dailySpent）。
+	// 只落当天，跨天的旧账不写不恢复——重启不该把昨天的用量带进今天。
+	DailyCreditSpent float64 `json:"daily_credit_spent,omitempty"`
+	DailyCreditDay   string  `json:"daily_credit_day,omitempty"`
 	// ModelCooldowns 模型级独立冷却表（model → 冷却记录：6004 重置墙钟 / 11102
 	// 负缓存退避）。持久化：6004 对齐上游重置墙钟后单模型冷却可长达数小时，
 	// 跨重启是常态；不持久化会导致 healthyForModel 重启失忆、重新踩雷区。

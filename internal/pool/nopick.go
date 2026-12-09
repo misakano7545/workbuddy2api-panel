@@ -9,8 +9,9 @@ import (
 // NoPick 一次「Pick 返回 nil」的成因拆解，每个账号按 pick 的实际判据顺序归一类。
 //
 // 为什么需要它：no_healthy_account 是一句笼统的「没有可用账号」，但池子里有 20 个有余额
-// 的号时，用户只能看到这句话——真实原因可能是保留积分停牌、积分保底、在途占满、账号冷却
-// 或本次轮转已试过，五种成因的处置完全不同（充钱 / 调阈值 / 提并发 / 等冷却 / 换号）。
+// 用户只能看到这句话——真实原因可能是保留积分停牌、积分保底、当日预算满额、在途占满、
+// 账号冷却或本次轮转已试过，六种成因的处置完全不同（充钱 / 调阈值 / 等次日 / 提并发 /
+// 等冷却 / 换号）。
 // 这与 ModelBlocked 解决的是同一类问题（号在，但一个都选不中）。
 type NoPick struct {
 	Total        int // 本域账号数（realm 过滤后）
@@ -22,13 +23,14 @@ type NoPick struct {
 	InFlightFull int // 在途名额占满（pool.max_in_flight）
 	Reserve      int // 保留积分停牌（pool.reserve_credits，默认 10）
 	Floor        int // 积分保底（pool.credit_floor，默认 0 = 关闭）
+	DailyCapped  int // 当日积分预算用完（pool.daily_credit_limit，默认 0 = 关闭）
 	Tried        int // 本次请求已试过（MaxRotate 轮转）
 }
 
 // String 紧凑单行，供日志与 503 的 gateway_hint 直接引用。
 func (n NoPick) String() string {
-	return fmt.Sprintf("total=%d healthy=%d cooling=%d rules_blocked=%d paused=%d disabled=%d in_flight_full=%d reserve=%d floor=%d tried=%d",
-		n.Total, n.Healthy, n.Cooling, n.RulesBlocked, n.Paused, n.Disabled, n.InFlightFull, n.Reserve, n.Floor, n.Tried)
+	return fmt.Sprintf("total=%d healthy=%d cooling=%d rules_blocked=%d paused=%d disabled=%d in_flight_full=%d reserve=%d floor=%d daily_capped=%d tried=%d",
+		n.Total, n.Healthy, n.Cooling, n.RulesBlocked, n.Paused, n.Disabled, n.InFlightFull, n.Reserve, n.Floor, n.DailyCapped, n.Tried)
 }
 
 // NoPickForRealm 复刻 pick 的排除顺序给账号归类。tried 为 nil 时不计轮转。
@@ -68,6 +70,9 @@ func (p *Pool) NoPickForRealm(model, realm string, tried map[string]bool) NoPick
 			n.Cooling++
 		case p.floorBlockedForRealmModel(e, model, realm, now):
 			n.Floor++
+		case p.dailyCapped(e, now):
+			// 满额不是冷却：混进 Cooling 会让运维按「号挂了」去查（同 RulesBlocked 口径）。
+			n.DailyCapped++
 		default:
 			n.Healthy++
 		}

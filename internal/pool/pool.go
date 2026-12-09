@@ -91,6 +91,10 @@ type Pool struct {
 	// 加权时余额掉几分与烧掉百万 token 在权重上几乎无差别，热点号会一路烧到 6004
 	// 限额而同期其他号闲置。软降权，不排除（保底/优先级/占比仍是硬语义，不受它影响）。
 	balanceWindow time.Duration
+	// dailyCreditLimit 每账号每日积分预算（SetDailyCreditLimit 注入；0 = 关闭）。
+	// 按账号累计当日 usage.credit（跨模型），到线即把该号排除出选号——上游额度是
+	// 按账号算的，整池闸拦不住「一个号被烧穿、其他号还闲着」。
+	dailyCreditLimit float64
 	// maxInFlight 单账号最大在途请求数；0 = 不限（租约关闭）。
 	maxInFlight int
 	// maxInFlightGlobal global 域单账号在途上限分档（WAF 403 修复 P1-1：global 域
