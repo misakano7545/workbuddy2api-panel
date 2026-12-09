@@ -389,9 +389,14 @@ def implement(src, idea, lines, pol):
 
 
 def apply_patch(patch):
-    """模型手写的 unified diff 行号常常不准：--recount 重算 hunk 头，-C1 放宽上下文。
+    """模型手写的 unified diff 行号常常不准：先原样打，再 -C1 放宽上下文，最后才 --recount 重算。
 
-    shortcut: 不做 fuzzy 合并，三次都失败就算这条候选没成（人看的报告还在）。
+    shortcut: 不做 fuzzy 合并，全部失败就算这条候选没成（人看的报告还在）。
+
+    --recount 必须排最后：它按 hunk 体重新数行，而紧跟在 hunk 后的 `--- a/另一个文件`
+    以 `-` 开头，会被当成删除行吃掉，多文件补丁哪怕本身完全正确也会失败
+    （实测 48207554560 的 1/22 片：patch 一行不改直接打能过，加了 --recount 就报
+    entry.go:581 打不上，一次候选白写 30 分钟）。
     """
     # 模型常把 diff 包在 ```diff 里或前面带说明，剥掉再喂 git apply
     raw = open(patch, encoding="utf-8").read()
@@ -399,7 +404,7 @@ def apply_patch(patch):
     start = next((i for i, l in enumerate(lines) if l.startswith(("--- ", "diff --git"))), 0)
     open(patch, "w", encoding="utf-8").write("\n".join(lines[start:]) + "\n")
     err = ""
-    for extra in (["--recount", "-C1"], ["--recount", "-C1", "--3way"], ["--recount", "-C0"]):
+    for extra in ([], ["-C1"], ["--recount", "-C1"], ["--recount", "-C0"]):
         r = subprocess.run(["git", "apply", *extra, patch], cwd=ROOT,
                            capture_output=True, text=True)
         if r.returncode == 0:

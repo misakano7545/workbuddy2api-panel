@@ -37,6 +37,7 @@ def main():
     assert "时间预算用尽" in report, "跳过没写进报告，人审时看不到"
     print("OK: 预算用尽后停止开仓，已有报告照常交付")
     test_shard_lands_its_own_reports()
+    test_apply_patch_multifile()
 
 
 def test_shard_lands_its_own_reports():
@@ -63,6 +64,37 @@ def test_shard_lands_its_own_reports():
     assert len(landed) == 1, f"--land-max 1 应只落 1 条，实际 {landed}"
     assert autobot.land_max_of(argparse.Namespace(land_max=0), {"land_max": 3}) == 3
     print("OK: 片内落地只提 1 条，用的是本轮刚产出的报告；不加参数仍按 AutoBot.yml")
+
+
+def test_apply_patch_multifile():
+    """多文件补丁：紧跟在 hunk 后的 `--- a/下一个文件` 不能被 --recount 当成删除行吃掉。"""
+    import subprocess
+    d = tempfile.mkdtemp()
+    old = autobot.ROOT
+    autobot.ROOT = d
+    for name in ("a.go", "b.go"):
+        with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+            f.write(f"package x\n\nfunc {name[0].upper()}() {{}}\n")
+    subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+    subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a",
+                    "commit", "-qm", "x"], cwd=d, check=True)
+    for name in ("a.go", "b.go"):
+        open(os.path.join(d, name), "a", encoding="utf-8").write(f"func {name[0].upper()}Two() {{}}\n")
+    patch = os.path.join(d, "p.diff")
+    with open(patch, "w", encoding="utf-8") as f:
+        # 模型手写的 patch 既没有 index 行（--3way 靠它找 blob）也没有 diff --git 行，
+        # 这里照真实形态剥掉；带上它们，--recount 恰好不会把下一个 `--- a/` 当删除行
+        f.write("".join(l for l in subprocess.run(["git", "diff"], cwd=d, capture_output=True,
+                                                  text=True, check=True).stdout.splitlines(True)
+                        if not l.startswith(("index ", "diff --git "))))
+    subprocess.run(["git", "checkout", "--", "."], cwd=d, check=True)
+    ok, why = autobot.apply_patch(patch)
+    autobot.ROOT = old
+    assert ok, f"正确的多文件补丁应当打得上去，实际：{why}"
+    for name in ("a.go", "b.go"):
+        assert f"{name[0].upper()}Two" in open(os.path.join(d, name), encoding="utf-8").read()
+    print("OK: 多文件补丁直接打上（--recount 不再抢先吞掉下一个文件头）")
 
 
 if __name__ == "__main__":
