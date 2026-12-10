@@ -64,8 +64,8 @@ func (r *requestGeoResolver) resolve(ip string) (string, error) {
 
 	// 内存查询仍会修改 Searcher.ioCount，必须串行访问共享实例。
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	raw, err := r.searcher.Search(addr.AsSlice())
-	r.mu.Unlock()
 	if err != nil {
 		return "", fmt.Errorf("lookup request geo: %w", err)
 	}
