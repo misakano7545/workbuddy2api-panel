@@ -54,6 +54,8 @@ jobs:
             mkdir -p "$dir"
             cp "$3" "$dir/"
             cp config.example.json README.md "$dir/"
+            cp internal/panel/geodata/ip2region.LICENSE "$dir/ip2region.LICENSE"
+            cp internal/panel/geodata/README.md "$dir/ip2region.README.md"
             python3 -c 'import os,sys,zipfile; n,d=sys.argv[1:]; z=zipfile.ZipFile(n,"w",zipfile.ZIP_DEFLATED); [z.write(os.path.join(d,f), f) for f in os.listdir(d)]; z.close()' \
               "dist/wb2api-panel-${VERSION}-$1-$2.zip" "$dir"
           }

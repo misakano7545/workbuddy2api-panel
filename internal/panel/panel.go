@@ -691,10 +691,7 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	// 空结果回 []（而不是 JSON null）：前端把 null 与"归档关闭"混在一起会走错分支，
 	// 显示成不满足筛选条件的最近请求。
-	if rows == nil {
-		rows = []reqlog.Event{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": rows, "limit": limit})
+	writeJSON(w, http.StatusOK, map[string]any{"entries": enrichRequestLogLocations(rows), "limit": limit})
 }
 
 // requestLogsClear 清空归档目录里的请求事件文件（面板「清空归档」）。

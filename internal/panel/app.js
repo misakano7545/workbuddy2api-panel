@@ -6223,7 +6223,8 @@ function renderEventTable() {
       '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
       '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
-      '<td><code class="ip-mono">' + esc(ip) + '</code></td>' +
+      '<td><code class="ip-mono">' + esc(ip) + '</code>' +
+        (e.client_ip_location ? '<div class="metric-sub">' + esc(e.client_ip_location) + '</div>' : '') + '</td>' +
       '<td><div class="ua-cell" title="' + esc(ua) + '">' + esc(ua) + '</div></td>' +
     '</tr>';
   }).join('');

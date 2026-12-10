@@ -4,6 +4,7 @@ go 1.26.10
 
 require (
 	github.com/andybalholm/brotli v1.2.7
+	github.com/lionsoul2014/ip2region/binding/golang v0.0.0-20261208031543-90ffc814a235
 	github.com/redis/go-redis/v9 v9.18.0
 	github.com/refraction-networking/utls v1.8.2
 	golang.org/x/net v0.52.0
