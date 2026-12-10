@@ -2135,9 +2135,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					usable = false
 				}
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && usable {
-					h.cfg.Pool.MarkRenewDead(acct.UID)
+					kind := upstream.RefreshDeadKind(ue)
+					h.cfg.Pool.MarkRenewDead(acct.UID, kind)
 					log.Printf("INFO: [server] 账号 %s refresh token 已失效（%s）但 access token 仍有效，用现有 token 继续",
-						logfmt.Label(acct.UID, acct.Nickname), upstream.RefreshDeadKind(ue))
+						logfmt.Label(acct.UID, acct.Nickname), kind)
 				} else {
 					lastErr = err
 					if proxypool.IsError(err) {

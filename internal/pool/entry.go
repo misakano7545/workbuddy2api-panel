@@ -103,6 +103,10 @@ type Status struct {
 	// 与 session_dead_fails 的差别是「还有救没救」：那个还能靠重登/重试恢复，
 	// 这个从置位起就只剩 access token 的自然寿命，到期即断服（issue #296）。
 	RenewDead bool `json:"renew_dead,omitempty"`
+	// RenewDeadKind 判死种类（revoked / expired / invalid_grant / 12153 / gateway401 /
+	// unknown，见 upstream.RefreshDeadKind）。运维据此区分「等窗口过了重登就行」与
+	// 「这个号彻底废了」（issue #370）。
+	RenewDeadKind string `json:"renew_dead_kind,omitempty"`
 	// AccessExpires access token 到期时刻（零值 = 未知）。RenewDead 时它就是断服时刻，
 	// 面板据此倒计时——「还剩 15 天且救不回来」与「还剩 15 天且能自动续」是两种决策。
 	AccessExpires time.Time `json:"access_expires,omitempty"`
@@ -371,6 +375,10 @@ type entry struct {
 	// 再也续不上」——access token 到期即断服，期间没有任何自动续期路径（issue #296）。
 	// 运行态不持久化：重启后下一轮余额刷新（5m）会重新置位，为此改 state 结构不值。
 	renewDead bool
+	// renewDeadKind 判死的种类（upstream.RefreshDeadKind：revoked / expired /
+	// invalid_grant / 12153 / gateway401 / unknown）。运维据此区分「等窗口过了重登就行」
+	// 与「这个号彻底废了」（issue #370）。与 renewDead 同生命周期，同样不持久化。
+	renewDeadKind string
 	// consecutiveFails 连续失败计数（连败降权，issue #114）——「不知道原因的兜底」：
 	// 覆盖 ErrClient（未知 4xx）与传输层失败（连不上上游）这类 applyErrorPolicy
 	// default 分支不罚号的形态。与 sessionDeadFails 同构但独立计数：12153 的终态

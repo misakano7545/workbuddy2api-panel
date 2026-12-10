@@ -885,9 +885,10 @@ func (s *Scheduler) runKeepalive(ctx context.Context, spread, selective, force b
 			// SessionDeadFails>0 例外：那说明 chat 侧已经真打过 401 且 refresh 求证死亡，
 			// 此时 JWT 的 exp 是假的（#296 实测被提前 15 天拉黑），再说「仍有效」是撒谎。
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && upstream.SessionDeadButUsable(a) && st.SessionDeadFails == 0 {
-				s.cfg.Pool.MarkRenewDead(st.UID)
+				kind := upstream.RefreshDeadKind(ue)
+				s.cfg.Pool.MarkRenewDead(st.UID, kind)
 				log.Printf("INFO: keepalive %s: refresh token 已失效（%s）但 access token 仍有效，本轮跳过（对话仍可用）",
-					logfmt.Label(st.UID, st.Nickname), upstream.RefreshDeadKind(ue))
+					logfmt.Label(st.UID, st.Nickname), kind)
 				continue
 			}
 			log.Printf("WARN: keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)

@@ -678,9 +678,12 @@ function renderAccounts(list) {
     // 不可续期（issue #296）：上游已判死 refresh token，access token 一到期就再没有
     // 自动续期路径。与冷却/限流不同，它等不回来——必须在那天之前手工重登，所以要把
     // 到期倒计时直接写在行里，而不是让人自己去翻 auths 里的 JWT。
+    // 死法（renew_dead_kind，issue #370）也带上：revoked 等窗口过了重登即可，
+    // gateway401/12153 往往连重登都救不回来，运维处置不同。
     const renewNote = s.renew_dead
       ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">' +
-        '<span class="tag bad" style="margin-right:6px">不可续期</span>' +
+        '<span class="tag bad" style="margin-right:6px">不可续期' +
+        (s.renew_dead_kind ? ' · ' + esc(s.renew_dead_kind) : '') + '</span>' +
         (s.access_expires
           ? esc(pkExpiryText(new Date(s.access_expires).getTime())) + '后断服务，需重新登录'
           : 'access token 到期即断服务，需重新登录') +

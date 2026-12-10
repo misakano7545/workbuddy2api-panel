@@ -656,6 +656,10 @@ func (p *Pool) Reconcile(a *auth.Auth) ReconcileResult {
 	cur := e.a
 	p.mu.Unlock()
 	if cur.AdoptNewer(a) {
+		// 换上磁盘上更新的令牌（典型为面板重登）⇒ RT 链路重新被证明：撤掉「不可续期」
+		// 与 12153 连坐计数。不清的话重登后的号会一直挂 renew_dead，还可能因此被
+		// 保活排除在外，永远等不到那次能清它的 refresh（issue #370）。
+		p.ClearSessionDead(a.UID)
 		return ReconcileUpdated
 	}
 	return ReconcileUnchanged

@@ -64,7 +64,7 @@ func (s *Scheduler) noteBalanceAuthFailure(a *auth.Auth, uid string, probeErr er
 			usable = false
 		}
 		if usable {
-			s.cfg.Pool.MarkRenewDead(uid)
+			s.cfg.Pool.MarkRenewDead(uid, upstream.RefreshDeadKind(re))
 			// Access token is still valid, so this is not a session-dead
 			// count. Back off the refresh probe: the RT is already known
 			// dead, and probing it every 5-minute balance cycle only burns
