@@ -3840,9 +3840,11 @@ function renderUsage(d) {
       '<div class="kbar"><i style="width:' + pctW(pt) + ';background:var(--accent)"></i>' +
       '<i style="width:' + pctW(ct) + ';background:var(--ok)"></i></div>') +
     // 积分：按所选窗口累计上游 usage.credit（缺失该字段的历史不参与；样本数为 0 时
-    // 明确写「无积分样本」而不是显示 0 —— 没观测到 ≠ 没消耗）。
+    // 明确写「无积分样本」而不是显示 0 —— 没观测到 ≠ 没消耗）。副标题要区分「这个
+    // 区间根本没请求」与「有请求但上游没回 usage.credit」：只写「无样本」时用户读不出
+    // 是哪种（issue #375 就是这么问上来的）。
     usKpi(creditSamples ? fmtCredit(t.credits) : '—', '总积分', 'c-accent',
-      creditSamples ? creditSamples + ' 条样本' : '无样本') +
+      creditSamples ? creditSamples + ' 条样本' : (reqs ? '有请求·上游未回积分' : '本区间无请求')) +
     usKpi(cacheRateText(chTok, cmTok), '平均缓存命中率', 'c-accent',
       (chTok + cmTok) ? '命中 ' + fmtTok(chTok) + ' · 未命中 ' + fmtTok(cmTok) : '无缓存观测样本') +
     usKpi(fmtTok(pt), 'prompt', 'c-soft', '占比 ' + usPct(pt, total)) +

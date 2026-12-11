@@ -55,6 +55,11 @@ out.emptyStats = els.usStats.innerHTML;
 
 run('dirtyOk', () => ctx.renderUsage({ totals: { requests: '3', cache_hit_tokens: '7200', cache_miss_tokens: 'x' } }));
 out.dirtyStats = els.usStats.innerHTML;
+
+// 有请求但上游没回 usage.credit：副标题必须说清是「上游未回积分」，
+// 不能和「本区间无请求」混成同一句话（issue #375）。
+run('noCreditOk', () => ctx.renderUsage({ totals: { requests: 5, total_tokens: 50 } }));
+out.noCreditStats = els.usStats.innerHTML;
 console.log(JSON.stringify(out));
 `
 
@@ -77,12 +82,14 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 		t.Fatalf("usage overview node test failed: %v\n%s", err, raw)
 	}
 	var out struct {
-		SampleOk    bool   `json:"sampleOk"`
-		SampleStats string `json:"sampleStats"`
-		EmptyOk     bool   `json:"emptyOk"`
-		EmptyStats  string `json:"emptyStats"`
-		DirtyOk     bool   `json:"dirtyOk"`
-		DirtyStats  string `json:"dirtyStats"`
+		SampleOk      bool   `json:"sampleOk"`
+		SampleStats   string `json:"sampleStats"`
+		EmptyOk       bool   `json:"emptyOk"`
+		EmptyStats    string `json:"emptyStats"`
+		DirtyOk       bool   `json:"dirtyOk"`
+		DirtyStats    string `json:"dirtyStats"`
+		NoCreditOk    bool   `json:"noCreditOk"`
+		NoCreditStats string `json:"noCreditStats"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("解析 node 输出失败: %v\n%s", err, raw)
@@ -94,6 +101,7 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 		{out.SampleOk, "正常样本渲染抛异常"},
 		{out.EmptyOk, "空 totals 渲染抛异常"},
 		{out.DirtyOk, "字符串脏值渲染抛异常"},
+		{out.NoCreditOk, "有请求无积分样本渲染抛异常"},
 	} {
 		if !c.ok {
 			t.Fatalf("renderUsage %s", c.msg)
@@ -127,8 +135,16 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 		t.Fatalf("卡片顺序应为 请求数 → 总 token → 积分 → 平均缓存命中率 → prompt:\n%s", stats)
 	}
 
-	if !strings.Contains(out.EmptyStats, "无样本") {
-		t.Fatalf("无积分样本时应提示「无样本」而不是伪造 0:\n%s", out.EmptyStats)
+	// 无请求与「有请求但上游没回积分」必须显示成两句不同的话：
+	// 前者是本区间没流量，后者是统计缺口，用户据此才知道该查哪一头。
+	if !strings.Contains(out.EmptyStats, "本区间无请求") {
+		t.Fatalf("空 totals 时应提示「本区间无请求」而不是笼统的「无样本」:\n%s", out.EmptyStats)
+	}
+	if !strings.Contains(out.NoCreditStats, "有请求·上游未回积分") {
+		t.Fatalf("有请求但无积分样本时应提示「上游未回积分」:\n%s", out.NoCreditStats)
+	}
+	if strings.Contains(out.NoCreditStats, "本区间无请求") {
+		t.Fatalf("有请求时不得说「本区间无请求」:\n%s", out.NoCreditStats)
 	}
 	if !strings.Contains(out.EmptyStats, "无缓存观测样本") || !strings.Contains(out.EmptyStats, ">—<") {
 		t.Fatalf("无样本时应显示占位 — 与「无缓存观测样本」:\n%s", out.EmptyStats)
