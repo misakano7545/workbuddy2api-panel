@@ -340,6 +340,10 @@ type entry struct {
 	// 「什么时候被禁的」——同样一句 401，是刚刚发生还是挂了一周，处置完全不同。
 	disabledAt time.Time
 	lastUsed   time.Time // 最近被选中时刻（防并发撞号）
+	// dispatchAt 本账号下一次允许出站的时刻（账号级出站节拍，见 pool.go 的
+	// DispatchWait / reserveDispatch）。只由 reserveDispatch 在 p.dispatchMu 下读写；
+	// 运行态，不持久化（state.json 走 stateAccount，不序列化 entry 本体）。
+	dispatchAt time.Time
 	// usedSeq 单调递增的选中序号：每次被 pick 选中时取 p.pickSeq 自增值。
 	// Windows 等平台 time.Now() 精度有限（~0.5ms），高并发/快速连续选号时多个
 	// 账号 lastUsed 完全相等，基于 wall-clock 的 LRU/防惊群判定失效。

@@ -2184,6 +2184,17 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
                 <input name="breaker_threshold" type="number" min="1" placeholder="3"></label>
             </div>
             <div class="grid3">
+              <label class="fld"><span class="lb">账号出站最小间隔</span>
+                <input name="min_dispatch_interval" placeholder="0">
+                <span class="hint">同一账号两次出站至少相隔这么久；0 = 关闭（默认）</span></label>
+              <label class="fld"><span class="lb">出站间隔抖动</span>
+                <input name="min_dispatch_jitter" placeholder="0">
+                <span class="hint">在间隔上再随机加 0–N，避免固定节拍被识别为脚本</span></label>
+              <label class="fld"><span class="lb">出站排队上限</span>
+                <input name="dispatch_max_wait" placeholder="2s">
+                <span class="hint">单次最多排队这么久，超了直接出站；0 = 不限</span></label>
+            </div>
+            <div class="grid3">
               <label class="fld"><span class="lb">软限流冷却基数</span>
                 <input name="soft_rate" placeholder="600s"></label>
               <label class="fld"><span class="lb">软冷却退避上限</span>
