@@ -27,6 +27,11 @@ var errEmptyStream = errors.New("upstream stream contained no valid data events"
 // 本哨兵只剩「注释/心跳行已写出、响应头已提交之后才是空流」这一种形态可达。
 func IsEmptyStreamError(err error) bool { return errors.Is(err, errEmptyStream) }
 
+// ErrStreamCut 上游在没有任何终态（无 finish_reason、无 data: [DONE]）时断流，
+// 且调用方要求把「断流」交给上层换号（伪流式路径）。普通透传路径不会看到它：
+// continueReader 会把断流降级成 finish_reason=length。
+var ErrStreamCut = errors.New("upstream stream cut without terminal")
+
 // HeadVetoError 首帧否决：网关向客户端写出第一个字节**之前**，上游第一帧就是
 // error 帧（6004 限流 / 审核 / 会话失效），或干脆一个有效帧都没有。
 //
@@ -599,6 +604,32 @@ func streamErrorPayload(code int, msg, payload string) string {
 	return string(raw)
 }
 
+// EmptyCompletion 聚合体是否为「正常收尾但零可见输出」：无正文、无推理、
+// 无工具调用，且 finish_reason=stop。伪流式用它把「空完成」当失败换号；
+// finish_reason=length 是另一种截断语义，不算空完成。
+func EmptyCompletion(resp map[string]any) bool {
+	chs, _ := resp["choices"].([]any)
+	if len(chs) == 0 {
+		return true
+	}
+	c, _ := chs[0].(map[string]any)
+	msg, _ := c["message"].(map[string]any)
+	if msg == nil {
+		return true
+	}
+	if s, _ := msg["content"].(string); strings.TrimSpace(s) != "" {
+		return false
+	}
+	if s, _ := msg["reasoning_content"].(string); strings.TrimSpace(s) != "" {
+		return false
+	}
+	if tcs, _ := msg["tool_calls"].([]any); len(tcs) > 0 {
+		return false
+	}
+	fr, _ := c["finish_reason"].(string)
+	return fr == "stop"
+}
+
 // normalizeFrame 以 OpenAI 流式规范白名单重建帧：仅保留标准字段，
 // 剔除上游噪声（finish_reason:"" → null、空 content/refusal、空 tool_calls 列表、
 // 空占位 function_call、顶层未知字段），空 delta 键一律省略，
@@ -741,6 +772,112 @@ func WithMarkupRepair(r *MarkupRepair) StreamOption {
 	return func(o *streamOptions) { o.markup = r }
 }
 
+// setSSEHeaders 设置三种出口（StreamHint / SynthesizeStream / PseudoKeepalive）共用的 SSE 头。
+func setSSEHeaders(h http.Header) {
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+}
+
+// SynthesizeStream 把一条聚合后的 chat.completion 展开成 OpenAI 兼容 SSE。
+// 只在伪流式「上游已经完整成功」之后调用：帧粒度不重要（客户端按 delta 累加），
+// 顺序必须是 role → reasoning_content → content → tool_calls → 终态+usage，
+// 保证恰好一个 finish_reason、恰好一个 [DONE]。
+func SynthesizeStream(w http.ResponseWriter, resp map[string]any, opts ...StreamOption) error {
+	o := streamOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	setSSEHeaders(w.Header())
+	fl, _ := w.(http.Flusher)
+	write := func(obj map[string]any) error {
+		raw, err := json.Marshal(normalizeFrame(obj))
+		if err != nil {
+			return err
+		}
+		if _, err := io.WriteString(w, "data: "+string(raw)+"\n\n"); err != nil {
+			return err
+		}
+		if fl != nil {
+			fl.Flush()
+		}
+		return nil
+	}
+	id, _ := resp["id"].(string)
+	model, _ := resp["model"].(string)
+	if o.echoModel != "" {
+		model = o.echoModel
+	}
+	created := resp["created"]
+	base := func(delta map[string]any, finish any) map[string]any {
+		return map[string]any{
+			"id":      id,
+			"object":  "chat.completion.chunk",
+			"created": created,
+			"model":   model,
+			"choices": []any{map[string]any{
+				"index":         0,
+				"delta":         delta,
+				"finish_reason": finish,
+			}},
+		}
+	}
+	if err := write(base(map[string]any{"role": "assistant"}, nil)); err != nil {
+		return err
+	}
+	var msg map[string]any
+	if chs, ok := resp["choices"].([]any); ok && len(chs) > 0 {
+		if c, ok := chs[0].(map[string]any); ok {
+			msg, _ = c["message"].(map[string]any)
+		}
+	}
+	if msg == nil {
+		msg = map[string]any{}
+	}
+	if s, _ := msg["reasoning_content"].(string); s != "" {
+		if err := write(base(map[string]any{"reasoning_content": s}, nil)); err != nil {
+			return err
+		}
+	}
+	if s, _ := msg["content"].(string); s != "" {
+		if err := write(base(map[string]any{"content": s}, nil)); err != nil {
+			return err
+		}
+	}
+	if tcs, ok := msg["tool_calls"].([]any); ok && len(tcs) > 0 {
+		// 聚合体的 tool_calls 已带 index/id/type/function.name/function.arguments，
+		// 一次性整条下发；客户端按 index 归并，与真流分片等价。
+		if err := write(base(map[string]any{"tool_calls": tcs}, nil)); err != nil {
+			return err
+		}
+	}
+	finish := "stop"
+	if chs, ok := resp["choices"].([]any); ok && len(chs) > 0 {
+		if c, ok := chs[0].(map[string]any); ok {
+			if fr, _ := c["finish_reason"].(string); fr != "" {
+				finish = fr
+			}
+		}
+	}
+	term := base(map[string]any{}, finish)
+	if u, ok := resp["usage"].(map[string]any); ok && u != nil {
+		term["usage"] = u
+	}
+	if err := write(term); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, "data: [DONE]\n\n"); err != nil {
+		return err
+	}
+	if fl != nil {
+		fl.Flush()
+	}
+	return nil
+}
+
 // StreamHint 同 Stream，但上游 error 帧透出前把 hintFn(payload) 的返回值写入
 // error.gateway_hint。hintFn 为 nil 或返回空串 → 原样透传（零改写）。
 // 空流兜底 error 帧（"empty upstream stream"）不带 hint（网关本地故障形态
@@ -759,11 +896,7 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 			opt(&o)
 		}
 	}
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("Connection", "keep-alive")
-	h.Set("X-Accel-Buffering", "no")
+	setSSEHeaders(w.Header())
 	fl, _ := w.(http.Flusher)
 	// br 在下面才初始化，但写帧闭包要用它判断「上游缓冲是否已读空」→ 先声明。
 	var br *bufio.Reader
