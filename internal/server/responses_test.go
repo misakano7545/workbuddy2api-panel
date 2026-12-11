@@ -1445,3 +1445,26 @@ func TestResponsesResourceEndpoints(t *testing.T) {
 		t.Fatalf("DELETE 后 GET code=%d，want 404", rr.Code)
 	}
 }
+
+// 单条上限在 begin 就判：超限的 input 不登记，否则它会先占着内存与 GET 名额，
+// evictLocked 还得为它挤掉别人的档案（complete 时才判已经太晚）。
+func TestResponsesBeginRejectsOversizedInput(t *testing.T) {
+	s := newResponsesStore()
+	huge := strings.Repeat("x", responsesStoredMaxBytes+1024)
+	if ok := s.begin(&storedResponse{id: "resp_big", model: "m",
+		input: normalizeInputItems([]any{map[string]any{"type": "message", "role": "user", "content": huge}})}); ok {
+		t.Fatal("超过单条上限的 input 不该登记")
+	}
+	if _, _, ok := s.history("resp_big"); ok {
+		t.Fatal("未登记的 id 不该查得到历史")
+	}
+	// 正常尺寸仍然登记（否则这条测试只是把 begin 关掉了也算过）。
+	if ok := s.begin(&storedResponse{id: "resp_small", model: "m", input: normalizeInputItems([]any{
+		map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "hi"}}},
+	})}); !ok {
+		t.Fatal("正常尺寸应登记成功")
+	}
+	if _, _, ok := s.history("resp_small"); !ok {
+		t.Fatal("已登记的 id 应查得到历史")
+	}
+}

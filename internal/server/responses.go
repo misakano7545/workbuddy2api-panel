@@ -85,12 +85,17 @@ func (h *Handler) responses(w http.ResponseWriter, r *http.Request) {
 			model:  st.model,
 			input:  st.input,
 			cancel: cancel,
-		})
+		}) // 返回值忽略：超限时 begin 自己打 WARN，本轮照常跑
 	}
 	// 声明了托管 image_generation 的请求，探测 + 出图（真扣积分）都发生在 chatCompletions
 	// 的积分闸之前：闸要提前到这里，否则到顶后仍会白出一张图，对话那一步才被拒、图丢了。
 	if meta.imageTool {
 		if !h.admitBudget(rw) {
+			// 已经 begin 过的在途档案要清掉：被拒的请求不会再有 complete，
+			// 留着它只会占满 TTL 和 GET（cancel 端点还能看到一个永不结束的 id）。
+			if st.enabled {
+				h.respStore.discard(st.id)
+			}
 			return
 		}
 		// 已经放行：出图会把累计推高，对话一步不能再按新累计把整个请求拒掉（见 budgetAdmittedKey）。
@@ -2438,8 +2443,10 @@ func inputItemID(typ, role string) string {
 func (h *Handler) expandPreviousResponse(st *responsesState, body []byte) ([]byte, error) {
 	hist, size, ok := h.respStore.history(st.prevID)
 	if !ok {
-		// 静默少一轮历史正是本功能要修的病，缺失就明确 404。
-		return nil, fmt.Errorf("%w: %s", errResponsesPreviousGone, st.prevID)
+		// 不回放比回放空历史好：静默默认「没有前文」会让模型答非所问，客户端也看不出来。
+		// 但要把可能的成因写进文案——过 24h TTL、单条超限没落库、多副本没命中同一个进程。
+		return nil, fmt.Errorf("%w: %s（历史可能已过 24h TTL、超过单条 %dMB 未落库，或不在同一副本；请重发完整 input）",
+			errResponsesPreviousGone, st.prevID, responsesStoredMaxBytes>>20)
 	}
 	if len(st.input) == 0 {
 		return nil, errResponsesInputRequired
@@ -2474,20 +2481,30 @@ func writeResponsesStateError(w http.ResponseWriter, err error) {
 }
 
 // begin 登记在途响应。cancel 在首个 chunk 到达前就能生效。
-func (s *responsesStore) begin(rec *storedResponse) {
+// 返回 false = 单条 input 已超过 responsesStoredMaxBytes，不登记（本轮照常跑，只是
+// 没有 GET/cancel/回放）。上限在登记时就判：等到 complete 才判，这条会先占着内存和
+// GET 名额，evictLocked 还得为它挤掉别人的档案。
+func (s *responsesStore) begin(rec *storedResponse) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gcLocked()
+	size := jsonSize(rec.input)
+	if size > responsesStoredMaxBytes {
+		log.Printf("WARN: [responses] 在途档案 %dB 超过单条上限 %dB，不登记（id=%s）→ previous_response_id 会 404",
+			size, responsesStoredMaxBytes, rec.id)
+		return false
+	}
 	if old, ok := s.byID[rec.id]; ok {
 		delete(s.byID, rec.id)
 		s.bytes -= old.size
 	}
 	rec.status = "in_progress"
 	rec.expires = s.now().Add(responsesStoreTTL)
-	rec.size = jsonSize(rec.input)
+	rec.size = size
 	s.byID[rec.id] = rec
 	s.bytes += rec.size
 	s.evictLocked()
+	return true
 }
 
 // complete 落成品对象；已被 cancel 抢先置为 cancelled 时保留取消结果（取消先手赢，
