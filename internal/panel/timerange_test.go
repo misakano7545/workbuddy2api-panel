@@ -127,3 +127,39 @@ func TestRequestLogsEmptyRangeReturnsArray(t *testing.T) {
 		t.Fatalf("未来区间不该命中任何记录: %+v", out.Entries)
 	}
 }
+
+// 对话级归集端点：按会话键分组合计；没有键的事件进 unattributed。
+func TestUsageConversationsEndpoint(t *testing.T) {
+	rec := reqlog.New(reqlog.Config{Enabled: true, Dir: t.TempDir(), MaxBytes: 1 << 20, RetentionDays: 7})
+	base := time.Now().Add(-time.Minute)
+	rec.Record(reqlog.Event{Time: base, RequestID: "a", Status: 200, OK: true, Outcome: reqlog.OutcomeSuccess,
+		PromptTokens: 10, CompletionTokens: 2, ConversationKey: "c-1", ConversationSource: reqlog.ConversationSourceID})
+	rec.Record(reqlog.Event{Time: base.Add(time.Second), RequestID: "b", Status: 200, OK: true, Outcome: reqlog.OutcomeSuccess,
+		PromptTokens: 5, CompletionTokens: 1, ConversationKey: "c-1", ConversationSource: reqlog.ConversationSourceID})
+	rec.Record(reqlog.Event{Time: base.Add(2 * time.Second), RequestID: "c", Status: 200, OK: true, Outcome: reqlog.OutcomeSuccess})
+	rec.Close()
+
+	p := New(Config{Version: "test", APIKey: "k", Pool: pool.New(""), RequestLog: rec})
+	req := httptest.NewRequest("GET", "/panel/api/usage/conversations", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("code=%d body=%s", rr.Code, rr.Body)
+	}
+	var rep reqlog.ConversationReport
+	if err := json.Unmarshal(rr.Body.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Enabled || rep.ConversationsTotal != 1 || len(rep.Conversations) != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+	c := rep.Conversations[0]
+	if c.Key != "c-1" || c.Source != reqlog.ConversationSourceID ||
+		c.Requests != 2 || c.PromptTokens != 15 || c.CompletionTokens != 3 {
+		t.Fatalf("conversation = %+v", c)
+	}
+	if rep.Unattributed.Requests != 1 {
+		t.Fatalf("unattributed = %+v", rep.Unattributed)
+	}
+}
