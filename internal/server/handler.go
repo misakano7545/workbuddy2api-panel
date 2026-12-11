@@ -97,6 +97,10 @@ type Config struct {
 	// issue #30；Live 为 nil 的裸用/测试路径经 loadLive() 归一化后使用）。
 	ModelsAliases []string
 
+	// ModelsRoutes 模型路由原始条目（config models.routes；Live 为 nil 的裸用/
+	// 测试路径经 loadLive() 直接使用）。切片与配置共享，只读。
+	ModelsRoutes []livecfg.ModelRoute
+
 	// IPBlacklist 入站 IP 黑名单原始条目（config security.ip_blacklist，issue #244；
 	// Live 为 nil 的裸用/测试路径经 loadLive() 归一化后使用）。
 	IPBlacklist []string
@@ -187,6 +191,7 @@ func (h *Handler) loadLive() livecfg.Snapshot {
 		AllowedModels:         allowed,
 		AllowlistEnabled:      enabled,
 		ModelAliases:          livecfg.NormalizeModelAliases(h.cfg.ModelsAliases),
+		ModelRoutes:           h.cfg.ModelsRoutes,
 		IPBlacklist:           livecfg.NormalizeIPBlacklist(h.cfg.IPBlacklist),
 	}
 }
@@ -995,6 +1000,11 @@ func (h *Handler) modelList() []map[string]any {
 	// 不列出来客户端就发现不了。与出图条目同形态：纯附加字段，不改既有条目。
 	out = append(out, h.paidVariantEntries()...)
 	disambiguatePromoNames(out)
+	// 精确路由名透出（对齐上游 #20）：match 不含通配、规则确实会命中、且目标条目在
+	// 本次可见列表里时，克隆目标条目、以 match 为 id 列出并附 routed_to。客户端只
+	// 认 /v1/models 来发现模型名，配了路由却不列等于「配了没人知道」。通配规则不列
+	// （`glm-*` 这种字符串点不了名）；目标不可见时也不列，免得给出一个点了必 400 的名字。
+	out = h.routedModelEntries(out)
 	return out
 }
 
@@ -1304,17 +1314,46 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// routeModel = 选号/粘性/账本使用的模型名（映射后为真实名，可带 realm 前缀）。
 	modelEcho := ""
 	routeModel := peek.Model
-	if aliasTarget, aliased := h.modelAlias(realm, bareModel); aliased && aliasTarget != "" {
-		var obj map[string]any
-		if json.Unmarshal(body, &obj) == nil {
-			if cur, isStr := obj["model"].(string); isStr && cur == peek.Model {
-				obj["model"] = aliasTarget
-				if nb, merr := json.Marshal(obj); merr == nil {
-					body = nb
-					realm, bareModel = resolveModel(aliasTarget)
-					modelEcho = peek.Model
-					routeModel = aliasTarget
-					log.Printf("INFO: [server] model alias applied: %s -> %s", peek.Model, aliasTarget)
+	// models.routes 模型路由（对齐上游 #20）：把客户端发的裸模型名按规则改到指定
+	// 域/模型。只吃裸名请求——客户端写了 cn:/global: 前缀就是点名，路由不介入
+	// （与 bare_realm 同一条不变量）；空 model 回落出的 "auto" 也不接管，否则没写
+	// model 的客户端会被规则改到别的模型上。
+	//
+	// 放在 aliases 之前、命中后整段跳过别名：两套映射同时生效时「先改名还是先改道」
+	// 在 map 无序 + 通配下无法自解释，运维看到的规则和实际出站会对不上。
+	// 改写后 realm/bareModel/routeModel 一起更新——选号、粘性键、账本、出站 body
+	// 全部走新名字；白/黑名单检查在下方，检查对象也是新名字（绕过不了）。
+	routed := false
+	if bareFromClient && bareModel != "auto" {
+		if target, ok := h.routeModelTarget(bareModel); ok && target != "" {
+			var obj map[string]any
+			if json.Unmarshal(body, &obj) == nil {
+				if cur, isStr := obj["model"].(string); isStr && cur == peek.Model {
+					obj["model"] = target
+					if nb, merr := json.Marshal(obj); merr == nil {
+						body = nb
+						realm, bareModel = resolveModel(target)
+						routeModel = target
+						routed = true
+						log.Printf("INFO: [server] model route applied: %s -> %s", peek.Model, target)
+					}
+				}
+			}
+		}
+	}
+	if !routed {
+		if aliasTarget, aliased := h.modelAlias(realm, bareModel); aliased && aliasTarget != "" {
+			var obj map[string]any
+			if json.Unmarshal(body, &obj) == nil {
+				if cur, isStr := obj["model"].(string); isStr && cur == peek.Model {
+					obj["model"] = aliasTarget
+					if nb, merr := json.Marshal(obj); merr == nil {
+						body = nb
+						realm, bareModel = resolveModel(aliasTarget)
+						modelEcho = peek.Model
+						routeModel = aliasTarget
+						log.Printf("INFO: [server] model alias applied: %s -> %s", peek.Model, aliasTarget)
+					}
 				}
 			}
 		}
@@ -1331,11 +1370,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	//     一次 6004，限流页也把额度记在错模型上）。降级目标本身没被上游拒绝前不会被
 	//     冷却——applyErrorPolicy 只在**收到错误之后**才调用。
 	curModel := bareModel
-	// 裸名域偏好（issue #320）：客户端发的是裸名、别名也没接管时，按
+	// 裸名域偏好（issue #320）：客户端发的是裸名、别名/路由也没接管时，按
 	// models.bare_realm 重选域。默认档（空/cn）bareRealmRoute 原样返回 cn，行为零变化；
 	// 选出 global 时 realm 与粘性键都要跟上（见下方 stickyModel），出站 body 剥前缀后
 	// 上游只认裸名，不受影响。别名接管的目标自带域指向，偏好不再介入。
-	if bareFromClient && modelEcho == "" {
+	if bareFromClient && modelEcho == "" && !routed {
 		realm = h.bareRealmRoute(bareModel)
 	}
 	// poolQuotaPair：deepseek-v4.1-flash → deepseek-v4-flash 这一对额外要求「本域账号
