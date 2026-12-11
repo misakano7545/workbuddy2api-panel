@@ -742,6 +742,125 @@ func TestChatHeadVetoRotatesToHealthyAccount(t *testing.T) {
 	}
 }
 
+// TestChatNonStreamFrameErrorRotatesToHealthyAccount 非流式请求：上游对第一个号
+// 回「HTTP 200 + 流内 6004 错误帧」，聚合体为空。网关应在写响应头之前换号，
+// 客户端拿到健康号的正常 200，坏号进入模型级软冷却。
+func TestChatNonStreamFrameErrorRotatesToHealthyAccount(t *testing.T) {
+	calls := map[string]int{}
+	const errFrame = "data: {\"error\":{\"message\":\"rate limited\",\"code\":6004}}\n\ndata: [DONE]\n\n"
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		calls[authz]++
+		if authz == "Bearer at-bad" {
+			return 200, errFrame, true
+		}
+		return 200, sseOK, true
+	})
+	p := testPoolWith(
+		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
+	)
+	p.SetCredits("bad", 2000, 0) // 确定性源 r=0 → 先选 bad
+	p.SetCredits("good", 1000, 0)
+	h := NewHandler(Config{Pool: p, Upstream: up, SoftCooldown: time.Minute})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s (want 200 from healthy account)", rec.Code, rec.Body)
+	}
+	if calls["Bearer at-bad"] != 1 || calls["Bearer at-good"] != 1 {
+		t.Errorf("calls=%v want bad=1 good=1", calls)
+	}
+	var got struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("非流式响应不是合法 JSON: %v body=%s", err, rec.Body)
+	}
+	if len(got.Choices) == 0 || got.Choices[0].Message.Content != "你好" {
+		t.Fatalf("客户端应拿到健康号正文，实际 body=%s", rec.Body)
+	}
+	assertModelCooling(t, p, "bad", "glm-5.2", time.Minute)
+}
+
+// TestChatStreamRoleFrameThenErrorRotates 流式请求：上游先发 role-only 帧、再发
+// 6004 错误帧。role 帧没有内容，网关暂存不写，仍可在零字节状态换号——客户端
+// 拿到健康号的正常流，坏号进模型级软冷却。
+func TestChatStreamRoleFrameThenErrorRotates(t *testing.T) {
+	calls := map[string]int{}
+	const roleThenErr = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+		"data: {\"error\":{\"message\":\"rate limited\",\"code\":6004}}\n\n" +
+		"data: [DONE]\n\n"
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		calls[authz]++
+		if authz == "Bearer at-bad" {
+			return 200, roleThenErr, true
+		}
+		return 200, sseOK, true
+	})
+	p := testPoolWith(
+		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
+	)
+	p.SetCredits("bad", 2000, 0)
+	p.SetCredits("good", 1000, 0)
+	h := NewHandler(Config{Pool: p, Upstream: up, SoftCooldown: time.Minute})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+	}
+	if calls["Bearer at-bad"] != 1 || calls["Bearer at-good"] != 1 {
+		t.Errorf("calls=%v want bad=1 good=1", calls)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "rate limited") || !strings.Contains(body, "你好") {
+		t.Fatalf("客户端不应看到被否决的 error 帧，且应拿到健康号正文：%q", body)
+	}
+	assertModelCooling(t, p, "bad", "glm-5.2", time.Minute)
+}
+
+// TestChatStreamErrorFrameAfterContentCools 正文已经发给客户端之后上游才投递
+// 6004 错误帧：换号已不可能（字节已出），但账号该冷却的还得冷却——修复前这里
+// 只把 outcome 记成 stream_error，号不进任何冷却，下个请求继续撞同一堵墙。
+func TestChatStreamErrorFrameAfterContentCools(t *testing.T) {
+	calls := map[string]int{}
+	const contentThenErr = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"半句\"}}]}\n\n" +
+		"data: {\"error\":{\"message\":\"rate limited\",\"code\":6004}}\n\n" +
+		"data: [DONE]\n\n"
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		calls[authz]++
+		return 200, contentThenErr, true
+	})
+	p := testPoolWith(
+		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
+	)
+	p.SetCredits("bad", 2000, 0)
+	p.SetCredits("good", 1000, 0)
+	h := NewHandler(Config{Pool: p, Upstream: up, SoftCooldown: time.Minute})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+	}
+	if calls["Bearer at-bad"] != 1 || calls["Bearer at-good"] != 0 {
+		t.Errorf("已产出内容的流不得再换号：calls=%v", calls)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "半句") {
+		t.Fatalf("客户端应拿到已产出的正文：%q", body)
+	}
+	assertModelCooling(t, p, "bad", "glm-5.2", time.Minute)
+}
+
 // TestChatSoftCoolsOnRateLimitBody 端到端回归 issue #28：上游用非 429 状态码
 // （400 + 限流文案）表达模型侧限流时，该账号必须进入 CoolSoft 冷却，而不是只换号。
 // 修复前 Classify 归 ErrClient → applyErrorPolicy 走 default 分支只换号不罚，

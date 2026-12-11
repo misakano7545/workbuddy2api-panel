@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -845,4 +846,100 @@ func TestMissedSlotsIsHostTimezoneIndependent(t *testing.T) {
 	time.Local = time.UTC
 	defer func() { time.Local = old }()
 	TestRunCatchesUpMissedSlots(t)
+}
+
+// TestBalanceRefreshTieringAndManualBypass 后台轮次按分档挑号：最近服务过流量的
+// 号算活跃、一个周期就到期；其余算空闲、要 3 个周期才到期。面板手动全量刷新
+// （RunBalanceRefreshNow）不受分档影响——它要的是「立刻把全池刷一遍」。
+func TestBalanceRefreshTieringAndManualBypass(t *testing.T) {
+	// 判据：活跃号每周期到期，空闲号每 3 个周期到期。
+	s := New(Config{})
+	t0 := time.Now()
+	base := time.Minute
+	if !s.balanceDue("active", true, t0, base) {
+		t.Fatal("首见账号应立即到期（新号要先拿到第一份额度）")
+	}
+	if s.balanceDue("active", true, t0.Add(30*time.Second), base) {
+		t.Fatal("活跃号未到 1 个周期不应再刷")
+	}
+	if !s.balanceDue("active", true, t0.Add(base), base) {
+		t.Fatal("活跃号到 1 个周期应到期")
+	}
+	if !s.balanceDue("idle", false, t0, base) {
+		t.Fatal("首见空闲号也应立即到期")
+	}
+	if s.balanceDue("idle", false, t0.Add(2*base), base) {
+		t.Fatal("空闲号未到 3 个周期不应再刷")
+	}
+	if !s.balanceDue("idle", false, t0.Add(3*base), base) {
+		t.Fatal("空闲号到 3 个周期应到期")
+	}
+	// 活跃判定：最近成功出站在窗口内算活跃，零值（从没成功过）算空闲。
+	if !balanceAccountActive(pool.Status{LastSuccessTime: time.Now().Add(-time.Minute)}, time.Now()) {
+		t.Fatal("1 分钟前才成功过的号应为活跃档")
+	}
+	if balanceAccountActive(pool.Status{}, time.Now()) {
+		t.Fatal("从没成功过的号应为空闲档")
+	}
+
+	// 集成：手动全量刷新连刷两次，两个号都必须各被查两次（不看分档）。
+	var mu sync.Mutex
+	calls := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls[r.Header.Get("Authorization")]++
+		mu.Unlock()
+		w.Write([]byte(`{"code":0,"data":{"Response":{"Data":{"Accounts":[{"CycleCapacitySize":1000,"CycleCapacityRemain":500,"CycleCapacityUsed":0}]}}}}`))
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "active", AccessToken: "at-active", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.Add(&auth.Auth{UID: "idle", AccessToken: "at-idle", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.NoteSuccess("active")
+
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s2 := New(Config{Pool: p, Upstream: up})
+	s2.SetBalanceInterval(time.Hour)
+	s2.RunBalanceRefreshNow()
+	s2.RunBalanceRefreshNow()
+
+	mu.Lock()
+	activeCalls, idleCalls := calls["Bearer at-active"], calls["Bearer at-idle"]
+	mu.Unlock()
+	if activeCalls != 2 || idleCalls != 2 {
+		t.Fatalf("手动全量两轮后 active=%d idle=%d，want 2/2", activeCalls, idleCalls)
+	}
+}
+
+// TestRunBalanceRefreshDueBacksOffRealmOn429 同一 realm 连续 2 轮余额查询全 429 后
+// 整域停刷 10 分钟：退避期内一次请求都不再发（上游已在限流，继续按分钟级刷只会
+// 延长封锁）。连击按轮计而不是按号计——一轮里 2 个号同时 429 只算 1 次。
+func TestRunBalanceRefreshDueBacksOffRealmOn429(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, `{"code":1,"msg":"too many requests"}`, http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at1", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.Add(&auth.Auth{UID: "u2", AccessToken: "at2", RefreshToken: "rt", ExpiresAt: 9999999999})
+
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+	// 每轮都算到期：分档不是本用例的被测点，退避才是。
+	s.SetBalanceInterval(time.Nanosecond)
+
+	for i := 0; i < 3; i++ {
+		s.runBalanceRefreshDue()
+	}
+	if n := calls.Load(); n != 4 {
+		t.Fatalf("3 轮共 %d 次余额请求，want 4（前两轮各 2 个号，第三轮整域退避）", n)
+	}
+	a1 := p.AuthByUID("u1")
+	if until := s.balanceLimitUntil(a1.Realm(), time.Now()); until.IsZero() {
+		t.Fatalf("连续两轮 429 后 realm %s 应处于退避中", a1.Realm())
+	}
 }

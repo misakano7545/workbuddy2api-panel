@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -168,6 +169,14 @@ type Scheduler struct {
 	// 供面板「到期提醒」标注数据年龄：卡片展示的是这份快照，必须让年龄可读，
 	// 否则界面 5 秒轮询会让人误以为数据也是 5 秒级新鲜。
 	lastBalanceRefresh atomic.Int64
+	// balanceDueMu/balanceDueAt 后台余额刷新的「分档到期」记账（uid → 本轮被排上的时刻）。
+	// 活跃号每轮都到期，空闲号每 balanceIdleRefreshEvery 轮才到期一次。
+	balanceDueMu sync.Mutex
+	balanceDueAt map[string]time.Time
+	// balanceLimitMu/balanceLimit 各 realm 的余额查询 429 连击与退避。上游已经在
+	// 限流时继续按分钟级刷，只会延长封锁，故整域停刷一段时间（见 nextBalanceLimit）。
+	balanceLimitMu sync.Mutex
+	balanceLimit   map[string]*balanceRealmLimit
 	// webLeg 网页通道每日活跃的当日去重表（仅国际版，见 webactivity.go）。
 	// 放 Scheduler 上而不是包级变量：多实例/测试各自独立，互不污染。
 	webLeg webLegDay
@@ -919,14 +928,135 @@ func poolExpiryBuckets(in []upstream.ExpiryBucket) []pool.ExpiryBucket {
 	return out
 }
 
+// 余额刷新的活跃/空闲分档与渠道级 429 退避（对齐上游 modelmux
+// packages/core/gateway/src/pool/pool-usage.ts 的 refreshIntervalOf / nextRateLimitState）。
+//
+// 为什么需要：此前每一轮（默认 5 分钟）都把全池启用号查一遍，不管它是刚服务过
+// 流量还是闲了一整天。额度查询本身也是一次上游登录态请求：闲置号按活跃节奏查
+// 只会白烧请求、并抬高被按查询频率限流的概率；真撞上 429 之后继续按原节奏刷，
+// 还会把限流窗口越拖越长。
+//
+// 两条判据，都不新增对外配置：
+//   - 分档：最近 balanceActiveWindow 内服务过流量（或当前在途）算活跃，每轮都刷；
+//     其余算空闲，每 balanceIdleRefreshEvery 轮刷一次（首见的号立即刷）。
+//   - 429 退避：同一 realm 连续 balanceRateLimitStreak 轮全部 429 → 整域停刷
+//     balanceRateLimitBackoff，退避期内一次查询都不发；任意一次成功即清零。
+const (
+	// balanceIdleRefreshEvery 空闲号每几轮查一次余额（以 balanceInterval 为单位）。
+	balanceIdleRefreshEvery = 3
+	// balanceActiveWindow 判活跃的窗口：最近一次成功出站在这个窗口内即视为活跃。
+	balanceActiveWindow = 30 * time.Minute
+	// balanceRateLimitStreak 同一 realm 连续几轮余额查询全 429 后整域停刷。
+	balanceRateLimitStreak = 2
+	// balanceRateLimitBackoff 整域停刷时长。
+	balanceRateLimitBackoff = 10 * time.Minute
+)
+
+// balanceRealmLimit 一个 realm 的余额查询 429 连击与退避截止（仅进程内，重启清零）。
+type balanceRealmLimit struct {
+	streak int
+	until  time.Time
+}
+
+// balanceTickInterval 后台刷新的基准间隔。循环没起（测试 / 手动入口）时按配置缺省
+// 5 分钟算，分档尺度不会因为 balanceInterval=0 退化成「永远到期」。
+func (s *Scheduler) balanceTickInterval() time.Duration {
+	if d := time.Duration(s.balanceInterval.Load()); d > 0 {
+		return d
+	}
+	return 5 * time.Minute
+}
+
+// balanceAccountActive 报告账号最近是否还在服务流量（决定分档）。
+func balanceAccountActive(st pool.Status, now time.Time) bool {
+	if st.InFlight > 0 {
+		return true
+	}
+	return !st.LastSuccessTime.IsZero() && now.Sub(st.LastSuccessTime) < balanceActiveWindow
+}
+
+// balanceDue 报告该账号本轮是否到期；到期即记账，同一轮里并发 goroutine 不会重复查。
+func (s *Scheduler) balanceDue(uid string, active bool, now time.Time, interval time.Duration) bool {
+	every := interval
+	if !active {
+		every *= balanceIdleRefreshEvery
+	}
+	s.balanceDueMu.Lock()
+	defer s.balanceDueMu.Unlock()
+	if t, ok := s.balanceDueAt[uid]; ok && now.Sub(t) < every {
+		return false
+	}
+	if s.balanceDueAt == nil {
+		s.balanceDueAt = make(map[string]time.Time)
+	}
+	s.balanceDueAt[uid] = now
+	return true
+}
+
+// balanceLimitUntil realm 的 429 退避截止（零值 = 未退避）。
+func (s *Scheduler) balanceLimitUntil(realm string, now time.Time) time.Time {
+	s.balanceLimitMu.Lock()
+	defer s.balanceLimitMu.Unlock()
+	st := s.balanceLimit[realm]
+	if st == nil || !st.until.After(now) {
+		return time.Time{}
+	}
+	return st.until
+}
+
+// noteBalanceQueryResult 记一轮某个 realm 的查询结果（每轮只记一次，不是每号一次）：
+// 429 累加连击、到阈值设置退避；任意成功清零。返回新设置的退避截止（未触发为零值）。
+func (s *Scheduler) noteBalanceQueryResult(realm string, rateLimited bool, now time.Time) time.Time {
+	s.balanceLimitMu.Lock()
+	defer s.balanceLimitMu.Unlock()
+	if s.balanceLimit == nil {
+		s.balanceLimit = make(map[string]*balanceRealmLimit)
+	}
+	st := s.balanceLimit[realm]
+	if st == nil {
+		st = &balanceRealmLimit{}
+		s.balanceLimit[realm] = st
+	}
+	if !rateLimited {
+		st.streak, st.until = 0, time.Time{}
+		return time.Time{}
+	}
+	st.streak++
+	if st.streak < balanceRateLimitStreak {
+		return time.Time{}
+	}
+	if !st.until.After(now) {
+		st.until = now.Add(balanceRateLimitBackoff)
+	}
+	return st.until
+}
+
+// balanceRateLimited 报告余额查询失败是否属于上游限流（HTTP 429 或业务码限流）。
+func balanceRateLimited(err error) bool {
+	var ue *upstream.Error
+	if !errors.As(err, &ue) {
+		return false
+	}
+	return ue.Status == http.StatusTooManyRequests || ue.Kind == upstream.ErrSoftRate
+}
+
 // RunBalanceRefreshNow 并发查询余额并更新池内 credits。
 // 账号范围：默认跳过禁用账号；schedule.include_disabled_in_tasks 打开时一并刷新
 // （轮换用法下据此判断下一个该启用谁）。注意 ReenableIfCredits 对 disabled 是
 // no-op，所以本开关**不会**导致禁用号被自动解冻——它只让已有账号的积分保持新鲜。
 // 解冻语义与签到一致（ReenableIfCredits：余额 > 0 的冷却账号自动解冻），
 // 但不做签到、不刷新 token——只让"积分"这个观测量保持新鲜。
-// 供两类入口复用：后台周期任务（StartBalanceRefresh）与面板手动全量刷新。
-func (s *Scheduler) RunBalanceRefreshNow() {
+// 供两类入口复用：面板手动全量刷新（本方法，不看分档/退避）与后台周期任务
+// （runBalanceRefreshDue）。
+func (s *Scheduler) RunBalanceRefreshNow() { s.runBalanceRefresh(false) }
+
+// runBalanceRefreshDue 后台周期入口：只刷本轮到期的号（活跃/空闲分档），
+// 并整域跳过 429 退避中的 realm。
+func (s *Scheduler) runBalanceRefreshDue() { s.runBalanceRefresh(true) }
+
+func (s *Scheduler) runBalanceRefresh(dueOnly bool) {
+	now := time.Now()
+	interval := s.balanceTickInterval()
 	var wg sync.WaitGroup
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
@@ -936,6 +1066,26 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 	// i 个号」钉在同一相对位置。手动全量刷新也走这里，延迟上界 frac×interval
 	//（默认配置下 ≤ 分钟级）；未启用抖动时行为与旧版逐字一致。
 	stagger := spreadIntervalStagger(time.Duration(s.balanceInterval.Load()), s.periodicJitterFor(false))
+	// 每个 realm 本轮的结果（成功 / 429），轮末统一更新连击：按**轮**计而不是按号计，
+	// 否则一个 realm 里 2 个号同时 429 就算「连续两轮被限流」，退避来得太早。
+	type realmOutcome struct{ ok, limited bool }
+	var outMu sync.Mutex
+	outcomes := map[string]*realmOutcome{}
+	noteRealm := func(realm string, err error) {
+		outMu.Lock()
+		defer outMu.Unlock()
+		o := outcomes[realm]
+		if o == nil {
+			o = &realmOutcome{}
+			outcomes[realm] = o
+		}
+		switch {
+		case err == nil:
+			o.ok = true
+		case balanceRateLimited(err):
+			o.limited = true
+		}
+	}
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -944,13 +1094,23 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 		if a == nil {
 			continue
 		}
+		realm := a.Realm()
+		if dueOnly {
+			if until := s.balanceLimitUntil(realm, now); !until.IsZero() {
+				continue // 该域还在 429 退避里：连查都不查
+			}
+			if !s.balanceDue(st.UID, balanceAccountActive(st, now), now, interval) {
+				continue
+			}
+		}
 		wg.Add(1)
-		go func(a *auth.Auth, uid string, wait time.Duration) {
+		go func(a *auth.Auth, uid, realm string, wait time.Duration) {
 			defer wg.Done()
 			if wait > 0 && !sleepCtx(context.Background(), wait) {
 				return
 			}
 			remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
+			noteRealm(realm, err)
 			if err != nil {
 				log.Printf("WARN: balance %s: %v", logfmt.Label(uid, a.Nickname), err)
 				s.noteBalanceAuthFailure(a, uid, err)
@@ -973,9 +1133,21 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 					log.Printf("balance-sample %s: credits=%d", uid, remain)
 				}
 			}
-		}(a, st.UID, spreadStaggerDelay(stagger, st.UID))
+		}(a, st.UID, realm, spreadStaggerDelay(stagger, st.UID))
 	}
 	wg.Wait()
+	// 轮末统一记连击：本轮有任一成功即清零；整轮全 429 才 +1（见 noteRealm 注释）。
+	for realm, o := range outcomes {
+		switch {
+		case o.ok:
+			s.noteBalanceQueryResult(realm, false, time.Now())
+		case o.limited:
+			if until := s.noteBalanceQueryResult(realm, true, time.Now()); !until.IsZero() {
+				log.Printf("WARN: balance 域 %s 连续 %d 轮 429 → 停刷余额 %s（上游已在限流，继续按分钟级刷只会延长封锁）",
+					realm, balanceRateLimitStreak, balanceRateLimitBackoff)
+			}
+		}
+	}
 	s.lastBalanceRefresh.Store(time.Now().UnixNano())
 }
 
@@ -1054,7 +1226,7 @@ func (s *Scheduler) StartBalanceRefresh(ctx context.Context, interval time.Durat
 			case <-s.rearmBalance:
 				timer.Stop() // 间隔已变：立刻按新值重算
 			case <-timer.C:
-				s.RunBalanceRefreshNow()
+				s.runBalanceRefreshDue()
 			}
 		}
 	}()

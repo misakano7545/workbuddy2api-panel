@@ -169,6 +169,10 @@ type chatStatsReader struct {
 	thinkTokens int
 	hasThink    bool
 	errorFrame  bool
+	// errorPayload 本流第一个 error 帧的原文（含上游原始 error 对象）。只为
+	// 「已产出内容后罚号」留存：流式路径没法换号（字节已发），但账号该冷却的
+	// 还得冷却，分类要 payload（流内顶层 {code,msg} 帧的码不在 message 里）。
+	errorPayload string
 	// 上游 usage.quota（#305）：该 (账号, 模型) 24h 免费窗口的已用百分比与重置时刻。
 	// 只在免费/促销档模型上下发，付费档没有该对象。
 	quotaModel   string
@@ -302,6 +306,9 @@ func (s *chatStatsReader) parseSSELine(line string) {
 	}
 	if len(chunk.Error) > 0 {
 		s.errorFrame = true
+		if s.errorPayload == "" {
+			s.errorPayload = payload
+		}
 	}
 	for _, c := range chunk.Choices {
 		// 上游每帧都带 "tool_calls":[]（空数组），所以判据是长度而不是字段存在。
@@ -404,6 +411,9 @@ func unixSeconds(raw json.RawMessage) (time.Time, bool) {
 
 // SawErrorFrame 报告流中是否透传过 SSE error 帧。
 func (s *chatStatsReader) SawErrorFrame() bool { return s.errorFrame }
+
+// ErrorFramePayload 本流第一个 error 帧的原文（无 error 帧时为空串）。
+func (s *chatStatsReader) ErrorFramePayload() string { return s.errorPayload }
 
 // Read 返回原始数据，同时解析统计 TTFB/token。
 func (s *chatStatsReader) Read(p []byte) (int, error) {
