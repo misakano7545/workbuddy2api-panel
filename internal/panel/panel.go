@@ -393,6 +393,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.modelProbes)
 	p.mux.HandleFunc("GET /panel/api/config", p.getConfig)
 	p.mux.HandleFunc("POST /panel/api/config", p.saveConfig)
+	// 客户端接入：只生成「路径 + 片段」，不写盘（面板可能在容器里，碰不到客户端机器）。
+	p.mux.HandleFunc("GET /panel/api/agent_config", p.agentConfig)
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)
 	p.mux.HandleFunc("POST /panel/api/model_effort", p.setModelEffort)
 	p.mux.HandleFunc("GET /panel/api/update", p.updateStatus)
