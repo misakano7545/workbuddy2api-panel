@@ -2095,7 +2095,7 @@ const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const escStart = src.indexOf('function esc(');
 const escEnd = src.indexOf('function ago(');
-const start = src.indexOf('// 备注值取自服务端');
+const start = src.indexOf('// 账号记录（服务端 overview 快照');
 const end = src.indexOf('/* 旧版本机备注迁移');
 if (escStart < 0 || escEnd < 0) throw new Error('esc helpers not found');
 if (start < 0 || end < 0) throw new Error('remark helpers not found');
@@ -2106,6 +2106,8 @@ vm.runInContext("'use strict';\n" +
   '\nconst overviewData = { accounts: [ ' +
   '{ uid: "abcdef1234567890", nickname: "张三", remark: "JTOL" }, ' +
   '{ uid: "deadbeef00001111", remark: "<b>x</b>" }, ' +
+  '{ uid: "beef000000000002", nickname: "<i>昵称</i>" }, ' +
+  '{ uid: "beef000000000003", nickname: "   " }, ' +
   '{ uid: "cafe000000000001", remark: "撞车A" }, ' +
   '{ uid: "cafe000000000002", remark: "撞车B" } ] };' +
   '\nthis.remarkName=remarkName; this.remarkText=remarkText; this.remarkLabel=remarkLabel; this.remarkSysLog=remarkSysLog;',
@@ -2117,8 +2119,13 @@ process.stdout.write(JSON.stringify({
   plain: ctx.remarkName('zzzzzzzzzzzzzzzz', '张三'),
   empty: ctx.remarkName(null, 'x'),
   escaped: ctx.remarkName('deadbeef00001111', 'n'),
+  // 没写备注的账号：显示名回落到服务端昵称，而不是各页面自己拼的 uid8。
+  nickOnly: ctx.remarkName('beef000000000002', 'beef0000'),
+  nickBlank: ctx.remarkName('beef000000000003', 'beef0000'),
   textRemarked: ctx.remarkText('abcdef1234567890', '张三'),
   textPlain: ctx.remarkText('zzzzzzzzzzzzzzzz', '张三'),
+  textNickOnly: ctx.remarkText('beef000000000002', 'beef0000'),
+  textNickBlank: ctx.remarkText('beef000000000003', 'beef0000'),
   labelUnique: ctx.remarkLabel('张三(abcdef12)'),
   labelShown: ctx.remarkLabel('张三(abcdef12)', '张三'),
   labelCollision: ctx.remarkLabel('撞车(cafe0000)'),
@@ -2140,7 +2147,9 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("remark name node test failed: %v\n%s", err, out)
 	}
 	const want = `{"remarked":"JTOL<span class=\"rm-ghost\">张三</span>","byFullUID":"&lt;b&gt;x&lt;/b&gt;<span class=\"rm-ghost\">n</span>","plain":"张三","empty":"x","escaped":"&lt;b&gt;x&lt;/b&gt;<span class=\"rm-ghost\">n</span>",` +
+		`"nickOnly":"&lt;i&gt;昵称&lt;/i&gt;","nickBlank":"beef0000",` +
 		`"textRemarked":"JTOL 张三","textPlain":"张三",` +
+		`"textNickOnly":"<i>昵称</i>","textNickBlank":"beef0000",` +
 		`"labelUnique":"JTOL 张三(abcdef12)","labelShown":"JTOL 张三",` +
 		`"labelCollision":"撞车(cafe0000)","labelMissing":"路人(99999999)","labelNoParen":"—",` +
 		`"sysLogHit":"WARN: chat acct=JTOL 张三(abcdef12) 429",` +
@@ -2174,7 +2183,13 @@ func TestPanelRemarkWiring(t *testing.T) {
 		"LS_REMARKS = 'wb2api.remarks.v1'",
 		"function remarkName(",
 		"function remarkMigrateMap(",
-		// 行内「备注」按钮 + 分发 + 单账号过滤 + 只提交改动行：
+		// 没写备注的账号显示服务端昵称：判定收在 remarkName / remarkText 内部，
+		// 调用点传的名字只作最后一档兜底。少掉 nicknameOf 就退回各页面各拼 uid8。
+		"function nicknameOf(",
+		"function accountOf(",
+		// 只有一列账号标识的表（限流明细 / 配额扫描 / 用量按账号）要同时看到昵称和
+		// uid，否则昵称顶掉 uid 之后定位不到是哪个号。
+		"function remarkNameWithUID(",		// 行内「备注」按钮 + 分发 + 单账号过滤 + 只提交改动行：
 		// 少任一处，行内按钮点了没反应或保存后改不动。
 		`data-a="remark"`,
 		"if (a === 'remark') { openRemarks(u); return; }",

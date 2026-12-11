@@ -127,7 +127,7 @@ const e = src.indexOf('/* 事件绑定放在本块末尾');
 if (s < 0 || e < 0) throw new Error('quotascan block not found');
 const els = {};
 const el = k => (els[k] = els[k] || { textContent: '', value: '', innerHTML: '', disabled: false });
-const stubs = { $: el, esc: x => String(x == null ? '' : x), ago: () => '刚刚', setTimeout: () => 0, clearTimeout: () => {}, remarkName: (uid, html) => html };
+const stubs = { $: el, esc: x => String(x == null ? '' : x), ago: () => '刚刚', setTimeout: () => 0, clearTimeout: () => {}, remarkName: (uid, html) => html, remarkNameWithUID: (uid, html) => html };
 vm.createContext(stubs);
 vm.runInContext(src.slice(s, e) + '\nthis.render = renderQuotaScan;', stubs);
 const row = (uid, result, kind) => ({ uid, model: 'deepseek-v4.1-flash', realm: 'cn',

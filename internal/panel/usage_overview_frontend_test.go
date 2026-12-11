@@ -33,6 +33,8 @@ vm.runInContext(
   'let usDim="account", usCreditDim="account", usSort="total", usageData=null;' +
   'function trangeLabel(){ return "近7天"; }' +
   'function remarkName(u, h){ return h; }' +
+  'function remarkNameWithUID(u, h){ return h; }' +
+  'function remarkOf(){ return ""; }' +
   'function renderUsageChart(){ }' +
   // renderUsage 末尾还会填按小时表，那个函数在切片之外（切片止于 renderUsageChart 注释）。
   'function renderUsageHours(){ }' +
