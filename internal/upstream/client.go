@@ -1152,10 +1152,10 @@ func New() *Client {
 		// 按「以最新客户端为准」改为与客户端一致；需要退回旧口径时用
 		// config `cn.billing_base` 显式覆盖（见 cmd/server/config.go）。
 		BillingBaseCN: "https://www.workbuddy.cn",
-		// CN billing 的换域候选：客户端 NetworkFailover 里的同族入口。顺序 = 先试
-		// codebuddy.cn（旧 billing 口径），再试 copilot.tencent.com。两者都只对
-		// realm=cn 生效，且只有主域 401 才会走到。
-		BillingFallbackCN: []string{"https://www.codebuddy.cn", "https://copilot.tencent.com"},
+		// CN billing 的换域候选默认**空**：那是把用户 token 发到另一台官方主机，
+		// 不替运维决定。需要时用 config `cn.billing_fallback` 显式开，顺序即重试顺序。
+		// 只在 realm=cn 且主域「401 + session 失效」时才会走到（见 report.go billingBases）。
+		BillingFallbackCN: nil,
 		WebBaseCN:         "https://www.workbuddy.cn",
 		// GlobalEnabled 缺省 true（与 config global.enabled 缺省 true 一致；纯 CN 部署行为不变：
 		// CN 账号恒判 cn，global base 只在 realm=global 的账号上被使用）。

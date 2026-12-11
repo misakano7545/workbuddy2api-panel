@@ -50,19 +50,34 @@ func TestCNChatBaseRequiresRestart(t *testing.T) {
 
 // 显式 cn.billing_base（自建/反代）必须清掉换域候选：token 不能被发到没选中的官方域。
 func TestCNBillingBaseOverrideDisablesFallback(t *testing.T) {
-	cfg, err := ParseConfig([]byte(`{"cn":{"billing_base":"https://billing.internal"}}`))
+	cfg, err := ParseConfig([]byte(`{"cn":{"billing_base":"https://billing.internal","billing_fallback":["https://www.codebuddy.cn"]}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	up := upstream.New()
-	if len(up.BillingFallbackCN) == 0 {
-		t.Fatal("内置 base 下应带换域候选（前置条件不成立）")
-	}
+	up.BillingFallbackCN = []string{"https://www.codebuddy.cn"} // 前置条件：显式开了换域
 	applyCNChatBase(up, cfg)
 	if up.BillingBaseCN != "https://billing.internal" {
 		t.Fatalf("BillingBaseCN=%q want override", up.BillingBaseCN)
 	}
 	if len(up.BillingFallbackCN) != 0 {
 		t.Fatalf("BillingFallbackCN=%v want nil（显式 base 不得换域）", up.BillingFallbackCN)
+	}
+}
+
+// 换域默认关：内置 base 下不配 cn.billing_fallback 就一个候选都没有——那是把用户
+// token 发到另一台官方主机，不能替运维默认打开；显式配了才生效。
+func TestCNBillingFallbackDefaultOff(t *testing.T) {
+	up := upstream.New()
+	if len(up.BillingFallbackCN) != 0 {
+		t.Fatalf("默认不该带换域候选：%v", up.BillingFallbackCN)
+	}
+	cfg, err := ParseConfig([]byte(`{"cn":{"billing_fallback":["https://www.codebuddy.cn","https://copilot.tencent.com"]}}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	applyCNChatBase(up, cfg)
+	if len(up.BillingFallbackCN) != 2 || up.BillingFallbackCN[0] != "https://www.codebuddy.cn" {
+		t.Fatalf("显式配置应生效：%v", up.BillingFallbackCN)
 	}
 }
