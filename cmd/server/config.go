@@ -520,6 +520,11 @@ type Config struct {
 		// user/assistant/tool 消息，system 全留。0 = 关闭（全量透传）。
 		// 多轮长对话的输入 token 主要花在这上面；丢的是上下文而不是协议。
 		KeepRecentRounds int `json:"keep_recent_rounds"`
+		// TokenBudget 发送前输入 token 预算（吸收上游 context_budget.py）：出站前按
+		// 估算值从最老的整轮开始丢，直到估算输入落进「预算 - 输出预留」。0 = 关闭
+		// （默认；估算为粗估，建议由使用者按模型窗口显式填）。先按 keep_recent_rounds
+		// 裁轮数，再按本预算兜底。
+		TokenBudget int `json:"token_budget"`
 	} `json:"prompt"`
 
 	// PromptText 解析后的系统提示词文本（custom/append 模式使用）。

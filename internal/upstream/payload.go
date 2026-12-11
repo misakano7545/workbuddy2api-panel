@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode"
 )
 
 // reuEscape JS 的 \uXXXX / \u{XXXX} 转义（RE2 没有 \u，只有 \x{...}）。
@@ -119,14 +120,24 @@ func PrepareBodyOptWithEffortPolicy(src []byte, sanitize bool, efforts map[strin
 	return body, eff
 }
 
-// prepareBodyOpt 是完整管线：injectCache=true 时在同一次 map 解析里注入
-// prompt_cache_key（优先级见 promptCacheKeyFor），避免二次 Unmarshal/Marshal。
+// prepareBodyOpt 保持原签名（导出封装与既有测试使用）：token 预算关闭。
+// 生产路径（Client.prepareBody）走 prepareBodyOptBudget。
+func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][]string, defaultEfforts map[string]string, maxOut map[string]int64, realm string, policy *EffortPolicy, cacheUID, cacheConversation string, injectCache bool, keepRounds int, convReqID, traceID string) ([]byte, string, string) {
+	return prepareBodyOptBudget(src, sanitize, brandGlobal, efforts, defaultEfforts, maxOut, realm, policy, cacheUID, cacheConversation, injectCache, keepRounds, 0, convReqID, traceID)
+}
+
+// prepareBodyOptBudget 是完整管线：tokenBudget>0 时在拍平后的 obj 上再做一次预算裁剪。
+// 位置在 trimHistory 之后：先按轮数（用户显式要的语义）裁，再按预算兜底；两者都只
+// 落在整轮边界，tool 配对保持完整。
+//
+// injectCache=true 时在同一次 map 解析里注入 prompt_cache_key（优先级见
+// promptCacheKeyFor），避免二次 Unmarshal/Marshal。
 //
 // 返回 (改写后请求体, 客户端原始请求档位, 本次实际生效档位)：
 //   - requested 在 injectThinking 之前抓取，因此不含网关补的默认档——它回答
 //     「客户端到底发没发、发的哪一档」（issue #43/#18 的判别依据）；
 //   - effective 是降级后的出站档位，未携带/未知模型/未知档位 → ""。
-func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][]string, defaultEfforts map[string]string, maxOut map[string]int64, realm string, policy *EffortPolicy, cacheUID, cacheConversation string, injectCache bool, keepRounds int, convReqID, traceID string) ([]byte, string, string) {
+func prepareBodyOptBudget(src []byte, sanitize, brandGlobal bool, efforts map[string][]string, defaultEfforts map[string]string, maxOut map[string]int64, realm string, policy *EffortPolicy, cacheUID, cacheConversation string, injectCache bool, keepRounds, tokenBudget int, convReqID, traceID string) ([]byte, string, string) {
 	if len(src) == 0 {
 		return src, "", ""
 	}
@@ -166,6 +177,12 @@ func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][
 	// 历史裁剪先于 tool 配对：cut 落在整轮边界上，不会切出半个 tool 配对；
 	// 万一客户端自己的历史本来就断了，后面两步照样兜底。
 	trimHistory(obj, keepRounds)
+	// token 预算裁剪（prompt.token_budget）：与轮数裁剪同一处、同一套整轮边界。
+	// 预算换算要读已经补过 catalog 默认值的 max_tokens（injectCatalogMaxTokens
+	// 在上方已执行），所以这一步必须放在 trimHistory 之后。
+	if tokenBudget > 0 {
+		trimToTokenBudget(obj, PromptInputLimit(obj, tokenBudget))
+	}
 	// tool 配对四步（见 tool_pairing.go）：先并相邻调用批，再重排早到结果，再重排插入物，最后清孤儿。
 	// 所有模型一律执行（独立于 deepseek-only 的 sanitize 开关）。这是「让请求通过」的
 	// 安全网——不完整配对的 tool_calls/tool 结果会让上游对之后每条消息都返 400，
@@ -267,23 +284,220 @@ func trimHistory(obj map[string]any, keep int) {
 	if !ok {
 		return
 	}
-	users := make([]int, 0, 8)
-	for i, m := range msgs {
-		if mm, ok := m.(map[string]any); ok && mm["role"] == "user" {
-			users = append(users, i)
-		}
-	}
+	users := userRoundStarts(msgs)
 	if len(users) <= keep {
 		return
 	}
-	cut := users[len(users)-keep]
+	next, ok := dropOldestRounds(msgs, len(users)-keep)
+	if !ok {
+		return
+	}
+	obj["messages"] = next
+}
+
+// 出站前的 token 预算裁剪（吸收上游 Buddy2api context_budget.py 的
+// prepare_dispatch / recovery_payload 与 router.py 的 estimate_prompt_tokens /
+// _trim_history，issue #88）。
+//
+// 与上面的 trimHistory 互补：
+//   - trimHistory 按「轮数」裁（prompt.keep_recent_rounds）；
+//   - 本段按「估算 token」裁（prompt.token_budget、11115 重试）。
+// 两者都只落在 user 消息的整轮边界上，所以不会切出半个 tool 配对；执行顺序是先轮数
+// 后预算（见 prepareBodyOptBudget）。
+
+const (
+	// DefaultPromptOutputReserve 请求未声明 max_tokens 时给输出预留的 token 数。
+	// 与上游 context_budget.OUTPUT_RESERVE 同值。
+	DefaultPromptOutputReserve = 8192
+	// MaxPromptOutputReserve 输出预留上限：客户端要再大的输出也不能把输入预算挤成
+	// 负数（上游 MAX_OUTPUT_RESERVE 同值同口径）。
+	MaxPromptOutputReserve = 32768
+	// MaxPromptTokenBudget prompt.token_budget 的防御上限：配置多打一个零
+	// （2e9）时不该把整段历史裁成空壳。上游 _MAX_PRETRIM_BUDGET 同为 2_000_000。
+	MaxPromptTokenBudget = 2_000_000
+)
+
+// EstimateTokens 估算任意 JSON 值的 token 数：CJK 1 字 ≈ 1 token，其余 4 字符 ≈
+// 1 token；图片 base64（source.data / image_url 的 data 键）按每张固定 1600 记——
+// 按字符数算一张截图就能顶到几十万，客户端会误判上下文已满。
+//
+// 不区分字段语义（model 名、工具名、参数键一起算），几千 token 量级的误差在压缩
+// 阈值面前可以忽略；要精确得上游提供计数接口。与 /v1/messages/count_tokens 共用
+// 本实现（唯一口径）。
+func EstimateTokens(v any) int {
+	switch x := v.(type) {
+	case string:
+		return TextTokens(x)
+	case []any:
+		n := 0
+		for _, it := range x {
+			n += EstimateTokens(it)
+		}
+		return n
+	case map[string]any:
+		n := 0
+		for k, it := range x {
+			if k == "data" {
+				n += 1600 // 图片 base64 只可能出现在 source.data / image_url.data
+				continue
+			}
+			n += EstimateTokens(it)
+		}
+		return n
+	}
+	return 0
+}
+
+// TextTokens CJK 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token。
+func TextTokens(s string) int {
+	cjk, other := 0, 0
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+			unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			cjk++
+		} else {
+			other++
+		}
+	}
+	return cjk + (other+3)/4
+}
+
+// estimatePromptTokens 估算一个 chat 请求体的输入 token：messages 与 tools 是主体
+// （MCP 工具声明常有几万 token），顶层 system 字符串一并计入。
+func estimatePromptTokens(obj map[string]any) int {
+	n := EstimateTokens(obj["messages"]) + EstimateTokens(obj["tools"])
+	if s, ok := obj["system"].(string); ok {
+		n += TextTokens(s)
+	}
+	return n
+}
+
+// EstimatePromptTokens 估算原始 chat 请求体的输入 token（非 JSON / 无 messages → 0）。
+// handler 的 11115 重试路径用它算「裁到一半」的目标。
+func EstimatePromptTokens(body []byte) int {
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil {
+		return 0
+	}
+	return estimatePromptTokens(obj)
+}
+
+// PromptInputLimit 把「输入 token 预算」换算成「历史允许的估算 token 上限」：
+// 输出预留取请求声明的 max_tokens（钳在 1..MaxPromptOutputReserve），未声明/非正数
+// 用 DefaultPromptOutputReserve；预算连输出预留都装不下时退到一半（至少 1）。
+// 与上游 context_budget.input_limit 同口径。budget<=0 返回 0（调用方据此关闭裁剪）。
+func PromptInputLimit(obj map[string]any, budget int) int {
+	if budget <= 0 {
+		return 0
+	}
+	if budget > MaxPromptTokenBudget {
+		budget = MaxPromptTokenBudget
+	}
+	reserve := int64(0)
+	switch v := obj["max_tokens"].(type) {
+	case float64:
+		reserve = int64(v)
+	case int64:
+		reserve = v
+	case int:
+		reserve = int64(v)
+	}
+	if reserve <= 0 {
+		reserve = DefaultPromptOutputReserve
+	} else if reserve > MaxPromptOutputReserve {
+		reserve = MaxPromptOutputReserve
+	}
+	if budget <= int(reserve) {
+		if budget/2 < 1 {
+			return 1
+		}
+		return budget / 2
+	}
+	return budget - int(reserve)
+}
+
+// userRoundStarts 返回每条 user 消息的下标。一轮 = 一条 user 消息及其后的
+// assistant/tool 回复；裁剪只允许落在这些下标上（保证保留段开头不是 tool 结果）。
+func userRoundStarts(msgs []any) []int {
+	starts := make([]int, 0, 8)
+	for i, m := range msgs {
+		if mm, ok := m.(map[string]any); ok && mm["role"] == "user" {
+			starts = append(starts, i)
+		}
+	}
+	return starts
+}
+
+// dropOldestRounds 丢掉最老的 n 轮，返回新 slice 与是否真的裁了。
+//
+// 与 trimHistory 的三条约束一致：system 消息一条不删（cut 之前的 system 提到前面
+// 保留）；cut 只落在 user 下标上；n<=0 或轮数不足 → 原 slice 原样返回。
+func dropOldestRounds(msgs []any, n int) ([]any, bool) {
+	if n <= 0 {
+		return msgs, false
+	}
+	users := userRoundStarts(msgs)
+	if len(users) <= n {
+		return msgs, false
+	}
+	cut := users[n]
 	kept := make([]any, 0, len(msgs)-cut+4)
 	for _, m := range msgs[:cut] {
 		if mm, ok := m.(map[string]any); ok && mm["role"] == "system" {
 			kept = append(kept, m)
 		}
 	}
-	obj["messages"] = append(kept, msgs[cut:]...)
+	return append(kept, msgs[cut:]...), true
+}
+
+// trimToTokenBudget 从最老的整轮开始丢历史，直到估算输入落进 limit；返回是否有改动。
+//   - 最后一轮永远保留：单个超长 prompt 没有更早历史可裁时不动 body，由调用方按原样
+//     上报（发给上游就是 11115，客户端自己能看到真实数字）；
+//   - limit<=0 / 不带 messages → 不动 body。
+//
+// 复杂度：每丢一轮重估一次整段历史（O(轮数 × body 大小)）。只有在「已配置预算且超预算」
+// 或「上游已经报 11115」时才进这个循环，正常请求零额外开销。
+func trimToTokenBudget(obj map[string]any, limit int) bool {
+	if limit <= 0 {
+		return false
+	}
+	if _, ok := obj["messages"].([]any); !ok {
+		return false
+	}
+	trimmed := false
+	for estimatePromptTokens(obj) > limit {
+		msgs, ok := obj["messages"].([]any)
+		if !ok {
+			return trimmed
+		}
+		next, ok := dropOldestRounds(msgs, 1)
+		if !ok {
+			return trimmed // 只剩最后一轮（或本来就没有 user）：没有更早历史可丢
+		}
+		obj["messages"] = next
+		trimmed = true
+	}
+	return trimmed
+}
+
+// TrimToTokenBudget 在原始请求体上按 token 预算裁历史（handler 的 11115 重试路径）。
+// 只改 messages，不动 model / max_tokens / tools；非 JSON 或裁不动 → 原样返回 false。
+func TrimToTokenBudget(body []byte, limit int) ([]byte, bool) {
+	if limit <= 0 {
+		return body, false
+	}
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil {
+		return body, false
+	}
+	if !trimToTokenBudget(obj, limit) {
+		return body, false
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return body, false
+	}
+	return out, true
 }
 
 // translateMaxCompletionTokens 把 OpenAI 别名 max_completion_tokens 翻译为上游

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2892,5 +2893,142 @@ func TestNoHealthyHintPointsAtRealmPrefix(t *testing.T) {
 	h2 := NewHandler(Config{Pool: cnPool})
 	if got := h2.noHealthyHint("glm-5.3", "cn", "glm-5.3"); got != upstream.NoHealthyAccountHint() {
 		t.Errorf("另一域无健康号时应退回固定文案，got %q", got)
+	}
+}
+
+// promptTrimUpstream 记录每次出站 body 的 messages 条数，按序回放响应。
+// 11115 重试的核心验收点是「第二次出站真的少了历史」——只看最终状态码，
+// 把重试写成重发同一份 body 也照样绿。
+type promptTrimUpstream struct {
+	mu    sync.Mutex
+	msgs  []int
+	auths []string
+	reply []struct {
+		status int
+		body   string
+	}
+}
+
+func (p *promptTrimUpstream) client() *upstream.Client {
+	return &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			// 出站 chat body 超过 gzipMinChatBody 会被压缩，不先解压就只能看到 0 条消息。
+			if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
+				if zr, err := gzip.NewReader(bytes.NewReader(raw)); err == nil {
+					raw, _ = io.ReadAll(zr)
+					zr.Close()
+				}
+			}
+			var obj struct {
+				Messages []json.RawMessage `json:"messages"`
+			}
+			_ = json.Unmarshal(raw, &obj)
+			p.mu.Lock()
+			p.msgs = append(p.msgs, len(obj.Messages))
+			p.auths = append(p.auths, r.Header.Get("Authorization"))
+			idx := len(p.msgs) - 1
+			if idx >= len(p.reply) {
+				idx = len(p.reply) - 1
+			}
+			rep := p.reply[idx]
+			p.mu.Unlock()
+			ct := "application/json"
+			if strings.HasPrefix(rep.body, "data: ") {
+				ct = "text/event-stream"
+			}
+			return &http.Response{
+				StatusCode: rep.status,
+				Header:     http.Header{"Content-Type": []string{ct}},
+				Body:       io.NopCloser(strings.NewReader(rep.body)),
+			}, nil
+		})},
+	}
+}
+
+func (p *promptTrimUpstream) seen() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]int, len(p.msgs))
+	copy(out, p.msgs)
+	return out
+}
+
+func (p *promptTrimUpstream) seenAuths() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, len(p.auths))
+	copy(out, p.auths)
+	return out
+}
+
+// TestPromptTooLongTrimsHistoryAndRetriesOnce 上游 11115 后裁掉最老整轮、同号重试
+// 一次；第二次出站的 messages 必须真的变少。仍 11115 才透传（见下一条用例）。
+func TestPromptTooLongTrimsHistoryAndRetriesOnce(t *testing.T) {
+	long := strings.Repeat("旧", 300)
+	body := `{"model":"deepseek-v4.1-flash","messages":[` +
+		`{"role":"system","content":"s"},` +
+		`{"role":"user","content":"` + long + `"},{"role":"assistant","content":"a1"},` +
+		`{"role":"user","content":"` + long + `"},{"role":"assistant","content":"a2"},` +
+		`{"role":"user","content":"新问题"}]}`
+	up := &promptTrimUpstream{reply: []struct {
+		status int
+		body   string
+	}{
+		{http.StatusBadRequest, `{"error":{"code":11115,"message":"prompt is too long: 300000 tokens > 200000 maximum"}}`},
+		{http.StatusOK, okChatSSE},
+	}}
+	// 两个号：11115 是请求级错误，重试必须还打原来那个号（换号只会白烧另一个
+	// 健康号的配额与前缀缓存）。
+	p := testPoolWith(
+		&auth.Auth{UID: "u1", AccessToken: "at-u1", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "u2", AccessToken: "at-u2", ExpiresAt: 9999999999},
+	)
+	h := NewHandler(Config{Pool: p, Upstream: up.client(), MaxRotate: 3})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200（裁完重试应成功），body=%s", rec.Code, rec.Body)
+	}
+	got := up.seen()
+	if len(got) != 2 {
+		t.Fatalf("上游应被调用 2 次（首发 + 裁后重试），实际 %d 次: %v", len(got), got)
+	}
+	if got[1] >= got[0] {
+		t.Fatalf("重试 body 的历史没被裁：%d -> %d 条", got[0], got[1])
+	}
+	if got[1] < 2 {
+		t.Fatalf("重试至少要保留 system + 最后一轮，实际 %d 条", got[1])
+	}
+	if auths := up.seenAuths(); len(auths) != 2 || auths[0] != auths[1] {
+		t.Fatalf("重试应打同一个号，两次 Authorization = %v", auths)
+	}
+}
+
+// TestPromptTooLongCantTrimPassesThrough 没有更早的轮可裁时（单条超长 prompt）
+// 不白打第二次上游，直接按原样透传 11115 原文。
+func TestPromptTooLongCantTrimPassesThrough(t *testing.T) {
+	body := `{"model":"deepseek-v4.1-flash","messages":[` +
+		`{"role":"system","content":"s"},` +
+		`{"role":"user","content":"` + strings.Repeat("长", 300) + `"}]}`
+	up := &promptTrimUpstream{reply: []struct {
+		status int
+		body   string
+	}{
+		{http.StatusBadRequest, `{"error":{"code":11115,"message":"prompt is too long: 300000 tokens > 200000 maximum"}}`},
+	}}
+	h := newFallbackHandler(nil, up.client())
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400（裁不动应透传）", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "prompt is too long") {
+		t.Fatalf("必须透传上游原文，实际 body=%s", rec.Body)
+	}
+	if got := up.seen(); len(got) != 1 {
+		t.Fatalf("裁不动时不该重试，上游实际被调用 %d 次: %v", len(got), got)
 	}
 }

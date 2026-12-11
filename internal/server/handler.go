@@ -37,6 +37,11 @@ import (
 // （人工链 > pool.model_fallback > 自动链），这里只限制「一路降到底」的深度。
 const modelLimitDegradeHops = 3
 
+// promptRetryLimit 11115「prompt is too long」的裁剪重试次数上限。裁一次就够：
+// 再裁只会把上下文削成骨架，而单条超长 prompt（没有更早的轮可丢）裁不动时重试
+// 必然同样失败。与上游 context_budget.py 的 _context_retried 单次语义一致。
+const promptRetryLimit = 1
+
 // Config handler 依赖。
 type Config struct {
 	Pool      *pool.Pool
@@ -1603,6 +1608,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	queueWaited := false
 	// slotWaited 本次请求是否已经为「号都在途占满」等过一轮名额（issue #117）。
 	slotWaited := false
+	// promptRetries 本次请求已经做过几次 11115 裁剪重试（吸收上游 context_budget.py
+	// 的 recovery_payload：只重试一次）。上限见 promptRetryLimit。
+	promptRetries := 0
+	// promptRetryUID 裁完历史后要重打的账号：请求级错误不该换号，换号只会白烧
+	// 另一个健康号的配额与前缀缓存。下一轮选号优先按它取，取不到才回落普通轮换。
+	promptRetryUID := ""
 
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
@@ -1930,7 +1941,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// acct==nil 的 fallback/429 出口。这保证「最后一个号 6004」也能进入备用模型，
 		// 不会因为 for i < MaxRotate 的条件先退出循环。
 		var acct *auth.Auth
-		if !accountBudgetSpent && stickyUID != "" {
+		if !accountBudgetSpent && promptRetryUID != "" {
+			acct = h.cfg.Pool.PickByUIDForModel(promptRetryUID, curModel)
+			promptRetryUID = ""
+		}
+		if acct == nil && !accountBudgetSpent && stickyUID != "" {
 			// 本地配额是选号前判据：粘性号到线也必须让路，不能因为「粘性」绕过。
 			// ★这里用 Unbind 而不是 Demote：配额是按天（到 reset 才恢复）的结构性不可用，
 			// 到 reset 时前缀缓存早已过期，「保留暖号」收益接近零，却会长期占掉
@@ -2360,13 +2375,30 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeHTTPError
 				return
 			}
-			// 11115「prompt is too long」：立即透传上游原文回客户端，**不罚号不轮转**
-			// ——上下文超限是请求的问题（同一 body 换任何号都超限，白扔健康号配额；
-			// 与 WAF IP fail-fast 同哲学：确定与账号无关的错误直接终止轮转）。
+			// 11115「prompt is too long」：先裁一刀重试一次；仍超限才透传上游原文回
+			// 客户端，**不罚号不轮转**——上下文超限是请求的问题（同一 body 换任何号都
+			// 超限，白扔健康号配额）。裁完的历史仍只丢整轮，tool 配对不会被切开。
+			// 只做 HTTP 400/404/413 路径：200 + SSE error 帧已经开流，无法收回重放。
 			// applyErrorPolicy ErrPromptTooLong 分支零动作，fail 只释放租约。
 			// message 装上游 body 原文（含真实 token 数与上限值——上游原文是最有价值
 			// 的错误信息，客户端必须看到，禁止固定词覆盖）。
 			if kind == upstream.ErrPromptTooLong {
+				if promptRetries < promptRetryLimit {
+					before := upstream.EstimatePromptTokens(body)
+					if trimmed, ok := upstream.TrimToTokenBudget(body, before/2); ok {
+						promptRetries++
+						body = trimmed
+						// 请求级错误：只释放租约、保留会话绑定与账号（前缀缓存还热着）。
+						// 下一轮按 promptRetryUID 取同一个号；i-- 让这次重试不消耗换号
+						// 预算，上限由 promptRetries 单独把住。
+						promptRetryUID = acct.UID
+						releaseHeld()
+						log.Printf("prompt-too-long: model=%s realm=%q trimmed history %d -> %d est tokens, retrying once (uid=%s)",
+							bareModel, realm, before, upstream.EstimatePromptTokens(trimmed), acct.UID)
+						i--
+						continue
+					}
+				}
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
 				failKeepBinding(acct.UID)
 				writeOpenAIErrorHint(w, http.StatusBadRequest, "prompt_too_long", promptTooLongMessage(string(respBody)),

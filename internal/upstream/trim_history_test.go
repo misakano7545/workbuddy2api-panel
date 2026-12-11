@@ -100,6 +100,70 @@ func msg(role, content string) map[string]any {
 	return map[string]any{"role": role, "content": content}
 }
 
+// TestTrimToTokenBudgetDropsOldestRounds 预算裁剪从最老的整轮丢起：system 全留，
+// tool 配对不切开，保留段从 user 开始。
+func TestTrimToTokenBudgetDropsOldestRounds(t *testing.T) {
+	body := map[string]any{
+		"messages": []any{
+			msg("system", "你是助手"),
+			msg("user", strings.Repeat("旧", 400)),
+			toolCallMsg("call_old"),
+			toolResult("call_old"),
+			msg("user", "新轮"),
+		},
+	}
+	raw, _ := json.Marshal(body)
+	before := EstimatePromptTokens(raw)
+	if before < 400 {
+		t.Fatalf("估算输入 %d token，用例前提不成立（旧轮应足够长）", before)
+	}
+	out, ok := TrimToTokenBudget(raw, before/2)
+	if !ok {
+		t.Fatal("超预算应裁掉最老整轮，实际未裁")
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if roles := rolesOf(got); roles != "system,user" {
+		t.Fatalf("应保留 system + 最后一轮（system,user），实际 %s", roles)
+	}
+	if after := EstimatePromptTokens(out); after > before/2 {
+		t.Fatalf("裁后估算 %d 仍超过目标 %d", after, before/2)
+	}
+}
+
+// TestTrimToTokenBudgetKeepsLastRound 只剩最后一轮时裁不动：单个超长 prompt 没有
+// 更早历史可丢，原样返回交给上游报真实数字（不把 body 改成空壳）。
+func TestTrimToTokenBudgetKeepsLastRound(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"messages": []any{
+			msg("system", "s"),
+			msg("user", strings.Repeat("长", 500)),
+		},
+	})
+	out, ok := TrimToTokenBudget(raw, 1)
+	if ok {
+		t.Fatalf("只剩一轮时不该报告裁剪成功，实际 body=%s", out)
+	}
+	if string(out) != string(raw) {
+		t.Fatalf("裁不动时必须原样返回:\n before=%s\n after=%s", raw, out)
+	}
+}
+
+// TestTextTokensCJKMixed 估算口径：CJK 1 字 1 token、其余 4 字符 1 token（向上取整）。
+func TestTextTokensCJKMixed(t *testing.T) {
+	if got := TextTokens("中文"); got != 2 {
+		t.Fatalf("CJK 2 字应估 2 token，实际 %d", got)
+	}
+	if got := TextTokens("abcd"); got != 1 {
+		t.Fatalf("4 个 ASCII 字符应估 1 token，实际 %d", got)
+	}
+	if got := TextTokens("abcde"); got != 2 {
+		t.Fatalf("5 个 ASCII 字符应向上取整为 2 token，实际 %d", got)
+	}
+}
+
 func toolCallMsg(id string) map[string]any {
 	return map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{
 		map[string]any{"id": id, "type": "function",

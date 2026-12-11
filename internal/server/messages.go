@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"unicode"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -115,47 +114,14 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 // estimateTokens 走一遍请求 JSON 数所有字符串叶子：CJK 1 字≈1 token、其余 4 字符≈1 token。
-// 图片（source.data 的 base64）按每张固定 1600 算，绝不按字符数算——否则一张截图就能把
-// 估算顶到几十万，客户端会误判上下文已满。
+// 图片（data 键）按每张固定 1600 算，绝不按字符数算——否则一张截图就能把估算顶到
+// 几十万，客户端会误判上下文已满。
 //
-// shortcut: 不区分字段语义（连 model 名、工具名一起算），几千 token 量级的误差在压缩阈值
-// 面前可以忽略；要精确得上游提供计数接口。
-func estimateTokens(v any) int {
-	switch x := v.(type) {
-	case string:
-		return textTokens(x)
-	case []any:
-		n := 0
-		for _, it := range x {
-			n += estimateTokens(it)
-		}
-		return n
-	case map[string]any:
-		n := 0
-		for k, it := range x {
-			if k == "data" {
-				n += 1600 // 图片 base64 只可能出现在 source.data
-				continue
-			}
-			n += estimateTokens(it)
-		}
-		return n
-	}
-	return 0
-}
+// 实现已收敛到 upstream.EstimateTokens（token 预算裁剪与 count_tokens 必须同一口径，
+// 两套估算会给出互相矛盾的数字：客户端按 A 压缩、网关按 B 裁历史）。
+func estimateTokens(v any) int { return upstream.EstimateTokens(v) }
 
-func textTokens(s string) int {
-	cjk, other := 0, 0
-	for _, r := range s {
-		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
-			unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
-			cjk++
-		} else {
-			other++
-		}
-	}
-	return cjk + (other+3)/4
-}
+func textTokens(s string) int { return upstream.TextTokens(s) }
 
 func writeAnthropicError(w http.ResponseWriter, status int, typ, msg string) {
 	writeJSON(w, status, map[string]any{
