@@ -693,6 +693,14 @@ function renderAccounts(list) {
     // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
     // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
     const unlimited = s.credits_total === -1;
+    // 每日预算（pool.daily_credit_limit）：启用时行内看到「今日已用/上限」，满额号用
+    // 警示色标出来——网关已经不给它派单了，状态列还写「可用」会让人以为池子没毛病。
+    const dayLimit = Number(s.daily_credit_limit) || 0;
+    const daySpent = Number(s.daily_credit_spent) || 0;
+    const dayCapped = s.daily_credit_capped === true;
+    if (dayCapped) {
+      tag += '<span class="tag bad" style="margin-left:6px" title="今日已满额，网关已停止给它派单，次日 0 点（北京时间）恢复">今日额度已满</span>';
+    }
     const cred = unlimited ? '不限'
       : (s.credits == null ? '—' : Number(s.credits).toLocaleString('zh-CN'));
     // 成本台账 tooltip（model_costs）：每模型实测单价（≤0 = 实测免费），运维据此
@@ -707,6 +715,10 @@ function renderAccounts(list) {
     // credits_raw。行内仍显示 0（可用），但把快照放进 tooltip：否则运维看不到死号里
     // 还压着多少积分，误以为余额被清空了。
     if (s.disabled && s.credits_raw > 0) credTip += '\n已禁用：可用 0，冻结快照 ' + s.credits_raw;
+    if (dayLimit > 0) {
+      credTip += '\n今日已用 ' + daySpent + ' / ' + dayLimit +
+        (dayCapped ? '（已满额，次日 0 点恢复）' : '');
+    }
     const costs = (s.model_costs || []).filter(c => c.model);
     if (costs.length) {
       credTip += '\n实测单价（credits/1K）：\n' + costs.map(c =>

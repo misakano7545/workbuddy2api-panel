@@ -402,6 +402,9 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		if p.reserveBlocked(e, p.modelFreeOf(e, model)) {
 			continue
 		}
+		if p.dailyCapped(e, now) {
+			continue // 当日预算用完：兜底是最后一道选号路径，同 reserve/floor 口径不能把它捞回来
+		}
 		if p.inFlightFull(e) {
 			continue
 		}
