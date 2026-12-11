@@ -1714,7 +1714,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
 	// 会话级（RequestIDForKey(sessKey)），不悄悄退化成轮级——提取本身与粘性无关。
-	sessKey := session.ExtractKey(body)
+	sessKey := session.ExtractKeyWithHeader(body, r.Header.Get(session.SessionHeader))
 	// 缓存槽会话段：sessKey 优先；sessKey 为空（典型是只发 user_id 的客户端，见
 	// session.ExtractKey 的 anti-monopoly 闸）时用内容派生键——否则这些客户端的
 	// prompt_cache_key 退化成每账号一个常量槽，同账号上多段对话互相覆盖前缀缓存
@@ -3369,6 +3369,20 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !modelBlock.Blocked {
 		modelBlock = h.cfg.Pool.ModelBlockedForRealm(curModel, realm)
 	}
+	// 长时间额度窗口的结构化字段（对齐上游 unavailable_pool）：全池该模型清一色被
+	// 「用量配额」挡住（上游 6004/6000，或我们自己按窗口百分比停的车），且最早解封
+	// 在 10 分钟以外——这一轮对话不可能等到恢复。响应带 retryable:false + reset_at
+	// （Unix 秒），客户端（Hermes 等）可立即展示真实重置时刻，而不是按默认退避空转。
+	//
+	// 只在「本次没有上游错误」或「最后一次失败就是 6004 软限流」时取：余额耗尽
+	// （14018/ErrHardCredit）有自己的恢复口径（签到/加量包），不能挂上模型窗口的
+	// 重置时间；14003 瞬时繁忙也被 modelBlockAllQuota 排除（IsModelBusy）。
+	var quotaFields map[string]any
+	if ue == nil || ue.Kind == upstream.ErrSoftRate {
+		if modelBlockAllQuota(modelBlock) || modelBlockAllWindowQuota(modelBlock) {
+			quotaFields = modelQuotaWindowFields(modelBlock.Until)
+		}
+	}
 	if ue == nil && h.cfg.Pool != nil && h.cfg.Pool.AllHardCreditForRealm(realm) {
 		// 池里一个可试的号都没有，且挡路的全是余额耗尽冷却：把笼统的「无可用账号」
 		// 细化成积分耗尽语义——客户端对着必然失败的请求重试只是白等。
@@ -3501,14 +3515,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case quotaCode != 0:
-		writeModelQuotaError(w, quotaCode, msg, hint)
+		writeModelQuotaError(w, quotaCode, msg, hint, quotaFields)
 	case quota:
-		writeOpenAIQuotaError(w, msg, hint)
+		writeOpenAIQuotaError(w, msg, hint, quotaFields)
 	case code == "upstream_busy":
 		// 排队错误：响应头已提交时写成客户端能识别的可重试形态，见 writeUpstreamBusyError。
 		writeUpstreamBusyError(w, retryAfterSec, msg, hint)
 	default:
-		writeOpenAIErrorHint(w, status, code, msg, hint)
+		writeOpenAIErrorHint(w, status, code, msg, hint, quotaFields)
 	}
 	st.status = status
 	// 上游流级失败（首帧否决 / 流内 error 帧）的观测是 stream_error：客户端拿到 503
@@ -3612,6 +3626,24 @@ func modelBlockAllQuota(blk pool.ModelBlockStatus) bool {
 		}
 	}
 	return true
+}
+
+// quotaWindowNotRetryableAfter 额度窗口剩余超过该时长才算「这一轮等不到」。
+// 10 分钟对齐上游 unavailable_pool 的判据：窗口只剩几分钟时正常退避就能等到，
+// 标 retryable:false 反而会让客户端放弃本可恢复的重试。
+const quotaWindowNotRetryableAfter = 10 * time.Minute
+
+// modelQuotaWindowFields 组装「长时间额度窗口」的结构化字段：
+//   - retryable:false  这一轮对话不可能等到额度恢复（客户端别再按默认退避空转）；
+//   - reset_at         最早解封时刻，Unix 秒（与上游 unavailable_pool 同口径）。
+//
+// Until 零值（上游没给重置时刻）或剩余不足 quotaWindowNotRetryableAfter 时返回 nil：
+// 宁可让客户端按普通可重试处理，也不谎报一个它其实等得到的窗口。
+func modelQuotaWindowFields(until time.Time) map[string]any {
+	if until.IsZero() || time.Until(until) <= quotaWindowNotRetryableAfter {
+		return nil
+	}
+	return map[string]any{"retryable": false, "reset_at": until.Unix()}
 }
 
 // modelQuotaCode 返回锁因里的用量配额业务码：6000（kimi 系「用量频率限制」，
@@ -4087,6 +4119,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(raw)
 }
 
+// firstErrorExtra 取 write*Error 的可选扩展字段（变参最多一个；多余参数忽略）。
+func firstErrorExtra(extra []map[string]any) map[string]any {
+	if len(extra) == 0 {
+		return nil
+	}
+	return extra[0]
+}
+
+// mergeErrorExtra 把扩展字段并入 error 对象：同名键以既有字段为准（核心字段不可覆盖）。
+func mergeErrorExtra(e, extra map[string]any) {
+	for k, v := range extra {
+		if _, exists := e[k]; !exists {
+			e[k] = v
+		}
+	}
+}
+
 func writeOpenAIError(w http.ResponseWriter, status int, code, msg string) {
 	if k, ok := w.(*sseCommitWriter); ok && k.Committed() {
 		k.writeErrorFrame(status, "api_error", code, msg, "")
@@ -4111,23 +4160,29 @@ const wafCooldownBase = 60 * time.Second
 // writeOpenAIErrorHint 同 writeOpenAIError，另在 error 对象上附加
 // error.gateway_hint（hint 为空串时不带字段——未覆盖形态不编造）。
 // message 仍是上游原文透传（hint 只做并列补充，绝不替换/包装 message）。
-func writeOpenAIErrorHint(w http.ResponseWriter, status int, code, msg, hint string) {
+//
+// extra 可选（最多一个）：长时间额度窗口的 retryable/reset_at 这类结构化字段。
+// 用变参而不是再造一个函数，是为了不惊动 30 个既有调用点。
+func writeOpenAIErrorHint(w http.ResponseWriter, status int, code, msg, hint string, extra ...map[string]any) {
+	ex := firstErrorExtra(extra)
 	if k, ok := w.(*sseCommitWriter); ok && k.Committed() {
-		k.writeErrorFrame(status, "api_error", code, msg, hint)
+		k.writeErrorFrameExtra(status, "api_error", code, msg, hint, ex)
 		return
 	}
-	if hint == "" {
+	if hint == "" && ex == nil {
 		writeOpenAIError(w, status, code, msg)
 		return
 	}
-	writeJSON(w, status, map[string]any{
-		"error": map[string]any{
-			"message":      msg,
-			"type":         "api_error",
-			"code":         code,
-			"gateway_hint": hint,
-		},
-	})
+	e := map[string]any{
+		"message": msg,
+		"type":    "api_error",
+		"code":    code,
+	}
+	if hint != "" {
+		e["gateway_hint"] = hint
+	}
+	mergeErrorExtra(e, ex)
+	writeJSON(w, status, map[string]any{"error": e})
 }
 
 // writeUpstreamBusyError 6020/6021 渠道排队错误出口。
@@ -4155,9 +4210,10 @@ func writeUpstreamBusyError(w http.ResponseWriter, retryAfterSec int, msg, hint 
 // writeOpenAIQuotaError 积分耗尽专用响应：429 + type/code 同为 insufficient_quota
 // （OpenAI 自身 quota 错误的字段口径，客户端按 type 或 code 任一即可识别「不是限流、
 // 重试无意义」）。message 照旧装上游原文或自有文案。
-func writeOpenAIQuotaError(w http.ResponseWriter, msg, hint string) {
+func writeOpenAIQuotaError(w http.ResponseWriter, msg, hint string, extra ...map[string]any) {
+	ex := firstErrorExtra(extra)
 	if k, ok := w.(*sseCommitWriter); ok && k.Committed() {
-		k.writeErrorFrame(http.StatusTooManyRequests, "insufficient_quota", "insufficient_quota", msg, hint)
+		k.writeErrorFrameExtra(http.StatusTooManyRequests, "insufficient_quota", "insufficient_quota", msg, hint, ex)
 		return
 	}
 	e := map[string]any{
@@ -4168,6 +4224,7 @@ func writeOpenAIQuotaError(w http.ResponseWriter, msg, hint string) {
 	if hint != "" {
 		e["gateway_hint"] = hint
 	}
+	mergeErrorExtra(e, ex)
 	writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": e})
 }
 
@@ -4176,9 +4233,10 @@ func writeOpenAIQuotaError(w http.ResponseWriter, msg, hint string) {
 // 对 429 只重试 14003/6001/6002/6005/6006 这类瞬时速率码，6004 直接在黑名单外），
 // 写成 "insufficient_quota" 字符串会让它既认不出配额也认不出业务码。
 // type 仍标 insufficient_quota：OpenAI 口径里这就是「别重试，去等额度」。
-func writeModelQuotaError(w http.ResponseWriter, code int, msg, hint string) {
+func writeModelQuotaError(w http.ResponseWriter, code int, msg, hint string, extra ...map[string]any) {
+	ex := firstErrorExtra(extra)
 	if k, ok := w.(*sseCommitWriter); ok && k.Committed() {
-		k.writeErrorFrame(http.StatusTooManyRequests, "insufficient_quota", strconv.Itoa(code), msg, hint)
+		k.writeErrorFrameExtra(http.StatusTooManyRequests, "insufficient_quota", strconv.Itoa(code), msg, hint, ex)
 		return
 	}
 	e := map[string]any{
@@ -4189,6 +4247,7 @@ func writeModelQuotaError(w http.ResponseWriter, code int, msg, hint string) {
 	if hint != "" {
 		e["gateway_hint"] = hint
 	}
+	mergeErrorExtra(e, ex)
 	writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": e})
 }
 
