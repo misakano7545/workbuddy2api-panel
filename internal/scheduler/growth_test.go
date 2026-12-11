@@ -35,6 +35,7 @@ func TestNextWakeGrowthDisabled(t *testing.T) {
 		TravelDisabled:    true,
 		ActivityDisabled:  true,
 		KeepaliveDisabled: true,
+		BlackcatDisabled:  true,
 	})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 10, 30, 0, 0, cst.Loc))
 	if want := time.Date(2026, 9, 12, 9, 0, 0, 0, cst.Loc); !at.Equal(want) {

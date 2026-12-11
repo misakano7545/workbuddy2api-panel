@@ -45,6 +45,10 @@ type cockpitAccount struct {
 	// 成长任务门控与额度口径使用（见 auth.IsEnterprise）。
 	EnterpriseID      string `json:"enterprise_id"`
 	EnterpriseIDCamel string `json:"enterpriseId"`
+
+	// DeviceToken 设备风控 token（X-Device-Token 头）。本仓导出的文件带这个键，
+	// 换实例迁移时不吃回来，新实例就少一条真机同源的头。
+	DeviceToken string `json:"device_token"`
 }
 
 // importCockpit 接收 cockpit tools 导出的 JSON 文件，批量导入账号到池中。
@@ -198,6 +202,7 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			UID:          uid,
 			EnterpriseID: enterpriseID,
 			Nickname:     nickname,
+			DeviceToken:  acc.DeviceToken,
 			FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", uid)),
 		}
 
@@ -599,8 +604,13 @@ func normalizeExpiresAtMillis(v int64) int64 {
 //
 //	GET /panel/api/accounts/export
 //
-// 输出 {"accounts":[{uid,nickname,domain,realm,enterprise_id,access_token,refresh_token,expires_at}]}，
+// 输出 {"accounts":[{uid,nickname,domain,realm,enterprise_id,access_token,refresh_token,expires_at,device_token}]}，
 // 与导入同形——导出的文件直接喂给另一个实例的 /panel/api/import/cockpit 就能搬过去。
+//
+// 两个字段口径对齐 cockpit / 上游导出（换实例迁移的唯一真实用途）：
+//   - expires_at 写毫秒（本仓 Auth.ExpiresAt 是秒，导出时 ×1000）。cockpit 导入
+//     无条件 /1000，写秒会被还原成 1970；本仓导入按 1e11 分界两种都认。
+//   - 带 device_token（X-Device-Token），否则迁移后新实例缺设备风控头。
 //
 // 两个边界：
 //   - 这是**凭证转储**（含 refresh_token），只该发给可信的人；面板本身的 api_key 闸是唯一门槛。
@@ -620,7 +630,8 @@ func (p *Panel) accountsExport(w http.ResponseWriter, r *http.Request) {
 		EnterpriseID string `json:"enterprise_id,omitempty"`
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token,omitempty"`
-		ExpiresAt    int64  `json:"expires_at,omitempty"` // 秒（导入侧按 1e11 分界也认毫秒）
+		ExpiresAt    int64  `json:"expires_at,omitempty"`   // 毫秒（cockpit 口径；本仓导入按 1e11 分界还原）
+		DeviceToken  string `json:"device_token,omitempty"` // 设备风控 token（X-Device-Token 头）
 	}
 	list := make([]exportAcct, 0, len(auths))
 	for _, a := range auths {
@@ -632,7 +643,8 @@ func (p *Panel) accountsExport(w http.ResponseWriter, r *http.Request) {
 			EnterpriseID: a.EnterpriseID,
 			AccessToken:  a.AccessTokenValue(),
 			RefreshToken: a.RefreshTokenValue(),
-			ExpiresAt:    a.ExpiresAt,
+			ExpiresAt:    a.ExpiresAt * 1000, // cockpit 口径毫秒；本仓导入按 1e11 分界还原
+			DeviceToken:  a.DeviceToken,
 		})
 	}
 	// 按 uid 排序：导出的是给人对比/存档的文件，顺序得稳定。

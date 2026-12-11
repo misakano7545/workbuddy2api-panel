@@ -301,6 +301,24 @@ func DesktopChatSequence(conversationID, requestID, messageID, modelID, modelNam
 	}
 }
 
+// DesktopDesignCanvasSequence 构造「设计创意画布」事件组（实测 create_canvas 计数）：
+// wbx_design_canvas_task_create + wbx_design_canvas_open（Ardot create_design 工具
+// 完成时客户端经 metrics 通道上报，同一 /v2/report 端点）。三账号实测 1/1 点亮。
+func DesktopDesignCanvasSequence(conversationID, requestID string) []DesktopEvent {
+	events := DesktopChatSequence(conversationID, requestID, "msg-canvas", "fast-model", "fast-model")
+	return append(events,
+		DesktopEvent{
+			"eventCode": "wbx_design_canvas_task_create", "conversationId": conversationID,
+			"requestId": requestID, "source": "summon_keyword", "cost": 12000, "isSuccessful": true,
+		},
+		DesktopEvent{
+			"eventCode": "wbx_design_canvas_open", "conversationId": conversationID,
+			"requestId": requestID, "id": "ardot-file-" + requestID[len(requestID)-8:],
+			"source": "summon_keyword", "type": "page", "cost": 13000, "isSuccessful": true,
+		},
+	)
+}
+
 // SetAppearanceTheme 应用外观主题（实测：POST copilot.tencent.com/v2/user-asset/appearance/set，
 // 和品主题 resource_key 为 "theme-tkmw7j"，浅色 "light"、深色 "dark"）。纯 API set 不计
 // Hp_Appearance 分（需客户端切主题后真实活跃），保留供调色/还原与后续验证用。

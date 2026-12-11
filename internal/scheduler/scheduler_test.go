@@ -33,6 +33,9 @@ func schedFor(cfg Config) *Scheduler {
 	if len(cfg.KeepaliveHours) == 0 {
 		cfg.KeepaliveDisabled = true
 	}
+	if len(cfg.BlackcatHours) == 0 {
+		cfg.BlackcatDisabled = true
+	}
 	if len(cfg.GrowthHours) == 0 {
 		cfg.GrowthDisabled = true
 	}
@@ -82,13 +85,13 @@ func TestEnabledSlotsSingleSourceOfTruth(t *testing.T) {
 	now := time.Date(2026, 10, 15, 10, 0, 0, 0, cst.Loc)
 	all := Config{
 		CheckinHours: []int{9}, TravelHours: []int{8}, ActivityHours: []int{7},
-		KeepaliveHours: []int{6}, GrowthHours: []int{4},
+		KeepaliveHours: []int{6}, BlackcatHours: []int{5}, GrowthHours: []int{4},
 	}
-	if got := New(all).enabledSlots(now); len(got) != 5 {
-		t.Fatalf("启用任务族应为 5 类，got %d: %v", len(got), got)
+	if got := New(all).enabledSlots(now); len(got) != 6 {
+		t.Fatalf("启用任务族应为 6 类，got %d: %v", len(got), got)
 	}
-	if got := New(all).missedToday(now); len(got) != 5 {
-		t.Fatalf("时点全过时 5 类都应补跑，got %v", got)
+	if got := New(all).missedToday(now); len(got) != 6 {
+		t.Fatalf("时点全过时 6 类都应补跑，got %v", got)
 	}
 }
 
@@ -184,6 +187,7 @@ func TestNextWakeSameInstantFiresAll(t *testing.T) {
 		KeepaliveHours:   []int{22},
 		TravelDisabled:   true,
 		ActivityDisabled: true,
+		BlackcatDisabled: true, // 夜猫子另有 23 点时点，会抢走「下一次唤醒」的断言
 	})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 21, 30, 0, 0, cst.Loc))
 	if want := time.Date(2026, 9, 11, 22, 0, 0, 0, cst.Loc); !at.Equal(want) {
@@ -245,6 +249,7 @@ func TestNextWakeBothDisabledNothingScheduled(t *testing.T) {
 		TravelDisabled:    true,
 		ActivityDisabled:  true,
 		KeepaliveDisabled: true,
+		BlackcatDisabled:  true,
 		GrowthDisabled:    true,
 		CheckinHours:      []int{9, 21},
 		KeepaliveHours:    []int{22},
@@ -845,4 +850,55 @@ func TestMissedSlotsIsHostTimezoneIndependent(t *testing.T) {
 	time.Local = time.UTC
 	defer func() { time.Local = old }()
 	TestRunCatchesUpMissedSlots(t)
+}
+
+// TestCapByCredits 夜间参与上限按积分收窄到 Top-N，且不改入参底层数组
+// （Pool.List() 的切片被别的排程共用，就地排序会把别人的顺序改掉）。
+func TestCapByCredits(t *testing.T) {
+	mk := func(uid string, c int64) pool.Status { return pool.Status{UID: uid, Credits: c} }
+	list := []pool.Status{mk("a", 3), mk("b", 9)}
+	if got := capByCredits(list, 0); len(got) != 2 || &got[0] != &list[0] {
+		t.Fatal("cap=0 必须原样返回同一份切片")
+	}
+	if got := capByCredits(list, 5); len(got) != 2 {
+		t.Fatal("cap 大于候选数时必须原样返回")
+	}
+	list = []pool.Status{mk("a", 100), mk("b", 500), mk("c", 300), mk("d", 400), mk("e", 200)}
+	got := capByCredits(list, 2)
+	if len(got) != 2 {
+		t.Fatalf("want 2, got %d", len(got))
+	}
+	set := map[string]bool{}
+	for _, st := range got {
+		set[st.UID] = true
+	}
+	if !set["b"] || !set["d"] {
+		t.Fatalf("want {b,d}（500/400）, got %v", set)
+	}
+	if list[0].UID != "a" {
+		t.Fatal("入参切片不能被打乱")
+	}
+}
+
+// TestBlackcatSlotRegistered 夜猫子默认 23 点登记进排程表；
+// schedule.blackcat_enabled=false（BlackcatDisabled）时整族不出现。
+func TestBlackcatSlotRegistered(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, cst.Loc)
+	has := func(s *Scheduler) bool {
+		for _, sl := range s.enabledSlots(now) {
+			if sl.kind == taskBlackcat {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(New(Config{})) {
+		t.Fatal("默认配置里应有 blackcat 时点（BlackcatHours 默认 [23]）")
+	}
+	if has(New(Config{BlackcatDisabled: true})) {
+		t.Fatal("BlackcatDisabled=true 时排程表里不该有 blackcat")
+	}
+	if got := taskBlackcat.String(); got != "blackcat" {
+		t.Fatalf("taskBlackcat.String()=%q want blackcat", got)
+	}
 }
