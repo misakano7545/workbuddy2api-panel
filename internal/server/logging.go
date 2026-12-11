@@ -96,6 +96,11 @@ type chatStat struct {
 	// 同一哲学：请求值与实际生效值分开记录，未降级时为空）。
 	modelEff string
 
+	// bypass 本请求没有走本网关上游（旁路前缀反代，见 realmroute.go）：日志照记，
+	// 但不进上游劣化滑窗——那套指标衡量的是 codebuddy 上游的时延/5xx，把旁路
+	// 服务的水位混进去，慢的旁路会把池内账号的告警提前拉响。
+	bypass bool
+
 	logged bool
 }
 
@@ -112,6 +117,23 @@ func newChatStat(now time.Time, model string, stream bool, budget *dailyBudget) 
 	return &chatStat{start: now, model: model, mode: mode, toks: -1, think: -1, budget: budget}
 }
 
+// newRequestStat 构造请求级统计对象，并把 ServeHTTP 入口采集的调用来源与
+// request_id 转交给它：stdout 流水行与归档事件共用同一份来源值，两处不会漂移。
+// chat 主路径与旁路前缀反代（realmroute.go 的 forwardChat 分支）共用本收口。
+func (h *Handler) newRequestStat(r *http.Request, model string, stream bool) *chatStat {
+	st := newChatStat(time.Now(), model, stream, h.budget)
+	if tr := requestTraceFrom(r); tr != nil {
+		tr.stat = st
+		// 来源在 ServeHTTP 入口采集（此时才知道开关与请求头），此处转交给统计对象。
+		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
+		// request_id 也要同步：此前只有 images 路径设过，chat 行因此永远缺
+		// `rid= | out= | try= | credit= ` 这一段 —— 上游末帧 usage.credit（本次真实
+		// 扣费）与付费/免费判断在流水里完全看不到，只能翻归档对 rid。
+		st.requestID = tr.id
+	}
+	return st
+}
+
 // done 幂等落一行表格日志。
 func (s *chatStat) done() {
 	if s.logged {
@@ -126,8 +148,11 @@ func (s *chatStat) done() {
 	s.budget.add(s.credit, s.hasCredit)
 	s.budget.observeCache(int64(s.cacheHit), int64(s.cacheMiss), s.hasCache)
 	// 上游劣化滑窗采样（见 upstreamhealth.go）：收口处唯一能同时拿到 status /
-	// outcome / TTFB 的地方。纯观测，不改路径。
-	chatUpHealth.record(s.status, s.outcome, s.ttfb)
+	// outcome / TTFB 的地方。纯观测，不改路径。旁路反代请求不进这个窗口——
+	// 它衡量的不是旁路服务。
+	if !s.bypass {
+		chatUpHealth.record(s.status, s.outcome, s.ttfb)
+	}
 	noteProm(s, total)
 }
 

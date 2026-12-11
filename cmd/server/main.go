@@ -703,6 +703,8 @@ func main() {
 		ModelsAllowed: cfg.Models.Allowed,
 		// 模型映射原始条目（issue #30）；同上，运行期以 livecfg 快照为准。
 		ModelsAliases: cfg.Models.Aliases,
+		// 旁路前缀反代（config.forward）：只转发 /v1/chat/completions，启动时装配一次。
+		Forwards: forwardTargets(cfg.Forward),
 		// 入站 IP 黑名单原始条目（security.ip_blacklist，issue #244）；同上。
 		IPBlacklist:    cfg.Security.IPBlacklist,
 		AdminEnabled:   cfg.Admin.Enabled,
@@ -1321,6 +1323,25 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("logging.request_archive_max_mb", current.Logging.RequestArchiveMaxMB, next.Logging.RequestArchiveMaxMB)
 	changed("server.read_timeout", current.Server.ReadTimeout, next.Server.ReadTimeout)
 	changed("server.shutdown_timeout", current.Server.ShutdownTimeout, next.Server.ShutdownTimeout)
+	// 旁路前缀转发表在 NewHandler 装配期只读（handler 运行期不加锁），改完要重启。
+	changed("forward", current.Forward, next.Forward)
+	return out
+}
+
+// forwardTargets 把 config.forward 转成 handler 侧的转发表。启动时装配一次，
+// 运行期只读；面板保存后由 restartRequiredFields 提示重启。
+func forwardTargets(m map[string]ForwardConfig) map[string]*server.ForwardTarget {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]*server.ForwardTarget, len(m))
+	for prefix, f := range m {
+		out[prefix] = &server.ForwardTarget{
+			BaseURL:    f.BaseURL,
+			APIKey:     f.APIKey,
+			PathPrefix: f.PathPrefix,
+		}
+	}
 	return out
 }
 

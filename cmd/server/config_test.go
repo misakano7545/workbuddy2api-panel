@@ -1281,3 +1281,32 @@ func TestFillMissingConfigKeys(t *testing.T) {
 		t.Errorf("第二次调用应无动作，实际补了 %v", again)
 	}
 }
+
+// TestForwardConfigValidation config.forward 的前缀名与 base_url 在保存时就校验：
+// 前缀名进 /v1/models 的 id、也决定 chat 路由，写错只会在请求时表现成
+// 「模型不存在」；cn/global 被本网关域前缀占用，配上会把池内模型转去旁路。
+func TestForwardConfigValidation(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"forward":{"trae":{"base_url":"http://127.0.0.1:7867","api_key":"k"}}}`))
+	if err != nil {
+		t.Fatalf("合法配置被拒: %v", err)
+	}
+	if got := c.Forward["trae"]; got.BaseURL != "http://127.0.0.1:7867" || got.APIKey != "k" {
+		t.Errorf("forward.trae 解析结果 = %+v", got)
+	}
+	// base_url 留空是合法值（该前缀先不接客，请求回 501）。
+	if _, err := ParseConfig([]byte(`{"forward":{"trae":{}}}`)); err != nil {
+		t.Errorf("空 base_url 应允许: %v", err)
+	}
+	for _, bad := range []string{
+		`{"forward":{"cn":{"base_url":"http://127.0.0.1:1"}}}`,
+		`{"forward":{"global":{"base_url":"http://127.0.0.1:1"}}}`,
+		`{"forward":{"Trae":{"base_url":"http://127.0.0.1:1"}}}`,
+		`{"forward":{"tr ae":{"base_url":"http://127.0.0.1:1"}}}`,
+		`{"forward":{"trae":{"base_url":"127.0.0.1:7867"}}}`,
+		`{"forward":{"trae":{"base_url":"ftp://127.0.0.1:7867"}}}`,
+	} {
+		if _, err := ParseConfig([]byte(bad)); err == nil {
+			t.Errorf("应拒绝: %s", bad)
+		}
+	}
+}
