@@ -251,3 +251,62 @@ func TestImportMultiFileCommitsWhenNotDryRun(t *testing.T) {
 		t.Fatalf("pool=%d want 2", n)
 	}
 }
+
+// 单键 token（BuddyRelay 一类导出：静态 API Key 没有 refresh_token、通常也没有 uid）
+// 要能进池：uid 缺省按 addAPIKey 同一口径派生 apikey-<id>，而不是按「缺字段」拒掉。
+func TestImportAcceptsSingleTokenAPIKey(t *testing.T) {
+	e := newImportPreviewEnv(t)
+	body := []byte(`[{"token":"ck_abc.def","nickname":"静态Key"}]`)
+	code, out := e.post(t, "", map[string][]byte{"a.json": body})
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", code, out)
+	}
+	got := decodePreview(t, out)
+	if got.Imported != 1 || got.Skipped != 0 {
+		t.Fatalf("imported/skipped = %d/%d want 1/0（%s）", got.Imported, got.Skipped, out)
+	}
+	a := e.panel.cfg.Pool.AuthByUID("apikey-abc")
+	if a == nil {
+		t.Fatalf("池里没有 apikey-abc：%s", out)
+	}
+	if !a.IsAPIKey() || a.ExpiresAt != 0 || a.RefreshTokenValue() != "" {
+		t.Fatalf("静态 Key 落池形态不对：isAPIKey=%v expires=%d rt=%q", a.IsAPIKey(), a.ExpiresAt, a.RefreshTokenValue())
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "workbuddy-apikey-abc.json")); err != nil {
+		t.Fatalf("凭据没落盘：%v", err)
+	}
+}
+
+// 备注随导出/导入往返：导出带 remark、导入写回池；备份没带备注时不清掉本地已有的。
+func TestImportExportKeepsRemark(t *testing.T) {
+	e := newImportPreviewEnv(t)
+	body := cockpitFile(t, map[string]any{
+		"uid": "u1", "access_token": "at1", "refresh_token": "rt1",
+		"expires_at": time.Now().UnixMilli(), "remark": "主力号",
+	})
+	if code, out := e.post(t, "", map[string][]byte{"a.json": body}); code != http.StatusOK {
+		t.Fatalf("import code=%d body=%s", code, out)
+	}
+	if st, ok := e.panel.cfg.Pool.Status("u1"); !ok || st.Remark != "主力号" {
+		t.Fatalf("导入没写回备注：ok=%v remark=%q", ok, st.Remark)
+	}
+	rec := httptest.NewRecorder()
+	e.panel.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/api/accounts/export", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"remark":"主力号"`) {
+		t.Fatalf("导出没带备注：%s", rec.Body.String())
+	}
+	// 再导入一份没有备注的备份：本地备注必须原样保留。
+	plain := cockpitFile(t, map[string]any{
+		"uid": "u1", "access_token": "at1", "refresh_token": "rt1",
+		"expires_at": time.Now().UnixMilli(),
+	})
+	if code, out := e.post(t, "", map[string][]byte{"b.json": plain}); code != http.StatusOK {
+		t.Fatalf("re-import code=%d body=%s", code, out)
+	}
+	if st, _ := e.panel.cfg.Pool.Status("u1"); st.Remark != "主力号" {
+		t.Fatalf("无备注的备份清掉了本地备注：%q", st.Remark)
+	}
+}
