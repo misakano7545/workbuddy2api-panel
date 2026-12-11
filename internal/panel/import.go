@@ -1,22 +1,29 @@
 package panel
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
+	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -45,19 +52,29 @@ type cockpitAccount struct {
 	// 成长任务门控与额度口径使用（见 auth.IsEnterprise）。
 	EnterpriseID      string `json:"enterprise_id"`
 	EnterpriseIDCamel string `json:"enterpriseId"`
+
+	// Group / Remark 面板侧的运维标签，导出 ZIP 时会一起带走；导入时若非空则回填。
+	// 不在 cockpit 工具的原生字段里，纯本仓往返用，缺省空。
+	Group  string `json:"group"`
+	Remark string `json:"remark"`
 }
 
-// importCockpit 接收 cockpit tools 导出的 JSON 文件，批量导入账号到池中。
+// importCockpit 接收 cockpit tools 导出的账号文件，批量导入账号到池中。
 //
 //	POST /panel/api/import/cockpit
 //	Content-Type: multipart/form-data
-//	Body: file=<json>（可重复，按表单顺序逐个解码）
+//	Body: file=<json|zip>（可重复，按表单顺序逐个解码；ZIP 内只认 .json 成员）
 //	      dryRun=true|1 → 只做校验与预览，不落盘、不上游校验、不签到
+//	      selectedIndexes=[0,2] 或 0,2 → 只提交勾选的条目（缺省全选，索引即 entries[].index）
+//	      duplicatePolicy=replace（缺省）|skip → 池里已有的号是覆盖还是跳过
 //
-// 多个文件是「整体事务」：任一文件不是合法 JSON 或没有任何账号就整体 400，不做
-// 「先把前面导进去」（导入不可逆，半成功最难收拾）。
+// 多个文件是「整体事务」：任一文件不是合法 JSON / ZIP 或没有任何账号就整体 400，不做
+// 「先把前面导进去」（导入不可逆，半成功最难收拾）。超限（4 MiB / 256 KiB / 256 条目 /
+// 128 账号 / 32 文件）同样整体 400，由 readTransferFiles 与下面的账号数闸负责。
 //
-// 返回 {ok, total, imported, skipped, errors, creates, overwrites, dry_run}。
+// 返回 {ok, dry_run, total, selected, imported, skipped, errors, warnings, creates,
+// overwrites, entries, limits[, backup_id]}。预览与提交共用同一份响应形状，前端按
+// entries[].index 回传 selectedIndexes。
 func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeErr(w, http.StatusBadRequest, "parse form: "+err.Error())
@@ -72,33 +89,53 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	files, err := readTransferFiles(headers)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	var accounts []cockpitAccount
 	var sources []string // 与 accounts 平行：每个条目来自哪个文件，出错时能说清
-	for _, fh := range headers {
-		f, err := fh.Open()
+	for _, fe := range files {
+		list, err := decodeCockpitAccounts(fe.data)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "open "+fh.Filename+": "+err.Error())
-			return
-		}
-		raw, err := io.ReadAll(f)
-		f.Close()
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, fh.Filename+": read file: "+err.Error())
-			return
-		}
-
-		list, err := decodeCockpitAccounts(raw)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, fh.Filename+": invalid json: "+err.Error())
+			writeErr(w, http.StatusBadRequest, fe.name+": invalid json: "+err.Error())
 			return
 		}
 		if len(list) == 0 {
-			writeErr(w, http.StatusBadRequest, fh.Filename+": empty accounts array")
+			writeErr(w, http.StatusBadRequest, fe.name+": empty accounts array")
 			return
 		}
 		for _, acc := range list {
 			accounts = append(accounts, acc)
-			sources = append(sources, fh.Filename)
+			sources = append(sources, fe.name)
+		}
+	}
+	if len(accounts) > wbTransferAccountsMax {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("一次最多导入 %d 个账号，请分批导入", wbTransferAccountsMax))
+		return
+	}
+
+	sel, err := parseSelectedIndexes(r.FormValue("selectedIndexes"), len(accounts))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dupPolicy := strings.ToLower(strings.TrimSpace(r.FormValue("duplicatePolicy")))
+	if dupPolicy == "" {
+		dupPolicy = "replace"
+	}
+	if dupPolicy != "replace" && dupPolicy != "skip" {
+		writeErr(w, http.StatusBadRequest, "duplicatePolicy 只支持 replace 或 skip")
+		return
+	}
+
+	total := len(accounts)
+	selectedN := 0
+	for _, s := range sel {
+		if s {
+			selectedN++
 		}
 	}
 
@@ -116,10 +153,12 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var total, imported, skipped, creates, overwrites int
+	var imported, skipped, creates, overwrites int
 	var errs, warnings []string
+	views := make([]importEntryView, total)
 	seenUID := map[string]string{} // uid -> 首次出现的文件，用于批内去重
 	var toVerify []importAcct      // 池里已有、要覆盖凭据的号：先求证再落盘
+	var pending []importAcct       // 新建的号：建完批次备份后统一落盘
 	var committed []importAcct     // 已落盘入池的号：循环后做上游动作
 
 	// commit 落盘并入池；落盘在前、入池在后：入池后选号就会用新凭据，磁盘没跟上则重启后回到旧值。
@@ -138,6 +177,14 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		}
 		p.cfg.Pool.Add(ia.a)
 		p.cfg.Pool.Revive(ia.uid)
+		// 导出时带走的 group/remark 在这里回填。空值不写：覆盖已有账号时，
+		// 文件里没有标签不该把运维原先设的分组/备注抹掉。
+		if ia.group != "" {
+			p.cfg.Pool.SetGroup(ia.uid, ia.group)
+		}
+		if ia.remark != "" {
+			p.cfg.Pool.SetRemark(ia.uid, ia.remark)
+		}
 		committed = append(committed, ia)
 		imported++
 	}
@@ -145,34 +192,52 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 
 	for i, acc := range accounts {
 		src := sources[i]
+		view := importEntryView{Index: i, Source: src, Selected: sel[i]}
 		uid := strings.TrimSpace(acc.UID)
 		at := strings.TrimSpace(acc.AccessToken)
 		rt := strings.TrimSpace(acc.RefreshToken)
+		view.UID = uid
+		view.Nickname = acc.Nickname
+		if strings.TrimSpace(view.Nickname) == "" {
+			view.Nickname = acc.Email
+		}
 		if uid == "" || at == "" || rt == "" {
 			skipped++
-			errs = append(errs, fmt.Sprintf("%s: missing required fields (id=%s)", src, acc.ID))
+			msg := fmt.Sprintf("%s: missing required fields (id=%s)", src, acc.ID)
+			errs = append(errs, msg)
+			view.Error = msg
+			views[i] = view
 			continue
 		}
 		if !validImportUID(uid) {
 			skipped++
-			errs = append(errs, fmt.Sprintf("%s: invalid uid (id=%s)", src, acc.ID))
+			msg := fmt.Sprintf("%s: invalid uid (id=%s)", src, acc.ID)
+			errs = append(errs, msg)
+			view.Error = msg
+			views[i] = view
 			continue
 		}
 		// 批内去重：多个文件可能有重叠账号。保留第一次出现的那条（选择顺序即
 		// 提交顺序，先选的优先），后面的记跳过并说明来源，不静默丢弃。
 		if first, ok := seenUID[uid]; ok {
 			skipped++
+			var msg string
 			if first == src {
-				errs = append(errs, fmt.Sprintf("%s: duplicate uid=%s in the same file", src, uid))
+				msg = fmt.Sprintf("%s: duplicate uid=%s in the same file", src, uid)
 			} else {
-				errs = append(errs, fmt.Sprintf("%s: duplicate uid=%s (already provided by %s)", src, uid, first))
+				msg = fmt.Sprintf("%s: duplicate uid=%s (already provided by %s)", src, uid, first)
 			}
+			errs = append(errs, msg)
+			view.Error = msg
+			views[i] = view
 			continue
 		}
 		seenUID[uid] = src
 
 		// 按 domain 推断 realm：workbuddy.ai 家族 → global，否则 cn。
 		realm := auth.ResolveRealm("", acc.Domain)
+		view.Realm = realm
+		view.Valid = true
 
 		// expires_at 先统一成毫秒再转秒：批量导出是毫秒，单账号详情导出是秒，
 		// 直接除以 1000 会把秒级值算成 1970 年（账号一进池就是「已过期」）。
@@ -204,7 +269,10 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		if realm == "global" {
 			if _, err := auth.BackfillRealmFor(a, "global"); err != nil {
 				skipped++
-				errs = append(errs, fmt.Sprintf("uid=%s: set realm failed: %v", uid, err))
+				msg := fmt.Sprintf("uid=%s: set realm failed: %v", uid, err)
+				errs = append(errs, msg)
+				view.Error = msg
+				views[i] = view
 				continue
 			}
 		} else {
@@ -219,11 +287,27 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		// （网络/5xx/429），后者同样不覆盖——主动销毁时没有判词就不能动手。
 		// 顺带一提：alive 分支里 a 已被 refresh 轮换过 RT，下面的落盘存的是新值。
 		existing := p.cfg.Pool.AuthByUID(uid)
-		if existing == nil {
-			creates++
-		} else {
-			overwrites++
+		view.Existing = existing != nil
+		if !sel[i] {
+			// 没勾选：只出现在预览清单里，不参与计数、不落盘、不发上游。
+			views[i] = view
+			continue
 		}
+		if existing != nil && dupPolicy == "skip" {
+			skipped++
+			warnings = append(warnings, fmt.Sprintf("%s: uid=%s 已存在，按 duplicatePolicy=skip 跳过", src, uid))
+			views[i] = view
+			continue
+		}
+		if existing != nil {
+			overwrites++
+			view.Overwrites = true
+			view.Warnings = append(view.Warnings, "覆盖前会向上游 refresh 求证；求证通过后旧 refresh token 可能已作废")
+		} else {
+			creates++
+			view.Creates = true
+		}
+		views[i] = view
 		if dryRun {
 			// 预览到此为止，**绝不**往上游发请求：VerifySessionByRefresh 会真的
 			// 轮换一次 refresh token（单次有效），只为看一眼就烧掉一个 RT 不行，
@@ -231,11 +315,37 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			imported++
 			continue
 		}
-		ia := importAcct{a: a, src: src, uid: uid, realm: realm, isNew: existing == nil}
+		ia := importAcct{a: a, src: src, uid: uid, realm: realm, isNew: existing == nil,
+			group: strings.TrimSpace(acc.Group), remark: strings.TrimSpace(acc.Remark)}
 		if existing != nil {
 			toVerify = append(toVerify, ia) // 覆盖要先求证，统一在循环后有界并发地做
 			continue
 		}
+		pending = append(pending, ia)
+	}
+
+	// 批次备份：所有待写盘的名额（新建 + 覆盖）先在 auth_dir 同级留一份原件快照，
+	// 再开始落盘。备份失败就整批中止——宁可不导，也不留「写了一半又没有原件」的状态。
+	backupID := ""
+	if !dryRun {
+		items := make([]transferBackupItem, 0, len(pending)+len(toVerify))
+		for _, ia := range pending {
+			items = append(items, p.transferBackupItemFor(ia))
+		}
+		for _, ia := range toVerify {
+			items = append(items, p.transferBackupItemFor(ia))
+		}
+		if len(items) > 0 {
+			man, err := p.createTransferBackup("import", items)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "create transfer backup: "+err.Error())
+				return
+			}
+			backupID = man.ID
+		}
+	}
+
+	for _, ia := range pending {
 		commit(ia, false)
 	}
 
@@ -267,25 +377,73 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		p.importFollowUp(ia)
 	}
 
-	total = len(accounts)
 	if dryRun {
-		log.Printf("panel: cockpit import preview total=%d would_import=%d skipped=%d creates=%d overwrites=%d",
-			total, imported, skipped, creates, overwrites)
+		log.Printf("panel: cockpit import preview total=%d selected=%d would_import=%d skipped=%d creates=%d overwrites=%d",
+			total, selectedN, imported, skipped, creates, overwrites)
 	} else {
-		log.Printf("panel: cockpit import finished total=%d imported=%d skipped=%d creates=%d overwrites=%d",
-			total, imported, skipped, creates, overwrites)
+		log.Printf("panel: cockpit import finished total=%d selected=%d imported=%d skipped=%d creates=%d overwrites=%d backup=%s",
+			total, selectedN, imported, skipped, creates, overwrites, backupID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":         true,
 		"dry_run":    dryRun,
 		"total":      total,
+		"selected":   selectedN,
 		"imported":   imported, // dryRun 时是「将会导入」的条数
 		"skipped":    skipped,
 		"creates":    creates,
 		"overwrites": overwrites,
+		"entries":    views, // 逐条清单（不含任何 token）：前端据此勾选
+		"limits":     wbTransferLimitsView(),
 		"errors":     errs,
-		"warnings":   warnings, // 已入池但凭据没能落盘的号（新令牌只在内存里）
-	})
+		"warnings":   warnings, // 已入池但凭据没能落盘的号（新令牌只在内存里）/ skip 策略说明
+	}
+	if !dryRun {
+		resp["backup_id"] = backupID
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// importEntryView 预览清单里的单条账号。不含任何 token / refresh token。
+type importEntryView struct {
+	Index      int      `json:"index"`
+	Source     string   `json:"source"`
+	UID        string   `json:"uid,omitempty"`
+	Nickname   string   `json:"nickname,omitempty"`
+	Realm      string   `json:"realm,omitempty"`
+	Valid      bool     `json:"valid"`
+	Selected   bool     `json:"selected"`
+	Existing   bool     `json:"existing"`
+	Creates    bool     `json:"creates"`
+	Overwrites bool     `json:"overwrites"`
+	Warnings   []string `json:"warnings,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+// parseSelectedIndexes 解析 selectedIndexes（JSON 数组或逗号串）。缺省 = 全选；
+// 越界/非数字直接报错，不静默忽略——少导一个号比报错更难发现。
+func parseSelectedIndexes(raw string, total int) ([]bool, error) {
+	sel := make([]bool, total)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		for i := range sel {
+			sel[i] = true
+		}
+		return sel, nil
+	}
+	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]"))
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 || n >= total {
+			return nil, fmt.Errorf("selectedIndexes 里的 %q 不是有效索引（0-%d）", part, total-1)
+		}
+		sel[n] = true
+	}
+	return sel, nil
 }
 
 // importAcct 一个通过本地校验、待落盘的导入账号。
@@ -294,6 +452,9 @@ type importAcct struct {
 	src, uid string
 	realm    string
 	isNew    bool // 池里原先没有：导入后启动新号任务
+	// group / remark 随导出文件带来的管理标签（导出侧会写）。空 = 文件里没有，
+	// 覆盖已有账号时保持池里原值不动。
+	group, remark string
 }
 
 // importVerifyConcurrency 覆盖前求证（每号一次 refresh）的并发上限：串行时几百个已有号要等几十分钟，
@@ -595,36 +756,80 @@ func normalizeExpiresAtMillis(v int64) int64 {
 	return v
 }
 
+// exportAccount 导出文件里的单个账号（扁平对象，导入侧 decodeCockpitOne 直接吃）。
+// 字段顺序即 JSON 输出顺序，保持与旧版逐字节同形（story: 旧脚本按文本对比）。
+type exportAccount struct {
+	UID          string `json:"uid"`
+	Nickname     string `json:"nickname,omitempty"`
+	Domain       string `json:"domain,omitempty"`
+	Realm        string `json:"realm,omitempty"`
+	EnterpriseID string `json:"enterprise_id,omitempty"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresAt    int64  `json:"expires_at,omitempty"` // 秒（导入侧按 1e11 分界也认毫秒）
+	Group        string `json:"group,omitempty"`      // 面板分组标签（随包带走，跨实例迁移不丢）
+	Remark       string `json:"remark,omitempty"`     // 面板备注
+}
+
 // accountsExport 批量导出账号凭证。
 //
-//	GET /panel/api/accounts/export
+//	GET /panel/api/accounts/export[?uids=u1,u2][&format=json|zip]
 //
-// 输出 {"accounts":[{uid,nickname,domain,realm,enterprise_id,access_token,refresh_token,expires_at}]}，
-// 与导入同形——导出的文件直接喂给另一个实例的 /panel/api/import/cockpit 就能搬过去。
+// format=json（缺省）输出 {"accounts":[{uid,nickname,domain,realm,enterprise_id,
+// access_token,refresh_token,expires_at,group,remark}]}，与导入同形——导出的文件直接
+// 喂给另一个实例的 /panel/api/import/cockpit 就能搬过去。uids 缺省 = 全部；出现未知
+// uid 时整体 400，不静默少导（少导一个号比报错更难发现）。
+//
+// format=zip 每个号一个 workbuddy-001.json，外加 _manifest.tsv（file/uid/nickname/
+// realm/group/remark），适合按号分发或归档。
 //
 // 两个边界：
 //   - 这是**凭证转储**（含 refresh_token），只该发给可信的人；面板本身的 api_key 闸是唯一门槛。
-//   - 不含运行态（暂停 / 禁用 / 分组 / 备注）：那些在 state.json 与面板本机存储里，不跟着
-//     凭证走，所以导出再导入不会把「已被限流的号」一起带过去。
+//   - 不含运行态（暂停 / 禁用）：那些在 state.json 里，不跟着凭证走；group / remark
+//     是纯管理标签，跟着走是为了迁移后不用重新分拣。
 func (p *Panel) accountsExport(w http.ResponseWriter, r *http.Request) {
 	auths, err := auth.LoadDir(p.cfg.AuthDir)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取 auth_dir 失败："+err.Error())
 		return
 	}
-	type exportAcct struct {
-		UID          string `json:"uid"`
-		Nickname     string `json:"nickname,omitempty"`
-		Domain       string `json:"domain,omitempty"`
-		Realm        string `json:"realm,omitempty"`
-		EnterpriseID string `json:"enterprise_id,omitempty"`
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token,omitempty"`
-		ExpiresAt    int64  `json:"expires_at,omitempty"` // 秒（导入侧按 1e11 分界也认毫秒）
+
+	q := r.URL.Query()
+	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
+	if format == "" {
+		format = "json"
 	}
-	list := make([]exportAcct, 0, len(auths))
-	for _, a := range auths {
-		list = append(list, exportAcct{
+	if format != "json" && format != "zip" {
+		writeErr(w, http.StatusBadRequest, "format 只支持 json 或 zip")
+		return
+	}
+
+	want := parseUIDList(q["uids"])
+	chosen := auths
+	if len(want) > 0 {
+		byUID := make(map[string]*auth.Auth, len(auths))
+		for _, a := range auths {
+			byUID[a.UID] = a
+		}
+		chosen = make([]*auth.Auth, 0, len(want))
+		var missing []string
+		for _, uid := range want {
+			a, ok := byUID[uid]
+			if !ok {
+				missing = append(missing, uid)
+				continue
+			}
+			chosen = append(chosen, a)
+		}
+		if len(missing) > 0 {
+			writeErr(w, http.StatusBadRequest, "未知 uid: "+strings.Join(missing, ", ")+"（一个都不导出）")
+			return
+		}
+	}
+
+	list := make([]exportAccount, 0, len(chosen))
+	for _, a := range chosen {
+		item := exportAccount{
 			UID:          a.UID,
 			Nickname:     a.Nickname,
 			Domain:       a.DomainValue(),
@@ -633,10 +838,567 @@ func (p *Panel) accountsExport(w http.ResponseWriter, r *http.Request) {
 			AccessToken:  a.AccessTokenValue(),
 			RefreshToken: a.RefreshTokenValue(),
 			ExpiresAt:    a.ExpiresAt,
-		})
+		}
+		// Pool 可能是 nil（只做凭证文件的工具化用法），标签是锦上添花，取不到就算了。
+		if p.cfg.Pool != nil {
+			if st, ok := p.cfg.Pool.Status(a.UID); ok {
+				item.Group = st.Group
+				item.Remark = st.Remark
+			}
+		}
+		list = append(list, item)
 	}
 	// 按 uid 排序：导出的是给人对比/存档的文件，顺序得稳定。
 	sort.Slice(list, func(i, j int) bool { return list[i].UID < list[j].UID })
-	w.Header().Set("Content-Disposition", `attachment; filename="wb2api-accounts-`+cst.Now().Format("20060102-1504")+`.json"`)
+
+	stamp := cst.Now().Format("20060102-1504")
+	if format == "zip" {
+		entries := make([]transferEntry, 0, len(list)+1)
+		var manifest strings.Builder
+		manifest.WriteString("file	uid	nickname	realm	group	remark\n")
+		for i, item := range list {
+			name := fmt.Sprintf("workbuddy-%03d.json", i+1)
+			body, err := json.Marshal(item)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "encode account: "+err.Error())
+				return
+			}
+			entries = append(entries, transferEntry{name: name, data: body})
+			fmt.Fprintf(&manifest, "%s	%s	%s	%s	%s	%s\n",
+				name, tsvField(item.UID), tsvField(item.Nickname), tsvField(item.Realm),
+				tsvField(item.Group), tsvField(item.Remark))
+		}
+		entries = append(entries, transferEntry{name: "_manifest.tsv", data: []byte(manifest.String())})
+		data, err := buildTransferZip(entries)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "build zip: "+err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="wb2api-accounts-`+stamp+`.zip"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+		return
+	}
+
+	w.Header().Set("Content-Disposition", `attachment; filename="wb2api-accounts-`+stamp+`.json"`)
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": list})
+}
+
+// tsvField 把制表/换行替换成空格：_manifest.tsv 靠 	 切列，值里带分隔符会错行。
+func tsvField(s string) string {
+	return strings.NewReplacer("	", " ", "\r", " ", "\n", " ").Replace(s)
+}
+
+// parseUIDList 解析 uids 查询参数：重复参数与逗号串都认，去重并保序。
+func parseUIDList(values []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range values {
+		for _, part := range strings.Split(v, ",") {
+			uid := strings.TrimSpace(part)
+			if uid == "" || seen[uid] {
+				continue
+			}
+			seen[uid] = true
+			out = append(out, uid)
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// 账号搬运：ZIP 编解码 / 限额 / 批次备份与回滚
+// ---------------------------------------------------------------------------
+
+// 与上游 WB_TRANSFER_LIMITS 同口径。超限在解码阶段就拒绝，不先解到内存再判——
+// ZIP 的 UncompressedSize64 可以是谎报值，所以每条读取还要再过 io.LimitReader。
+const (
+	wbTransferInputBytes  = 4 << 20
+	wbTransferExpandedMax = 16 << 20
+	wbTransferJSONBytes   = 256 << 10
+	wbTransferEntriesMax  = 256
+	wbTransferAccountsMax = 128
+	wbTransferFilesMax    = 32
+
+	transferBackupListMax = 20
+)
+
+// wbTransferLimitsView 把限额透出给前端：超限提示要能说出是哪一道闸。
+func wbTransferLimitsView() map[string]int64 {
+	return map[string]int64{
+		"input_bytes": wbTransferInputBytes, "expanded_bytes": wbTransferExpandedMax,
+		"json_bytes": wbTransferJSONBytes, "entries": wbTransferEntriesMax,
+		"accounts": wbTransferAccountsMax, "files": wbTransferFilesMax,
+	}
+}
+
+// transferEntry 一份待解码的 JSON 文档；name 只用于报错与 ZIP 内文件名。
+type transferEntry struct {
+	name string
+	data []byte
+}
+
+// isZipBytes 判定 ZIP（不看扩展名：用户把 zip 改名为 .json 的情况真实存在）。
+func isZipBytes(raw []byte) bool {
+	return len(raw) >= 4 && bytes.Equal(raw[:4], []byte("PK\x03\x04"))
+}
+
+// readTransferFiles 把 multipart 的 file 字段解成 JSON 文档列表。
+// 总输入 / 单文件 / ZIP 条目数三道闸在这里；账号数上限在 importCockpit 里按解码结果判。
+func readTransferFiles(headers []*multipart.FileHeader) ([]transferEntry, error) {
+	if len(headers) > wbTransferFilesMax {
+		return nil, fmt.Errorf("一次最多导入 %d 个文件", wbTransferFilesMax)
+	}
+	var out []transferEntry
+	var total int64
+	for _, fh := range headers {
+		f, err := fh.Open()
+		if err != nil {
+			return nil, fmt.Errorf("打开 %s: %w", fh.Filename, err)
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, wbTransferInputBytes+1))
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%s: 读取失败: %w", fh.Filename, err)
+		}
+		if int64(len(raw)) > wbTransferInputBytes {
+			return nil, fmt.Errorf("%s: 单个文件超过 4 MiB", fh.Filename)
+		}
+		total += int64(len(raw))
+		if total > wbTransferInputBytes {
+			return nil, fmt.Errorf("导入文件总大小超过 4 MiB，请分批导入")
+		}
+		if isZipBytes(raw) || strings.EqualFold(filepath.Ext(fh.Filename), ".zip") {
+			list, err := readTransferArchive(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", fh.Filename, err)
+			}
+			for _, e := range list {
+				e.name = fh.Filename + ":" + e.name // 报错能指到「哪个压缩包里的哪个成员」
+				out = append(out, e)
+			}
+			continue
+		}
+		out = append(out, transferEntry{name: fh.Filename, data: raw})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("没有可导入的文件")
+	}
+	if len(out) > wbTransferEntriesMax {
+		return nil, fmt.Errorf("导入条目超过 %d 个", wbTransferEntriesMax)
+	}
+	return out, nil
+}
+
+// validTransferName 拒绝绝对路径、反斜杠、控制字符与 "."/".." 段。
+// 本仓从不把 ZIP 成员解到磁盘（只读进内存），这里仍按「会落盘」的标准收紧：
+// 报错文案与后续若有人加缓存落盘时都不至于变成路径穿越。
+func validTransferName(name string) bool {
+	if name == "" || len(name) > 240 || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\\\x00") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// readTransferArchive 在内存里解 ZIP。只接受 .json 成员；目录项跳过；
+// 符号链接直接拒绝（archive/zip 会把链接目标当内容读出，不能当账号 JSON 用）。
+func readTransferArchive(raw []byte) ([]transferEntry, error) {
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, fmt.Errorf("ZIP 格式不正确: %w", err)
+	}
+	if len(zr.File) == 0 {
+		return nil, fmt.Errorf("ZIP 是空的")
+	}
+	if len(zr.File) > wbTransferEntriesMax {
+		return nil, fmt.Errorf("ZIP 条目超过 %d 个", wbTransferEntriesMax)
+	}
+	seen := map[string]bool{}
+	var out []transferEntry
+	var expanded uint64
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s: 不接受符号链接", f.Name)
+		}
+		if !validTransferName(f.Name) {
+			return nil, fmt.Errorf("%s: ZIP 内路径不合法", f.Name)
+		}
+		key := strings.ToLower(f.Name)
+		if seen[key] {
+			return nil, fmt.Errorf("%s: ZIP 内有重名成员", f.Name)
+		}
+		seen[key] = true
+		if !strings.HasSuffix(key, ".json") {
+			continue // _manifest.tsv 等随包文件忽略
+		}
+		if f.UncompressedSize64 > wbTransferJSONBytes {
+			return nil, fmt.Errorf("%s: 单个 JSON 超过 256 KiB", f.Name)
+		}
+		expanded += f.UncompressedSize64
+		if expanded > wbTransferExpandedMax {
+			return nil, fmt.Errorf("ZIP 解包后超过 16 MiB")
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, fmt.Errorf("%s: 解压失败: %w", f.Name, err)
+		}
+		data, err := io.ReadAll(io.LimitReader(rc, wbTransferJSONBytes+1))
+		rc.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%s: 解压失败（CRC 或数据损坏）: %w", f.Name, err)
+		}
+		if len(data) > wbTransferJSONBytes {
+			return nil, fmt.Errorf("%s: 单个 JSON 超过 256 KiB", f.Name)
+		}
+		out = append(out, transferEntry{name: f.Name, data: data})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("ZIP 内没有 JSON 文件")
+	}
+	return out, nil
+}
+
+// buildTransferZip 只在内存里拼包，供导出使用。
+func buildTransferZip(entries []transferEntry) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		if !validTransferName(e.name) {
+			return nil, fmt.Errorf("导出文件名不合法: %q", e.name)
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Deflate, Modified: cst.Now()})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(e.data); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ---------------------------------------------------------------------------
+// 批次备份 / 回滚
+// ---------------------------------------------------------------------------
+
+var transferBackupIDRe = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{8}$`)
+
+type transferBackupManifest struct {
+	SchemaVersion int                   `json:"schema_version"`
+	ID            string                `json:"id"`
+	CreatedAt     string                `json:"created_at"`
+	Operation     string                `json:"operation"`
+	RolledBack    bool                  `json:"rolled_back,omitempty"`
+	RolledBackAt  string                `json:"rolled_back_at,omitempty"`
+	Entries       []transferBackupEntry `json:"entries"`
+}
+
+type transferBackupEntry struct {
+	UID     string `json:"uid"`
+	File    string `json:"file"` // 只有 basename，回滚时与 AuthDir 拼接
+	Existed bool   `json:"existed"`
+	Backup  string `json:"backup,omitempty"` // 备份目录内的 .bin 名
+
+	// 运行态快照：commit 里的 Revive 会清暂停/禁用，SetGroup/SetRemark 会改标签，
+	// 回滚要把这些一起还原。冷却剩余时间与熔断计数不还原（见「已知边界」）。
+	HadState       bool   `json:"had_state,omitempty"`
+	Paused         bool   `json:"paused,omitempty"`
+	Disabled       bool   `json:"disabled,omitempty"`
+	DisabledReason string `json:"disabled_reason,omitempty"`
+	Group          string `json:"group,omitempty"`
+	Remark         string `json:"remark,omitempty"`
+}
+
+// transferBackupItem 建备份前的单条账号快照（manifest 的输入）。
+type transferBackupItem struct {
+	UID            string
+	File           string
+	HadState       bool
+	Paused         bool
+	Disabled       bool
+	DisabledReason string
+	Group          string
+	Remark         string
+}
+
+// transferBackupRoot 默认与 auth_dir 同级。auth_dir 是相对路径（parent="."）、
+// 或直接挂在根上（parent="/"）时，同级目录会落到工作目录 / 根目录，退回
+// auth_dir 内的隐藏目录；LoadDir 只扫顶层 *.json，不会把子目录当账号。
+func (p *Panel) transferBackupRoot() string {
+	dir := filepath.Clean(p.cfg.AuthDir)
+	parent := filepath.Dir(dir)
+	if dir == "" || dir == "." || dir == string(filepath.Separator) || parent == "." || parent == dir || parent == string(filepath.Separator) {
+		return filepath.Join(dir, ".transfer-backups")
+	}
+	return filepath.Join(parent, "account-transfer-backups")
+}
+
+// transferBackupItemFor 拍一份写盘前的账号快照：文件只管 basename，
+// 运行态从池里取（池里没有 = 这是本次新建的号，回滚时删除）。
+func (p *Panel) transferBackupItemFor(ia importAcct) transferBackupItem {
+	it := transferBackupItem{UID: ia.uid, File: filepath.Base(ia.a.FilePath)}
+	if st, ok := p.cfg.Pool.Status(ia.uid); ok {
+		it.HadState = true
+		it.Paused = st.Paused
+		it.Disabled = st.Disabled
+		it.DisabledReason = st.DisabledReason
+		it.Group = st.Group
+		it.Remark = st.Remark
+	}
+	return it
+}
+
+// createTransferBackup 在建任何备份文件前不写账号；中途失败删掉半成品目录并返回错误，
+// 调用方据此中止整次导入（宁可不导，也不留「写了一半又没有原件」的状态）。
+func (p *Panel) createTransferBackup(op string, items []transferBackupItem) (*transferBackupManifest, error) {
+	if len(items) == 0 {
+		return nil, fmt.Errorf("没有需要备份的账号")
+	}
+	root := p.transferBackupRoot()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	var rnd [4]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, err
+	}
+	id := cst.Now().Format("20060102-150405") + "-" + hex.EncodeToString(rnd[:])
+	dir := filepath.Join(root, id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+
+	m := &transferBackupManifest{
+		SchemaVersion: 1, ID: id, CreatedAt: cst.Now().Format(time.RFC3339), Operation: op,
+	}
+	for i, it := range items {
+		if !validTransferName(it.File) || strings.Contains(it.File, "/") {
+			cleanup()
+			return nil, fmt.Errorf("uid=%s: 备份文件名不合法: %q", it.UID, it.File)
+		}
+		be := transferBackupEntry{
+			UID: it.UID, File: it.File,
+			HadState: it.HadState, Paused: it.Paused, Disabled: it.Disabled,
+			DisabledReason: it.DisabledReason, Group: it.Group, Remark: it.Remark,
+		}
+		src := filepath.Join(p.cfg.AuthDir, it.File)
+		raw, err := os.ReadFile(src)
+		switch {
+		case err == nil:
+			be.Existed = true
+			be.Backup = fmt.Sprintf("%03d.bin", i)
+			if err := safefile.Write(filepath.Join(dir, be.Backup), raw, 0o600); err != nil {
+				cleanup()
+				return nil, fmt.Errorf("uid=%s: 备份凭据失败: %w", it.UID, err)
+			}
+		case os.IsNotExist(err):
+			// 新号：没有原件可留
+		default:
+			// 同路径被目录占着（杂项 / 损坏的部署）时没有凭据可备份，
+			// 按「不存在」处理；其它读错误（权限等）仍然中止整批。
+			if fi, statErr := os.Stat(src); statErr == nil && fi.IsDir() {
+				break
+			}
+			cleanup()
+			return nil, fmt.Errorf("uid=%s: 读取原凭据失败: %w", it.UID, err)
+		}
+		m.Entries = append(m.Entries, be)
+	}
+	body, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := safefile.Write(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
+		cleanup()
+		return nil, err
+	}
+	return m, nil
+}
+
+// loadTransferBackup 读一个批次的 manifest。id 已经过格式校验，这里再挡一次
+// 目录穿越（regexy 只是第一道，拼接前仍按「只允许字母数字与短横线」判）。
+func (p *Panel) loadTransferBackup(id string) (*transferBackupManifest, string, error) {
+	if !transferBackupIDRe.MatchString(id) {
+		return nil, "", fmt.Errorf("invalid backup_id")
+	}
+	dir := filepath.Join(p.transferBackupRoot(), id)
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return nil, "", err
+	}
+	var m transferBackupManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, "", fmt.Errorf("备份清单损坏: %w", err)
+	}
+	if m.ID != id {
+		return nil, "", fmt.Errorf("备份清单与目录不一致")
+	}
+	return &m, dir, nil
+}
+
+// transferBackups 列出批次备份的元数据（永不返回备份内容）。
+//
+//	GET /panel/api/accounts/transfer/backups
+func (p *Panel) transferBackups(w http.ResponseWriter, r *http.Request) {
+	type row struct {
+		BackupID   string `json:"backup_id"`
+		Operation  string `json:"operation"`
+		CreatedAt  string `json:"created_at"`
+		Accounts   int    `json:"accounts"`
+		RolledBack bool   `json:"rolled_back"`
+	}
+	rows := make([]row, 0, transferBackupListMax)
+	ents, err := os.ReadDir(p.transferBackupRoot())
+	if err != nil && !os.IsNotExist(err) {
+		writeErr(w, http.StatusInternalServerError, "读取备份目录失败："+err.Error())
+		return
+	}
+	for _, ent := range ents {
+		if !ent.IsDir() || !transferBackupIDRe.MatchString(ent.Name()) {
+			continue
+		}
+		m, _, err := p.loadTransferBackup(ent.Name())
+		if err != nil {
+			continue
+		}
+		rows = append(rows, row{
+			BackupID: m.ID, Operation: m.Operation, CreatedAt: m.CreatedAt,
+			Accounts: len(m.Entries), RolledBack: m.RolledBack,
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].BackupID > rows[j].BackupID })
+	if len(rows) > transferBackupListMax {
+		rows = rows[:transferBackupListMax]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": rows})
+}
+
+// transferRollback 按 backup_id 把一批导入还原：凭据文件、池成员与分组/备注。
+//
+//	POST /panel/api/accounts/transfer/rollback  {"backup_id":"20261209-153012-1a2b3c4d"}
+//
+// 已知边界：暂停/禁用/分组/备注还原，冷却剩余时间与熔断计数不还原（那些是时间衰减量，
+// 按「回滚那一刻」重新起算不会比原来更差）；同一批次重复回滚返回 409。
+func (p *Panel) transferRollback(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BackupID string `json:"backup_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	id := strings.TrimSpace(req.BackupID)
+	if !transferBackupIDRe.MatchString(id) {
+		writeErr(w, http.StatusBadRequest, "backup_id 格式不正确")
+		return
+	}
+	m, dir, err := p.loadTransferBackup(id)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, http.StatusNotFound, "备份不存在："+id)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "读取备份失败："+err.Error())
+		return
+	}
+	if m.RolledBack {
+		writeErr(w, http.StatusConflict, "该批次已回滚过："+id)
+		return
+	}
+
+	restored, removed := 0, 0
+	var errs []string
+	for _, e := range m.Entries {
+		if !validImportUID(e.UID) || e.File != filepath.Base(e.File) || !validTransferName(e.File) {
+			errs = append(errs, fmt.Sprintf("%s: 备份条目字段不合法", e.UID))
+			continue
+		}
+		target := filepath.Join(p.cfg.AuthDir, e.File)
+		if !e.Existed {
+			// 本次新建的号：回滚 = 出池 + 删文件
+			if a := p.cfg.Pool.Remove(e.UID); a != nil && a.FilePath != "" {
+				target = a.FilePath
+			}
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Sprintf("%s: 删除凭据失败: %v", e.UID, err))
+				continue
+			}
+			removed++
+			continue
+		}
+		if e.Backup == "" || e.Backup != filepath.Base(e.Backup) || !validTransferName(e.Backup) {
+			errs = append(errs, fmt.Sprintf("%s: 备份文件名不合法", e.UID))
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Backup))
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: 读取备份失败: %v", e.UID, err))
+			continue
+		}
+		if err := safefile.Write(target, raw, 0o600); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: 还原凭据失败: %v", e.UID, err))
+			continue
+		}
+		a, err := auth.Parse(raw)
+		if err != nil {
+			// 文件已经还原成功，只是这次没法立刻回到内存池；下次 reload 会捡回来。
+			errs = append(errs, fmt.Sprintf("%s: 凭据文件已还原，但入库失败（下次 reload 会重试）: %v", e.UID, err))
+			restored++
+			continue
+		}
+		a.FilePath = target
+		p.cfg.Pool.Add(a)
+		// 运行态按备份快照还原：标签无论空不空都写回（备份里是空就说明原来是空）。
+		p.cfg.Pool.SetGroup(e.UID, e.Group)
+		p.cfg.Pool.SetRemark(e.UID, e.Remark)
+		if e.Paused {
+			p.cfg.Pool.Pause(e.UID)
+		} else {
+			p.cfg.Pool.Resume(e.UID)
+		}
+		if e.Disabled {
+			p.cfg.Pool.Disable(e.UID, e.DisabledReason)
+		} else {
+			p.cfg.Pool.ReviveDisabled(e.UID)
+		}
+		restored++
+	}
+
+	if len(errs) > 0 {
+		// 有失败就先不标记已回滚：修好（比如补文件权限）可以再打一次。
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "backup_id": id, "restored": restored, "removed": removed, "errors": errs,
+		})
+		return
+	}
+	m.RolledBack = true
+	m.RolledBackAt = cst.Now().Format(time.RFC3339)
+	if body, err := json.MarshalIndent(m, "", "  "); err == nil {
+		if err := safefile.Write(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
+			log.Printf("WARN: panel: 回滚 uid 批次 %s 已执行，但标记落盘失败: %v", id, err)
+		}
+	}
+	log.Printf("panel: transfer rollback backup=%s restored=%d removed=%d", id, restored, removed)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "backup_id": id, "restored": restored, "removed": removed,
+	})
 }
