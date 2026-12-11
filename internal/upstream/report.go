@@ -16,21 +16,53 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/session"
 )
 
 // reportPath 活跃上报通道（实测）。
 const reportPath = "/v2/report"
 
-// billingJSONRaw 同 billingJSON，另外把信封与**原始响应体**一并交回。
-// 为什么需要：daily-checkin 的成功回执是**平铺**的（没有 {code,msg,data} 信封），
-// 只交 env.Data 会拿到 null，积分数就丢了（见 checkin_receipt.go 头注释）。
-func (c *Client) billingJSONRaw(a *auth.Auth, method, path string, body any) (apiEnvelope, []byte, error) {
+// billingBases 返回一次 billing 调用的 base 候选：主域在前，CN 备用域按配置顺序在后。
+// global realm 不参与（其 base 由 BillingBaseGlobal / 账号 domain 决定，没有换域证据）；
+// 主域已在候选里出现过的（例如运维把 billing_base 指到 codebuddy.cn）不再重复试。
+func (c *Client) billingBases(a *auth.Auth) []string {
+	primary := c.billingBase(a)
+	if c.globalOn(a) || len(c.BillingFallbackCN) == 0 {
+		return []string{primary}
+	}
+	key := func(base string) string { return strings.TrimRight(strings.TrimSpace(base), "/") }
+	out := make([]string, 0, 1+len(c.BillingFallbackCN))
+	seen := map[string]bool{key(primary): true}
+	out = append(out, primary)
+	for _, b := range c.BillingFallbackCN {
+		b = key(b)
+		if b == "" || seen[b] {
+			continue
+		}
+		seen[b] = true
+		out = append(out, b)
+	}
+	return out
+}
+
+// isBillingUnauthorized 报告错误是否为「401 + 判 session 失效」——换域唯一认的形态。
+// 只认 ErrSessionDead：401 带 11140/14017 等业务码已被 Classify 归 ErrAccountFault，
+// 那是账号自己的判决，换域没有证据能改变它。
+func isBillingUnauthorized(err error) bool {
+	var ue *Error
+	return errors.As(err, &ue) && ue.Status == http.StatusUnauthorized && ue.Kind == ErrSessionDead
+}
+
+// billingJSONAt 向**指定** base 发一次 billing 请求（不换域、不换路径）。
+// 拆出来是为了换域：请求体是 io.Reader，只能用一次，每次尝试都得重新构造。
+func (c *Client) billingJSONAt(a *auth.Auth, base, method, path string, body any) (apiEnvelope, []byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -43,15 +75,45 @@ func (c *Client) billingJSONRaw(a *auth.Auth, method, path string, body any) (ap
 		// 等）Content-Length 恒为 2、body 是 `{}`，不是空 body。
 		rdr = strings.NewReader("{}")
 	}
-	req, err := http.NewRequest(method, c.billingBase(a)+path, rdr)
+	req, err := http.NewRequest(method, base+path, rdr)
 	if err != nil {
 		return apiEnvelope{}, nil, err
 	}
 	c.BillingHeaders(req, a)
+	// 换到备用域时把 X-Domain 改成**实际请求**的主机名：BillingHeaders 只在账号没写
+	// domain 时回落主域主机名，拿主域名去打备用域是自相矛盾的形态（真机发给谁就写谁）。
+	if base != c.billingBase(a) {
+		req.Header.Set("X-Domain", hostOf(base, ""))
+	}
 	return c.doJSONRaw(req, a)
 }
 
-// billingJSON 发 billing 域（billingBase，codebuddy.cn）请求并解信封；body 为 nil 时不带请求体。
+// billingJSONRaw 同 billingJSON，另外把信封与**原始响应体**一并交回。
+// 为什么需要：daily-checkin 的成功回执是**平铺**的（没有 {code,msg,data} 信封），
+// 只交 env.Data 会拿到 null，积分数就丢了（见 checkin_receipt.go 头注释）。
+//
+// 换域：主域 401（ErrSessionDead）时按 billingBases 顺序试下一个主机，命中即返回；
+// 其它错误立即返回，不做第二次尝试（避免把 5xx/限流也拖成多倍流量）。
+func (c *Client) billingJSONRaw(a *auth.Auth, method, path string, body any) (apiEnvelope, []byte, error) {
+	var (
+		env apiEnvelope
+		raw []byte
+		err error
+	)
+	bases := c.billingBases(a)
+	for i, base := range bases {
+		env, raw, err = c.billingJSONAt(a, base, method, path, body)
+		if err == nil || !isBillingUnauthorized(err) || i == len(bases)-1 {
+			return env, raw, err
+		}
+		log.Printf("WARN: [billing] acct=%s: %s 回 401，换域重试 %s",
+			logfmt.Label(a.UID, a.Nickname), hostOf(base, ""), hostOf(bases[i+1], ""))
+	}
+	return env, raw, err
+}
+
+// billingJSON 发 billing 域（billingBase，CN 默认 www.workbuddy.cn；401 时换
+// BillingFallbackCN）请求并解信封；body 为 nil 时不带请求体。
 // 与 travel.go 的 growthJSON 对称（growth 域走 chatBase + BillingHeaders；billing 域走 billingBase）。
 // report/checkin 等 billing 端点共用：请求头统一 BillingHeaders，信封与错误语义同 doJSON。
 func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.RawMessage, error) {

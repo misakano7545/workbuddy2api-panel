@@ -1282,6 +1282,9 @@ func applyCNChatBase(up *upstream.Client, cfg *Config) {
 	}
 	if cfg.CN.BillingBase != "" {
 		up.BillingBaseCN = cfg.CN.BillingBase
+		// 运维显式指定了 billing base（自建/反代）时关掉换域：备用域是官方站点，
+		// 不能让用户的 token 被发到没被选中的主机上。缺省（内置 base）时保留换域。
+		up.BillingFallbackCN = nil
 	}
 }
 
