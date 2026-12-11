@@ -187,6 +187,38 @@ func TestCORSLocalOriginGetsHeaders(t *testing.T) {
 	}
 }
 
+// TestCORSNullOriginRequiresAuthOrigin null / file:// / app:// 是浏览器唯一无法区分的
+// 来源：本机文件页与别人的沙箱 iframe 都发 "null"。网关没配 API Key（默认配置就是空）时
+// 回 CORS 头等于把不鉴权的网关交给任意网页，所以这三种只在启用鉴权后放行；三个
+// localhost 主机名不受影响（它们必须真在本机才能被浏览器认）。
+func TestCORSNullOriginRequiresAuthOrigin(t *testing.T) {
+	h := modelsAuthHandler(t, "") // 空 key = 不鉴权
+	for _, origin := range []string{"null", "file://", "file:///C:/app/index.html", "app://hermes"} {
+		t.Run("noauth/"+origin, func(t *testing.T) {
+			resetDynamicModelsCache()
+			req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			req.Header.Set("Origin", origin)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+				t.Fatalf("未鉴权时 %s 不该拿到 ACAO，got %q", origin, got)
+			}
+		})
+	}
+	for _, origin := range []string{"http://127.0.0.1:3000", "http://localhost:60788", "http://[::1]:5173"} {
+		t.Run("noauth/ok/"+origin, func(t *testing.T) {
+			resetDynamicModelsCache()
+			req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			req.Header.Set("Origin", origin)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+				t.Fatalf("未鉴权时本机 http 来源仍应放行：ACAO=%q want %q", got, origin)
+			}
+		})
+	}
+}
+
 // TestCORSPreflightLocalOriginNoAuth 预检不带凭据：本地来源 OPTIONS 必须 204。
 func TestCORSPreflightLocalOriginNoAuth(t *testing.T) {
 	h := modelsAuthHandler(t, "secret")
