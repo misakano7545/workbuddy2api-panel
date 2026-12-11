@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/ratelimit"
 )
 
 // mcpCall 发一条 JSON-RPC 消息（走完整的 Handler：路由 + 鉴权 + 分发）。
@@ -299,5 +300,111 @@ func TestMCPListModels(t *testing.T) {
 	notes, _ := sc["notes"].([]any)
 	if len(notes) == 0 {
 		t.Fatalf("应带计费/有效期说明：%v", sc)
+	}
+}
+
+// TestMCPCreditBalance 只读预检：与 /status.credits 同口径的汇总 + 逐号明细，
+// realm 可只查一个出口；非法 realm 属于参数写错 → -32602，不是工具业务失败。
+func TestMCPCreditBalance(t *testing.T) {
+	p := testPoolWith(
+		&auth.Auth{UID: "c1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"},
+		&auth.Auth{UID: "g1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"},
+	)
+	p.SetCredits("c1", 30, 100)
+	p.SetCredits("g1", 70, 200)
+	h := NewHandler(Config{Pool: p})
+
+	_, out := mcpCall(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_credit_balance","arguments":{}}}`)
+	result, _ := out["result"].(map[string]any)
+	if result["isError"] != false {
+		t.Fatalf("查余额不该失败：%v", out)
+	}
+	sc, _ := result["structuredContent"].(map[string]any)
+	if sc["realm"] != "all" {
+		t.Fatalf("省略 realm 应报 all，got %v", sc["realm"])
+	}
+	if sc["available"] != float64(100) || sc["quota"] != float64(300) {
+		t.Fatalf("汇总应 available=100 quota=300：%v", sc)
+	}
+	if accounts, _ := sc["accounts"].([]any); len(accounts) != 2 {
+		t.Fatalf("应逐号列出两个号：%v", sc["accounts"])
+	}
+
+	// realm=cn：只回国内号，明细里必须带 reserve_threshold（配置能否自证生效）。
+	_, out = mcpCall(t, h, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_credit_balance","arguments":{"realm":"cn"}}}`)
+	result, _ = out["result"].(map[string]any)
+	sc, _ = result["structuredContent"].(map[string]any)
+	if sc["available"] != float64(30) {
+		t.Fatalf("realm=cn 应只算国内号：%v", sc)
+	}
+	accounts, _ := sc["accounts"].([]any)
+	if len(accounts) != 1 {
+		t.Fatalf("realm=cn 应只有一个号：%v", accounts)
+	}
+	row, _ := accounts[0].(map[string]any)
+	if row["uid"] != "c1" {
+		t.Fatalf("uid=%v want c1", row["uid"])
+	}
+	if _, ok := row["reserve_threshold"]; !ok {
+		t.Fatalf("明细应带 reserve_threshold：%v", row)
+	}
+
+	// 非法 realm 是参数错误，不是「查不到余额」。
+	_, out = mcpCall(t, h, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_credit_balance","arguments":{"realm":"eu"}}}`)
+	errObj, _ := out["error"].(map[string]any)
+	if errObj["code"] != float64(-32602) {
+		t.Fatalf("非法 realm 应 -32602：%v", out)
+	}
+}
+
+// TestMCPModelRemaining 只读预检：模型余量投影本地窗口快照；model 过滤不分大小写；
+// 未注入 tracker 时报 isError 并明说「未启用」（空表会被读成额度用完）。
+func TestMCPModelRemaining(t *testing.T) {
+	pol := ratelimit.DefaultPolicy()
+	pol.Overrides = []ratelimit.ModelLimit{manLimit("cn", "model-a", 1000, ratelimit.OnHitDegrade)}
+	h, _ := newModelLimitHandler(t, pol)
+
+	_, out := mcpCall(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_model_remaining","arguments":{"realm":"cn","model":"MODEL-A"}}}`)
+	result, _ := out["result"].(map[string]any)
+	if result["isError"] != false {
+		t.Fatalf("查余量不该失败：%v", out)
+	}
+	sc, _ := result["structuredContent"].(map[string]any)
+	if sc["model_filter"] != "MODEL-A" {
+		t.Fatalf("应回显过滤串：%v", sc["model_filter"])
+	}
+	models, _ := sc["models"].([]any)
+	if len(models) != 1 {
+		t.Fatalf("model=MODEL-A 应匹配一行：%v", models)
+	}
+	m, _ := models[0].(map[string]any)
+	if m["model"] != "model-a" || m["full_name"] != "cn:model-a" {
+		t.Fatalf("投影的模型不对：%v", m)
+	}
+	if m["remaining_tokens"] != float64(998) {
+		t.Fatalf("remaining_tokens 应为 1000-2=998：%v", m)
+	}
+	if accounts, _ := m["accounts"].([]any); len(accounts) != 1 {
+		t.Fatalf("应带逐号明细：%v", m["accounts"])
+	}
+
+	// 未注入 tracker：明确说「未启用」，不能伪装成空表。
+	h2 := NewHandler(Config{Pool: imagePool()})
+	_, out = mcpCall(t, h2, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_model_remaining","arguments":{}}}`)
+	result, _ = out["result"].(map[string]any)
+	if result["isError"] != true {
+		t.Fatalf("未启用应标 isError：%v", result)
+	}
+	content, _ := result["content"].([]any)
+	txt, _ := content[0].(map[string]any)["text"].(string)
+	if !strings.Contains(txt, "未启用") {
+		t.Fatalf("文案应说明未启用：%q", txt)
+	}
+
+	// model 非字符串是参数错误。
+	_, out = mcpCall(t, h, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_model_remaining","arguments":{"model":1}}}`)
+	errObj, _ := out["error"].(map[string]any)
+	if errObj["code"] != float64(-32602) {
+		t.Fatalf("model 非字符串应 -32602：%v", out)
 	}
 }

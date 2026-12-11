@@ -178,6 +178,7 @@ func main() {
 	p.SetModelQuotaSkipPercent(cfg.Pool.ModelQuotaSkipPercent) // 模型 24h 窗口已用百分比阈值（0 = 关闭）
 	p.SetReserveCredits(*cfg.Pool.ReserveCredits)              // 保留积分：余额低于阈值停止接单（0 = 关闭，缺省 10）
 	p.SetReserveCreditsByRealm(cfg.Pool.ReserveCreditsByRealm)
+	p.SetReserveCreditsByUID(cfg.Pool.ReserveCreditsByUID) // 账号级覆盖（#68）：空表 = 不启用
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring, cfg.ExpiringSoonDur)
 	p.SetAccountPriority(cfg.Pool.AccountPriority) // 账号优先级/占比（issue #62）：空表 = 不启用
 	p.SetAccountShare(cfg.Pool.AccountShare)
@@ -1217,6 +1218,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetModelQuotaSkipPercent(newCfg.Pool.ModelQuotaSkipPercent) // 窗口百分比阈值热生效（0 = 关闭）
 	p.SetReserveCredits(*newCfg.Pool.ReserveCredits)              // 保留积分热生效（0 = 关闭，缺省 10）
 	p.SetReserveCreditsByRealm(newCfg.Pool.ReserveCreditsByRealm) // 按域覆盖热生效（issue #147）
+	p.SetReserveCreditsByUID(newCfg.Pool.ReserveCreditsByUID)     // 账号级覆盖热生效（#68）
 	p.SetAccountPriority(newCfg.Pool.AccountPriority)             // 账号优先级/占比热生效（issue #62）
 	p.SetAccountShare(newCfg.Pool.AccountShare)
 	p.SetStrategy(newCfg.Pool.SelectionStrategy) // 选号策略热生效

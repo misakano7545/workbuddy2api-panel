@@ -998,6 +998,30 @@ func TestReserveCreditsDefaultAndOff(t *testing.T) {
 	}
 }
 
+// TestReserveCreditsByUIDNormalized 账号级覆盖的归一化：0 保留、正值保留、
+// 负值与空键剔除（不钳 0）。
+func TestReserveCreditsByUIDNormalized(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "reserve_by_uid.json")
+	body := `{"pool":{"reserve_credits_by_uid":{"u1":0,"u2":25,"neg":-3," ":7}}}`
+	if err := os.WriteFile(fp, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(fp)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	got := c.Pool.ReserveCreditsByUID
+	if len(got) != 2 || got["u1"] != 0 || got["u2"] != 25 {
+		t.Fatalf("want {u1:0,u2:25}, got %v", got)
+	}
+	if _, ok := got["neg"]; ok {
+		t.Fatal("负值应剔除（不能钳 0）")
+	}
+	if _, ok := got[" "]; ok {
+		t.Fatal("空键应剔除")
+	}
+}
+
 // TestServerReadTimeout 入站读取上限（issue #100）：空值回落默认 300s；
 // "0" = 显式不限制（0 是合法值不回落）；负值 fail fast（静默钳 0 会把保护悄悄关掉）。
 func TestServerReadTimeout(t *testing.T) {

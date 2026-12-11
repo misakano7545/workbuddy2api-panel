@@ -75,3 +75,63 @@ func TestReserveFallbackControlNoReserve(t *testing.T) {
 		t.Fatal("对照组：reserve 关闭时兜底路径应把该冷却号交出来")
 	}
 }
+
+// TestReserveCreditsByUID 账号级覆盖（#68）：uid > 域 > 全局；0 = 该号允许用到 0；
+// 免费档豁免仍然先于阈值生效。
+func TestReserveCreditsByUID(t *testing.T) {
+	withNoPickGap(t)
+	p := New("")
+	p.SetCostExploreInterval(0)
+
+	cnFree := &auth.Auth{UID: "cn-free"}
+	auth.BackfillRealmFor(cnFree, "cn")
+	cnKeep := &auth.Auth{UID: "cn-keep"}
+	auth.BackfillRealmFor(cnKeep, "cn")
+	glDrain := &auth.Auth{UID: "gl-drain", Domain: "u.workbuddy.ai"}
+	glDrain.BackfillRealm()
+	p.Add(cnFree)
+	p.Add(cnKeep)
+	p.Add(glDrain)
+
+	p.SetCredits("cn-free", 1, 100)
+	p.SetCredits("cn-keep", 500, 1000)
+	p.SetCredits("gl-drain", 1, 100)
+
+	p.SetReserveCredits(1000)                                   // 全局：500/1 都会被拦
+	p.SetReserveCreditsByRealm(map[string]int64{"global": 800}) // global 域覆盖 800
+	p.SetReserveCreditsByUID(map[string]int64{"cn-free": 0, "gl-drain": 0})
+
+	for _, uid := range []string{"cn-free", "gl-drain"} {
+		st, _ := p.Status(uid)
+		if st.ReserveBlocked || st.ReserveThreshold != 0 {
+			t.Fatalf("%s 配了 0，应允许用到 0: %+v", uid, st)
+		}
+	}
+	if st, _ := p.Status("cn-keep"); !st.ReserveBlocked || st.ReserveThreshold != 1000 {
+		t.Fatalf("cn-keep 未配 uid，应回落全局 1000 并停牌: %+v", st)
+	}
+
+	// 账号级覆盖压过域覆盖：global 域 800、uid 900，余额 850——按域不拦，按 uid 拦。
+	p.SetCredits("gl-drain", 850, 1000)
+	p.SetReserveCreditsByUID(map[string]int64{"gl-drain": 900})
+	if st, _ := p.Status("gl-drain"); !st.ReserveBlocked || st.ReserveThreshold != 900 {
+		t.Fatalf("uid 900 应压过域 800（余额 850 停牌）: %+v", st)
+	}
+
+	// 免费档仍然豁免账号级阈值。
+	q := New("")
+	q.SetCostExploreInterval(0)
+	keep := &auth.Auth{UID: "keep"}
+	auth.BackfillRealmFor(keep, "cn")
+	q.Add(keep)
+	q.SetCredits("keep", 100, 1000)
+	q.SetReserveCredits(2000)
+	q.SetReserveCreditsByUID(map[string]int64{"keep": 2000})
+	q.SetModelRateOf(rates(map[string]map[string]string{"cn": {"hy3": "0.00", "paid-x": "1.62"}}))
+	if a := q.PickExcludingForRealm(nil, "paid-x", "cn"); a != nil {
+		t.Fatalf("付费模型应被账号级阈值拦下，got %+v", a)
+	}
+	if a := q.PickExcludingForRealm(nil, "hy3", "cn"); a == nil {
+		t.Fatal("免费档应豁免账号级阈值")
+	}
+}

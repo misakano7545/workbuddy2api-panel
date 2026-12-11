@@ -741,11 +741,12 @@ func (p *Pool) AllHardCreditForRealm(realm string) bool {
 // 「0 = 未知」同口径）——从未查过余额的账号不受影响，否则全新装机看起来整池不可用。
 // modelFree=true（请求模型是免费档）时恒 false：额度耗尽连 x0.00 免费档也会 429 14018，
 // 见底的号要把最后额度留给免费模型（保命模式付费/免费档分流，借鉴 swysgh/workbuddy2api）。
+// 阈值优先级：账号级覆盖 > 按域 > 全局（见 reserveThresholdFor）。
 func (p *Pool) reserveBlocked(e *entry, modelFree bool) bool {
 	if modelFree {
 		return false
 	}
-	t := p.reserveThreshold(e.a.Realm())
+	t := p.reserveThresholdFor(e)
 	return t > 0 && e.creditsTotal > 0 && e.credits <= t
 }
 
@@ -901,6 +902,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		// 到期判据 = 该模型的独立冷却 until 未过；条件满足才输出，随到期自然消失，
 		// 普通软冷却（无模型级表）/硬冷却不产生台账（零回归）。
 		ReserveBlocked:           p.reserveBlocked(e, false),
+		ReserveThreshold:         p.reserveThresholdFor(e),
 		RateLimitedModels:        p.rateLimitedModelsLocked(e, now),
 		Realm:                    e.a.Realm(),
 		Domain:                   e.a.Domain,

@@ -104,6 +104,10 @@ type Pool struct {
 	// reserveByRealm 按域覆盖 reserveCredits（issue #147；键 "cn"/"global"）。
 	// nil/空表 = 全部回落全局阈值。
 	reserveByRealm map[string]int64
+	// reserveByUID 账号级覆盖（uid → 阈值，0 = 该号允许用到 0；对应上游 #68）。
+	// 优先级 uid > reserveByRealm > reserveCredits；nil/空表 = 全部回落。
+	// 不落 state.json——config 是事实源，重启由 main 重新注入。
+	reserveByUID map[string]int64
 	// modelQuotaSkipPercent 上游 usage.quota 的「已用百分比」阈值（#305，0 = 关闭）。
 	// 达到阈值就把该 (账号, 模型) 停车到窗口重置时刻——比等 6004 撞墙早一步。
 	modelQuotaSkipPercent int
@@ -292,6 +296,24 @@ func (p *Pool) reserveThreshold(realm string) int64 {
 		return v
 	}
 	return p.reserveCredits
+}
+
+// SetReserveCreditsByUID 注入账号级保留积分覆盖（uid → 阈值）。
+// 0 是合法值（该号允许烧到 0，用于「指定号清仓、其他号留底」）；
+// 负值由 config 归一化剔除，等价于未配置。
+func (p *Pool) SetReserveCreditsByUID(m map[string]int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reserveByUID = m
+}
+
+// reserveThresholdFor 该账号实际生效的保留积分阈值：账号级覆盖 > 按域 > 全局。
+// 调用方须持锁。
+func (p *Pool) reserveThresholdFor(e *entry) int64 {
+	if v, ok := p.reserveByUID[e.a.UID]; ok {
+		return v
+	}
+	return p.reserveThreshold(e.a.Realm())
 }
 
 // SetPreferExpiring 注入最早到期优先路由开关与快过期窗口（main 从 config 解析后调用）。
