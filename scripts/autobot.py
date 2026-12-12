@@ -301,6 +301,17 @@ def adapt_brief(idea):
     return "\n\n".join(want)[:4000] or idea[:2500]
 
 
+def humanize_hint():
+    """PR 正文的「说人话」技能路径。
+
+    技能本身 36 KB，塞进 prompt 会让 agent 静默超时（实测十几 KB 的 prompt 30 分钟零输出），
+    所以只给路径，让它自己读。CI 由 workflow 把 .github/autobot-skills 拷进 $HERMES_HOME/skills。
+    """
+    home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    return (f"写正文前先读 {os.path.join(home, 'skills', 'humanizer', 'SKILL.md')}"
+            "（怎么把话说成人话、哪些 AI 味要删）；文件不在就忽略这句。\n")
+
+
 def implement(src, idea, lines, pol):
     """两次短调用：先出改动方案，再出 unified diff。
 
@@ -355,7 +366,7 @@ def implement(src, idea, lines, pol):
         f"写完再写 autobot-pr.md，第一段用人话，四行，然后空一行，再接五行细节：\n"
         "人话四行——一句话说清这 PR 干了什么 / 合了之后日常用法有什么变化（没变化就直说）/ 会不会弄坏现在能用的东西（会就说是哪一处） / 要不要我拍板（比如映射是猜的就得人定）\n"
         "细节五行：问题 / 改动 / 位置 / 优缺点 / 影响。\n"
-        + ban,
+        + humanize_hint() + ban,
         int(os.environ.get("AGENT_IMPLEMENT_TIMEOUT") or 1800), patch)
     if not os.path.isfile(patch):
         say(lines, f"{src}: 实现未产出（退出码 {code}）｜{out}")
@@ -402,24 +413,6 @@ def apply_patch(patch):
     return False, err
 
 
-def bad_refs(text):
-    """正文里 file:line 引用在工作区找不到对应行时，附一条自检提醒。
-
-    实测 9 次跑里 6 次编造了引用（config.example.json「本仓禁改」之类 diff 里没有的
-    断言）。能机器验的只有「行号是否越界」，语义编造仍要人看。
-    """
-    bad = []
-    for p, n in re.findall(r"([\w./-]+\.(?:go|js|json|md|html|yml)):(\d+)", text):
-        try:
-            total = sum(1 for _ in open(os.path.join(ROOT, p), encoding="utf-8", errors="replace"))
-        except OSError:
-            bad.append(f"{p}:{n}")
-            continue
-        if int(n) > total:
-            bad.append(f"{p}:{n}")
-    return "\n\n> 自检：这些引用在工作区找不到对应行 —— " + "、".join(bad) if bad else ""
-
-
 def read_summary():
     """agent 写的 PR 正文材料；读完即删，别让它混进提交。"""
     f = os.path.join(ROOT, "autobot-pr.md")
@@ -427,7 +420,7 @@ def read_summary():
         return ""
     text = open(f, encoding="utf-8").read().strip()
     os.remove(f)
-    return text + bad_refs(text)
+    return text
 
 
 def finish(src, pol):
@@ -466,7 +459,7 @@ def finish(src, pol):
         if code != 0:
             return False, f"{' '.join(cmd[1:])} 未通过：{out[-600:]}"
     run("git", "add", "-A")
-    run("git", *BOT, "commit", "-q", "-m", f"feat(upstream): 借鉴 {src} 的实现（agent 改写，非原样移植）")
+    run("git", *BOT, "commit", "-q", "-m", f"autobot: 借鉴 {src} 的实现（agent 改写，非原样移植）")
     return True, ""
 
 

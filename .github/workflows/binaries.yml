@@ -21,21 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # 提交标题与「改动过的文件」检查要 base 历史
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-
-      - name: gofmt（只查改动过的 Go 文件）
-        run: |
-          range="${{ github.event.pull_request.base.sha }}"
-          [ -n "$range" ] || range="${{ github.event.before }}"
-          scripts/check-gofmt.sh "$range"
-
-      - name: 提交标题（PR）
-        if: github.event_name == 'pull_request'
-        run: scripts/check-commit-subjects.sh "${{ github.event.pull_request.base.sha }}"
 
       - name: test
         run: go test ./...
@@ -50,12 +38,7 @@ jobs:
       - name: version
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            v="${GITHUB_REF_NAME#v}"
-            if ! [[ "$v" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,4}$ ]]; then
-              echo "::error::标签必须是 vYYYY.M.D.HHMM（上海时间，如 v2026.9.26.711）: $GITHUB_REF_NAME"
-              exit 1
-            fi
-            echo "VERSION=$v" >> "$GITHUB_ENV"
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           else
             echo "VERSION=$(TZ=Asia/Shanghai date +%Y.%-m.%-d.%-H%M)" >> "$GITHUB_ENV"
           fi

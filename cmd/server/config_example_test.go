@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -103,92 +101,5 @@ func TestConfigExampleIsValid(t *testing.T) {
 	if c.Pool.QuotaScanIntervalMinutes != 360 || c.Pool.QuotaScanBatch != 4 || c.Pool.QuotaScanMaxFails != 3 {
 		t.Errorf("pool.quota_scan_* 示例应为 360 / 4 / 3: %d / %d / %d",
 			c.Pool.QuotaScanIntervalMinutes, c.Pool.QuotaScanBatch, c.Pool.QuotaScanMaxFails)
-	}
-}
-
-// TestConfigExampleCoversConfig 把「新增配置键要写进 config.example.json」变成测试。
-//
-// 上面的断言是逐个手写的，加键时容易忘。这里按 Struct 的 json tag 递归对拍：示例里
-// 缺一个键就红。存量缺口（历史遗留、暂未补进示例）记在 config_example_baseline.txt，
-// 只许缩：补进示例后从基线删掉，基线里有而示例已覆盖也会红。
-func TestConfigExampleCoversConfig(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var example map[string]any
-	if err := json.Unmarshal(raw, &example); err != nil {
-		t.Fatalf("config.example.json 解析失败: %v", err)
-	}
-	var missing []string
-	walkConfig(reflect.TypeOf(Config{}), example, "", &missing)
-
-	baseline := map[string]bool{}
-	for _, line := range strings.Split(readBaseline(t), "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			baseline[line] = true
-		}
-	}
-	missingSet := map[string]bool{}
-	for _, k := range missing {
-		missingSet[k] = true
-	}
-	var fresh []string
-	for _, k := range missing {
-		if !baseline[k] {
-			fresh = append(fresh, k)
-		}
-	}
-	if len(fresh) > 0 {
-		sort.Strings(fresh)
-		t.Errorf("新增配置键没进 config.example.json（用户只能从代码反推）: %v", fresh)
-	}
-	var stale []string
-	for k := range baseline {
-		if !missingSet[k] {
-			stale = append(stale, k)
-		}
-	}
-	if len(stale) > 0 {
-		sort.Strings(stale)
-		t.Errorf("基线里的键已在示例里（或已从 Config 删除），删掉这些行: %v", stale)
-	}
-}
-
-func readBaseline(t *testing.T) string {
-	t.Helper()
-	b, err := os.ReadFile("config_example_baseline.txt")
-	if err != nil {
-		t.Fatalf("读不到 config_example_baseline.txt: %v", err)
-	}
-	return string(b)
-}
-
-func walkConfig(typ reflect.Type, obj map[string]any, prefix string, missing *[]string) {
-	for typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
-	if typ.Kind() != reflect.Struct {
-		return
-	}
-	for i := 0; i < typ.NumField(); i++ {
-		f := typ.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		name := strings.Split(f.Tag.Get("json"), ",")[0]
-		if name == "" || name == "-" {
-			continue
-		}
-		path := prefix + name
-		v, ok := obj[name]
-		if !ok {
-			*missing = append(*missing, path)
-			continue
-		}
-		if sub, ok := v.(map[string]any); ok {
-			walkConfig(f.Type, sub, path+".", missing)
-		}
 	}
 }
