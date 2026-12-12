@@ -176,12 +176,19 @@ def run():
         for rep in range(1, PREREG["reps_per_condition"] + 1):
             wd, home = blobs(cond, d["prepare"]["shas"][cond])
             env = dict(os.environ, HERMES_HOME=home, HERMES_YOLO_MODE="1")
+            gw = subprocess.Popen(["hermes", "gateway", "run", "--quiet"], cwd=wd, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+            for _ in range(120):
+                if os.path.exists(os.path.join(home, "gateway.sock")):
+                    break
+                time.sleep(1)
             t0 = time.time()
             try:
                 p = subprocess.run(["hermes", "-z", prompt_for(cond, home),
                                     "-t", "file,terminal", "--yolo", "--accept-hooks"],
                                    cwd=wd, env=env, stdin=subprocess.DEVNULL,
-                                   capture_output=True, text=True, timeout=900)
+                                   capture_output=True, text=True, timeout=600)
                 out = (p.stdout + p.stderr)[-2000:]
             except subprocess.TimeoutExpired as e:
                 out = f"TIMEOUT {e}"
@@ -189,7 +196,10 @@ def run():
             prf = os.path.join(wd, "autobot-pr.md")
             body = open(prf, encoding="utf-8").read().strip() if os.path.isfile(prf) else ""
             stats = session_stats(home)
-            kill_gateway(home)
+            try:
+                os.killpg(gw.pid, 9)
+            except ProcessLookupError:
+                pass
             d["runs"].append({"cond": cond, "rep": rep, "sha": d["prepare"]["shas"][cond],
                               "seconds": secs, "body": body, "session": stats,
                               "log_tail": out[-500:]})
