@@ -64,9 +64,12 @@ var transportHeader = map[string]bool{
 // 硬比，每次跟版都得动门禁，等于自己给自己放水。抹掉号码后，UA 少一段、品牌变了、
 // x-ide-version 消失照样会红。
 //
-// 只放开这两个头：x-stainless-package-version / x-stainless-runtime-version 这类不随
+// x-client-version 同属这一族（值就是 clientVersion(a)，可被 upstream.client_version
+// 覆盖）；它的**具体值**由 client_identity 测试逐字钉住，这里只抹号不改覆盖。
+//
+// 只放开这三个头：x-stainless-package-version / x-stainless-runtime-version 这类不随
 // 配置走的版本号必须仍逐字钉住，所以不能对所有头一律抹版本号。
-var versionedHeader = map[string]bool{"user-agent": true, "x-ide-version": true}
+var versionedHeader = map[string]bool{"user-agent": true, "x-ide-version": true, "x-client-version": true}
 
 // verPat 三段式版本号（5.9.3 / 2.165.0）。
 var verPat = regexp.MustCompile(`\d+\.\d+\.\d+`)
