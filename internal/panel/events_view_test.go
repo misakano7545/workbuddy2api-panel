@@ -30,13 +30,16 @@ const s = src.indexOf('async function loadEvents() {');
 const e = src.indexOf('\n}\n', src.indexOf('function deriveEventExecutor(ua) {'));
 if (s < 0 || e < 0) throw new Error('events view block not found');
 const body = src.slice(s, e + 3);
+const escStart = src.indexOf('function esc(s) {');
+const escEnd = src.indexOf('\n}\n', escStart);
+if (escStart < 0 || escEnd < 0) throw new Error('esc function not found');
+const escapeBody = src.slice(escStart, escEnd + 3);
 
 function makeCtx(apiImpl) {
   const els = {};
   const el = (k) => (els[k] = els[k] || { textContent: '', value: '', innerHTML: '' });
   const ctx = {
     rawEventsData: [],
-    esc: (x) => String(x == null ? '' : x),
     remarkLabel: x => x,
     $: el,
     setHTML: (node, html) => { node.innerHTML = html; },
@@ -44,7 +47,7 @@ function makeCtx(apiImpl) {
     renderEventTable: undefined,
   };
   vm.createContext(ctx);
-  vm.runInContext('let rawEventsData = []; let eventRows = [];\n' + body +
+  vm.runInContext(escapeBody + '\nlet rawEventsData = []; let eventRows = [];\n' + body +
     '\nthis.populate = populateEventFilterOptions; this.render = renderEventTable;' +
     ' this.load = loadEvents; this.get = () => rawEventsData;', ctx);
   return { ctx, els, el };
@@ -98,6 +101,24 @@ async function run() {
   out.gwEffort = html.indexOf('-→max') >= 0;                // 客户端没发，网关补的默认档
   out.rwEffort = html.indexOf('max→high') >= 0;             // 客户端 max，实际发 high
   out.realmTag = html.indexOf('realm-tag">国际版') >= 0;    // 落域可见（issue #320）
+  // 复用真实 esc，验证归属地在原 IP 单元格内展示、空值不占第二行且文本不可注入 HTML。
+  const d = makeCtx(async () => ({ entries: [
+    { client_ip: '114.247.88.29', client_ip_location: '中国·北京市' },
+    { client_ip: '192.168.1.1', client_ip_location: '' },
+    {},
+    { client_ip: '<img src=x onerror=alert(1)>', client_ip_location: '<img src=x onerror="alert(1)">&\'' }
+  ] }));
+  await d.ctx.load();
+  const ipCells = d.el('eventTableBody').innerHTML.match(/<td><code class="ip-mono">[\s\S]*?<\/td>/g) || [];
+  const wantCells = [
+    '<td><code class="ip-mono">114.247.88.29</code><div class="metric-sub">中国·北京市</div></td>',
+    '<td><code class="ip-mono">192.168.1.1</code></td>',
+    '<td><code class="ip-mono">-</code></td>',
+    '<td><code class="ip-mono">&lt;img src=x onerror=alert(1)&gt;</code><div class="metric-sub">&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&amp;&#39;</div></td>'
+  ];
+  if (JSON.stringify(ipCells) !== JSON.stringify(wantCells)) {
+    throw new Error('unexpected IP cells: ' + JSON.stringify(ipCells));
+  }
   process.stdout.write(JSON.stringify(out));
 }
 run().catch(e => { console.error(e); process.exit(1); });`
