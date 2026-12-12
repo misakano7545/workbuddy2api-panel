@@ -7,6 +7,8 @@
   python3 scripts/agent-context/ablate.py report    # 按预注册规则给结论
 
 结果全部落在 scripts/agent-context/eval-results.json；prereg.json 先于运行提交。
+本仓库当前 HEAD 已按结论删掉 humanizer 与 autobot-memories，所以 prepare 只能在
+`43de4dee6` 之前的提交上重跑；分支 eval/agents-{a,b,c} 保留了当时的树。
 """
 import json
 import os
