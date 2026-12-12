@@ -2,7 +2,7 @@
 // 三头的 realm 口径：**两侧都发**，只有 X-Client-Product 段分叉
 // （国内 `WorkBuddy` / 国际 `workbuddy-ai`）。
 //
-// 为什么必须有这条测试：两侧分发包不同（CN 5.11.3 / GL 5.11.7），但**同一个注入器**
+// 为什么必须有这条测试：两侧分发包不同（CN 5.12.3 / GL 5.12.4），但**同一个注入器**
 // 对两条链路都生效；唯一随 realm 变的是产品段。一旦有人把产品段写死成驼峰，国际链路
 // 就会发出官方从不用的 `WorkBuddy`（真机自报 `workbuddy-ai`）。
 // 一旦有人把注入挪进 realm 无关的公共路径，国际链路就会多出一层官方没有的指纹，
@@ -94,8 +94,8 @@ func TestClientIdentityRealmIsolation(t *testing.T) {
 					t.Errorf("%s 国际版缺 %s", b.name, h)
 				}
 			}
-			if got := gl.Header.Get("X-Client-Version"); got != "5.11.7" {
-				t.Errorf("国际版 X-Client-Version=%q want 5.11.7", got)
+			if got := gl.Header.Get("X-Client-Version"); got != "5.12.4" {
+				t.Errorf("国际版 X-Client-Version=%q want 5.12.4", got)
 			}
 			if got := gl.Header.Get("X-Client-Platform"); got != "windows" {
 				t.Errorf("国际版 X-Client-Platform=%q want windows", got)
@@ -120,7 +120,7 @@ func TestClientIdentityNilAuth(t *testing.T) {
 }
 
 // TestClientIdentityFollowsOverride 三个头随 config 的 client_version 覆盖一起走，
-// 不允许留一个「头里报 5.11.3、UA 里报别的」的错位版本。
+// 不允许留一个「头里报 5.12.3、UA 里报别的」的错位版本。
 func TestClientIdentityFollowsOverride(t *testing.T) {
 	c := New()
 	c.ClientVersion = "5.9.3"

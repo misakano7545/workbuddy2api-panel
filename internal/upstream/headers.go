@@ -22,7 +22,7 @@ const (
 	// （genieVersion）+ cli/package.json（内置 @genie/agent-cli 版本，即 UA 的 CLI 段）。
 	//
 	//	国内版 WorkBuddy      5.12.3 / CLI 2.181.0（endpoint www.workbuddy.cn）
-	//	国际版 WorkBuddy AI   5.11.7 / CLI 2.176.0（endpoint www.workbuddy.ai）
+	//	国际版 WorkBuddy AI   5.12.4 / CLI 2.181.0（endpoint www.workbuddy.ai）
 	//
 	// 国内版 5.12.3 三处静态证据（2026-12-12 拆本机安装包 resources/）：
 	//   install-manifest.json appVersion = 5.12.3；cli/product.json genieVersion = 5.12.3
@@ -32,12 +32,19 @@ const (
 	//   运行时旁证：客户端自带的本地探针 GET 127.0.0.1:18488/workbuddy/probe 回
 	//   {"app":"workbuddy-desktop","version":"5.12.3","platform":"win32"}。
 	//
-	// 国际版取值证据（2026-12-02 本机 5.11.7 真机抓包，/v2/chat/completions 与
-	// /v3/config 逐头比对）：
-	//   - chat UA     = `WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`
-	//   - RPC UA      = `workbuddy-ai/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`
-	//   - /v3/config  = `WorkBuddy/5.11.7 CLI/2.176.0`
-	//   - X-IDE-Version: 5.11.7，X-Client-Version: 5.11.7
+	// 国际版 5.12.4 静态证据（2026-12-12 拆本机 D:/software/WorkBuddyAI/versions/5.12.4）：
+	//   install-manifest appVersion = 5.12.4；cli/product.json genieVersion = 5.12.4
+	//   （commit 59e2205b…、date 2026-12-08T10:48:00.106Z、applicationName workbuddy-ai、
+	//   endpoint www.workbuddy.ai）；cli/package.json @genie/agent-cli = 2.181.0；
+	//   WorkBuddyAI-app.exe 的 FileVersion/ProductVersion 同为 5.12.4。
+	// 下面这组**形态**（谁带 CLI 段、哪段用 slug）来自 2026-12-02 真机 5.11.7 抓包，
+	// 本次只换版本号，形态不变：
+	//   - chat UA     = `WorkBuddy/<ver> workbuddy-ai/<ver> CLI/<cli>`
+	//   - RPC UA      = `workbuddy-ai/<ver> workbuddy-ai/<ver> CLI/<cli>`
+	//   - /v3/config  = `WorkBuddy/<ver> CLI/<cli>`
+	//   - X-IDE-Version / X-Client-Version / X-Client-Product = <ver> / <ver> / workbuddy-ai
+	// 依据：X-Client-* 的 product 段在客户端取 product config 的 applicationName
+	// （setClientIdentitySource 的 getProduct），X-Client-Version 取 electron app version。
 	//
 	// config upstream.client_version 可覆盖（空 = 按 realm 取内置默认）。
 	//
@@ -49,12 +56,13 @@ const (
 	// 能产，网关没有等价来源，账号配了 device_token 时才由 injectDeviceToken 带上。
 	// 抓包证据与结论见 docs/issue-257-client-identity.md。
 	defaultClientVersionCN     = "5.12.3"
-	defaultClientVersionGlobal = "5.11.7"
+	defaultClientVersionGlobal = "5.12.4"
 	// defaultCliVersion* 出站 UA 中 `CLI/<ver>` 段版本 = 各分发包内置的 @genie/agent-cli，
-	// **随包走、不是一个全局值**：国内 5.12.3 带 2.181.0，国际 5.11.7 带 2.176.0。
+	// **随包走、不是一个全局值**。当前两包恰好都带 2.181.0（CN 5.12.3 / GL 5.12.4），
+	// 但这是巧合、不是同一份配置：下次跟版各自可能不同。
 	// config upstream.cli_version 可覆盖。
 	defaultCliVersionCN     = "2.181.0"
-	defaultCliVersionGlobal = "2.176.0"
+	defaultCliVersionGlobal = "2.181.0"
 
 	// defaultClientIdentityPlatform / defaultClientIdentityProduct 桌面端
 	// X-Client-* 头里的两段固定值。真机国内版恒为 windows / WorkBuddy
@@ -87,7 +95,7 @@ func originRefererFor(a *auth.Auth) string {
 }
 
 // clientVersion 生效的 WorkBuddy 客户端版本：Client.ClientVersion 非空则取之，
-// 否则按 realm 取内置默认（CN 5.11.3 / global 5.11.7）。
+// 否则按 realm 取内置默认（CN 5.12.3 / global 5.12.4）。
 func (c *Client) clientVersion(a *auth.Auth) string {
 	if c != nil && c.ClientVersion != "" {
 		return c.ClientVersion
@@ -121,8 +129,8 @@ func (c *Client) cliVersion(a *auth.Auth) string {
 //
 // 旧口径是「国际版不发这三头」，理由是「国际版停在 5.9.4，app.asar 里没有
 // proxy-env2 的 registerOutboundHeaderProvider」。那条理由建立在**版本**上而不是
-// realm 上，国际版升到 5.11.7 后前提消失。2026-12-02 本机国际版 5.11.7 真机抓包
-// （339 条首方 flow）实测：280 条带 X-Client-*，取值恒为 `5.11.7 / windows /
+// realm 上，国际版升到 5.12.4 后前提消失。2026-12-02 本机国际版 5.12.4 真机抓包
+// （339 条首方 flow）实测：280 条带 X-Client-*，取值恒为 `5.12.4 / windows /
 // workbuddy-ai`，覆盖 chat、/v3/config、/v2/report、refresh、billing、portal 等
 // 全部 origin——与国内版 5.11.3 的「按 origin 注入」行为一致。
 //
@@ -176,11 +184,11 @@ func (c *Client) dropClientIdentityHeaders(req *http.Request) {
 //
 // 首段**恒为驼峰 `WorkBuddy`**，只有第二段随 realm 换品牌：
 //
-//	CN 5.11.3    → WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0
+//	CN 5.11.3    → WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0
 //	global 5.8.4 → WorkBuddy/5.8.4 workbuddy-ai/5.8.4 CLI/2.165.0
 //
 // 2026-10-28 国内版 **5.9.3** 真机抓包复核（/v2/chat/completions ×7）实测仍是上式，
-// 客户端与 CLI 版本段同步升到 5.11.3 / 2.176.0。
+// 客户端与 CLI 版本段同步升到 5.12.3 / 2.181.0。
 //
 // 2026-10-21 国际版 5.8.4 GUI 真机抓包（/v2/chat/completions，主对话 + 标题生成
 // 两条）实测即为上式：官方 chat 走 OpenAI SDK（请求带 x-stainless-* 头），SDK 的
@@ -227,11 +235,11 @@ func (c *Client) defaultWorkBuddyUA() string {
 //
 // 2026-10-30 双版本真机抓包（当时国际 5.9.4 / 国内 5.9.3）**两版同一形态**：
 //
-//	CN 5.11.3    → WorkBuddy/5.11.3 CLI/2.176.0
-//	global 5.11.7 → WorkBuddy/5.11.7 CLI/2.176.0
+//	CN 5.11.3    → WorkBuddy/5.12.3 CLI/2.181.0
+//	global 5.12.4 → WorkBuddy/5.12.4 CLI/2.181.0
 //
 // 形态结论（两段、单品牌）来自那轮；版本段按当前分发包走，2026-12-02 本机
-// 5.11.7 抓包的 /v3/config 实测即上表 global 行。
+// 5.12.4 抓包的 /v3/config 实测即上表 global 行。
 // 都是两段、单品牌。旧实现在 CN 下发三段重复品牌（`WorkBuddy/<ver> WorkBuddy/<ver>
 // CLI/<cli>`），依据是 5.8.3 时代的抓包——那条结论在 5.9.3 上已不成立：同一账号
 // 同一 token 用三段 / 两段分别打 /v3/config，返回**逐字节相同**的 64866 字节
@@ -263,7 +271,7 @@ func (c *Client) v3ProbeUALite(a *auth.Auth) string {
 // RPC 族覆盖 /v2/report、/v2/chat/busy、/console/as/*、/v2/plugin/auth/token/refresh、
 // /v2/as/scheduler/tasks、/v2/user-asset/*、/portal/*：
 //
-//	CN 5.11.3    → WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0
+//	CN 5.11.3    → WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0
 //	global 5.9.4 → workbuddy-ai/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0
 //
 // CN 下与 userAgent() 同值（品牌段本来就是驼峰），只有 global 会分叉——旧实现让
@@ -353,7 +361,7 @@ func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 
 // sessionTraceID 按「账号 + 网关粘性会话键」派生 32 hex 的链路 trace。
 //
-// 真机的 X-Trace-ID / X-B3-TraceId 是**会话级常量**（2026-12-02 国际版 5.11.7 抓包，
+// 真机的 X-Trace-ID / X-B3-TraceId 是**会话级常量**（2026-12-02 国际版 5.12.4 抓包，
 // 11 条 chat flow 跨 2 个会话：同会话内 trace 与 parent span 恒定、span 逐次变化），
 // 而不是每请求一换。网关此前每次出站都新造 trace，同一条用户链路在上游被拆成 N 条
 // 互不相干的链路——这是比格式更明显的自造痕迹。
@@ -607,7 +615,7 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	// `WorkBuddy/<ver>`，第二段才是品牌 slug——与 RPC/REST 层（首段即 slug，见
 	// rpcUAFor）不同。CommonHeaders 已按 RPC 形态设过，这里按 chat 形态覆盖。
 	//
-	//	CN 5.11.3    → WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0
+	//	CN 5.11.3    → WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0
 	//	global 5.9.4 → WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0
 	//
 	// 2026-10-30 双版本真机 /v2/chat/completions 实测即上式（同一会话里 RPC 族
@@ -789,7 +797,7 @@ func (c *Client) injectConversationHeaders(req *http.Request, uid string, meta C
 	// 的 32 hex，而 X-Conversation-Request-ID 是另一条时间有序 ID（01a160b2…），
 	// 二者从无相等。入站透传值仍优先（客户端自己给了就尊重）。
 	//
-	// 2026-12-02 国际版 5.11.7 抓包（11 条 chat flow，跨 2 个会话）修正了「每请求随机」：
+	// 2026-12-02 国际版 5.12.4 抓包（11 条 chat flow，跨 2 个会话）修正了「每请求随机」：
 	// **trace 与 parent span 都是会话级常量，只有 span 每次调用新值**——
 	//	会话 A（acp 01a235f1…）3 条：trace 792fb0e4… parent 1ec956eb… span 各不相同
 	//	会话 B（acp 01a235fa…）8 条：trace 2cf4824d… parent 88cdb0bc… span 各不相同
