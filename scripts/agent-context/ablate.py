@@ -18,6 +18,8 @@ import subprocess
 import sys
 import time
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 WORK = "/tmp/agents-eval"
@@ -76,6 +78,27 @@ def prepare():
     print(json.dumps(d["prepare"], ensure_ascii=False, indent=1))
 
 
+def write_config(home):
+    """只留跑任务必需的配置：MCP/插件/网关都会多占进程与内存，消融不需要。
+
+    本机只剩约 300MB 可用；带全套 MCP 的 hermes 会 can't start new thread。
+    """
+    src = yaml.safe_load(open(os.path.join(os.path.expanduser("~/.hermes"), "config.yaml"),
+                              encoding="utf-8"))
+    cfg = {
+        "model": src["model"],
+        "providers": src["providers"],
+        "custom_providers": src["custom_providers"],
+        "approvals": {"mode": "off"},
+        "mcp_servers": {},
+        "plugins": {"enabled": []},
+    }
+    p = os.path.join(home, "config.yaml")
+    yaml.safe_dump(cfg, open(p, "w", encoding="utf-8"), allow_unicode=True)
+    os.chmod(p, 0o600)
+    shutil.copy(os.path.join(os.path.expanduser("~/.hermes"), "auth.json"), home)
+
+
 def blobs(cond, sha):
     d = os.path.join(WORK, "w", f"{cond}")
     shutil.rmtree(d, ignore_errors=True)
@@ -88,10 +111,7 @@ def blobs(cond, sha):
     home = os.path.join(WORK, "h", f"{cond}-run")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    for f in ("config.yaml", "auth.json"):
-        src = os.path.join(os.path.expanduser("~/.hermes"), f)
-        if os.path.isfile(src):
-            shutil.copy(src, home)
+    write_config(home)
     os.symlink(os.path.expanduser("~/.hermes/installs"), os.path.join(home, "installs"))
     mem_src = os.path.join(ROOT, ".github/autobot-memories")
     if cond in ("A", "B"):
@@ -146,7 +166,8 @@ def run():
             env = dict(os.environ, HERMES_HOME=home, HERMES_YOLO_MODE="1")
             t0 = time.time()
             try:
-                p = subprocess.run(["hermes", "-z", prompt_for(cond, home), "--yolo", "--accept-hooks"],
+                p = subprocess.run(["hermes", "-z", prompt_for(cond, home),
+                                    "-t", "file,terminal", "--yolo", "--accept-hooks"],
                                    cwd=wd, env=env, stdin=subprocess.DEVNULL,
                                    capture_output=True, text=True, timeout=900)
                 out = (p.stdout + p.stderr)[-2000:]
@@ -182,7 +203,7 @@ JUDGE_RUBRIC = """你是独立评审。下面给你一个真实改动的 diff，
 
 def judge_one(idx, diff, body, home, wd):
     p = subprocess.run(["hermes", "-z", JUDGE_RUBRIC % (diff, body), "-m", PREREG["judge"]["model"],
-                        "--yolo", "--accept-hooks"], cwd=wd,
+                        "-t", "file", "--yolo", "--accept-hooks"], cwd=wd,
                        env=dict(os.environ, HERMES_HOME=home, HERMES_YOLO_MODE="1"),
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
     txt = p.stdout + p.stderr
@@ -205,8 +226,7 @@ def judge():
     jhome = os.path.join(WORK, "h", "judge")
     shutil.rmtree(jhome, ignore_errors=True)
     os.makedirs(jhome)
-    for f in ("config.yaml", "auth.json"):
-        shutil.copy(os.path.join(os.path.expanduser("~/.hermes"), f), jhome)
+    write_config(jhome)
     os.symlink(os.path.expanduser("~/.hermes/installs"), os.path.join(jhome, "installs"))
     wd = os.path.join(WORK, "judge")
     os.makedirs(wd, exist_ok=True)
