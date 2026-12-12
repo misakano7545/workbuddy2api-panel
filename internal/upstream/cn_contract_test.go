@@ -66,16 +66,16 @@ var cnGoldenCases = []cnGolden{
 		},
 		values: map[string]string{
 			"accept":              "application/json",
-			"x-client-version":    "5.11.3",
+			"x-client-version":    "5.12.3",
 			"x-client-platform":   "windows",
 			"x-client-product":    "WorkBuddy",
 			"x-private-data":      "false", // 真机 false（模型优化开），不是 true
 			"x-agent-runtime":     "local-agent",
 			"x-agent-type":        "main",
 			"x-codebuddy-request": "1",
-			"x-ide-version":       "5.11.3",
+			"x-ide-version":       "5.12.3",
 			"x-product":           "SaaS",
-			"user-agent":          "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
+			"user-agent":          "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0",
 		},
 		// 客户端 chat 从不上浏览器语义头（node fetch，无同源概念）。
 		absent: []string{"origin", "referer", "accept-language", "x-machine-id", "x-session-id"},
@@ -92,10 +92,10 @@ var cnGoldenCases = []cnGolden{
 			"accept":            "application/json, text/plain, */*",
 			"content-type":      "application/json;charset=UTF-8",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.11.3",
+			"x-client-version":  "5.12.3",
 			"x-client-platform": "windows",
 			"x-client-product":  "WorkBuddy",
-			"user-agent":        "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
+			"user-agent":        "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0",
 		},
 		// 2026-10-30 复核：CN 5.9.3 全部 26 条 /v2/report（含登录前 2 条）**都没有**
 		// X-Requested-With。国际版那 10 条带它的样本属于 UA 首段驼峰的渲染器侧另一族，
@@ -114,10 +114,10 @@ var cnGoldenCases = []cnGolden{
 			"accept":            "application/json, text/plain, */*",
 			"content-type":      "application/json",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.11.3",
+			"x-client-version":  "5.12.3",
 			"x-client-platform": "windows",
 			"x-client-product":  "WorkBuddy",
-			"user-agent":        "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
+			"user-agent":        "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0",
 		},
 		absent: []string{
 			"x-codebuddy-request", "x-conversation-id", "x-conversation-request-id",
@@ -140,15 +140,17 @@ var cnGoldenCases = []cnGolden{
 			"accept":                "application/json, text/plain, */*",
 			"x-auth-refresh-source": "plugin",
 			"x-product":             "SaaS",
-			"x-client-version":      "5.11.3",
+			"x-client-version":      "5.12.3",
 			"x-client-platform":     "windows",
 			"x-client-product":      "WorkBuddy",
-			"user-agent":            "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
+			"user-agent":            "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0",
 		},
 		absent: []string{"origin", "referer", "accept-language", "x-codebuddy-request", "x-requested-with"},
 	},
 	{
 		// 真机 idx 314（23 条 billing 同构）。
+		// UA 是唯一不照抄这份旧样本的字段：5.12.0 起客户端只给签到族两条路径换 UA
+		// （resolveCheckinClientUserAgent，见 checkinUA），其余 billing 仍是 axios。
 		path: "/v2/billing/meter/checkin-activity-status",
 		headers: []string{
 			"accept", "authorization", "content-type", "user-agent", "x-domain",
@@ -158,10 +160,10 @@ var cnGoldenCases = []cnGolden{
 		values: map[string]string{
 			"accept":            "application/json",
 			"content-type":      "application/json",
-			"x-client-version":  "5.11.3",
+			"x-client-version":  "5.12.3",
 			"x-client-platform": "windows",
 			"x-client-product":  "WorkBuddy",
-			"user-agent":        "axios/1.16.1", // billing 层是 axios 实例，与客户端 UA 不同
+			"user-agent":        "WorkBuddy/5.12.3", // 签到族专用 UA（5.12.0 起，见 checkinUA）
 		},
 		absent: []string{"origin", "referer", "accept-language", "x-codebuddy-request"},
 	},
@@ -179,11 +181,11 @@ var cnGoldenCases = []cnGolden{
 		values: map[string]string{
 			"accept":            "application/json, text/plain, */*",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.11.3",
+			"x-client-version":  "5.12.3",
 			"x-client-platform": "windows",
 			"x-client-product":  "WorkBuddy",
 			// 2026-10-30 复核：真机 /v3/config 是两段单品牌（同 token 三段/两段返回相同）。
-			"user-agent": "WorkBuddy/5.11.3 CLI/2.176.0",
+			"user-agent": "WorkBuddy/5.12.3 CLI/2.181.0",
 		},
 		absent: []string{"origin", "referer", "accept-language", "x-codebuddy-request", "x-requested-with"},
 	},

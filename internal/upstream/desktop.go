@@ -49,24 +49,24 @@ const (
 	// **按 realm 分开**（2026-10-30 双版本抓包实测）：两版上报的版本三元组不同，
 	// 且 commit/releaseDate 是打包期常量、无法从版本号推导：
 	//
-	//	CN 5.11.3    ideVersion 5.11.3 commit ecace0f7… releaseDate 1794502169764
-	//	global 5.9.4 ideVersion 5.9.4 commit fa0a0901… releaseDate 1793288804029
+	//	CN 5.12.3    ideVersion 5.12.3 commit ecf7b820… releaseDate 1796233767233
+	//	global 5.11.7 ideVersion 5.11.7 commit 525fde10… releaseDate 1795618165629
 	//
-	// CN 三元组 2026-11-16 按 5.11.3 分发包重采（来源同旧值口径：cli/product.json 的
-	// genieVersion / commit / date，与安装包文件名里的短 hash `ecace0f7` 交叉一致）：
-	//   genieVersion = 5.11.3
-	//   commit       = ecace0f7028166695994300182295329b8b95449
-	//   date         = 2026-11-12T16:49:29.764Z → 1794502169764
+	// CN 三元组 2026-12-12 按本机 5.12.3 分发包重采（来源同旧值口径：cli/product.json 的
+	// genieVersion / commit / date）：
+	//   genieVersion = 5.12.3
+	//   commit       = ecf7b820832c1ea9d8139651012fe64f67514636
+	//   date         = 2026-12-02T17:49:27.233Z → 1796233767233
 	//
-	// 旧值（5.9.3：d4692421… / 1793093056315）来自真机 /v2/report 的 7 条事件，
-	// 与当时的 product.json 交叉一致；新值只有静态证据（未抓 5.11.3 的包上报），
+	// 旧值（5.11.3：ecace0f7… / 1794502169764）来自 5.11.3 分发包；再旧的 5.9.3
+	// 三元组来自真机 /v2/report 的 7 条事件。新值只有静态证据（未抓 5.12.3 的包上报），
 	// releaseDate 取 product.json 的 date 而非报告事件值，两者历史上相差 ~5s。
 	//
 	// 此前不分档、恒用 global 的三元组，等于给每个国内号都盖了国际版的包指纹
 	// （版本号与安装清单自相矛盾），是最容易被设备侧写识破的一处。
-	desktopVersionCN         = "5.11.3"
-	desktopCommitCN          = "ecace0f7028166695994300182295329b8b95449"
-	desktopReleaseDateCN     = int64(1794502169764)
+	desktopVersionCN         = "5.12.3"
+	desktopCommitCN          = "ecf7b820832c1ea9d8139651012fe64f67514636"
+	desktopReleaseDateCN     = int64(1796233767233)
 	// global 三元组 2026-12-02 按国际版 5.11.7 真机 /v2/report body 实采
 	// （每条事件恒带同一组值，样本 eventCode=user_auth_action / page_show）：
 	//   ideVersion  = 5.11.7
@@ -83,9 +83,9 @@ const (
 func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
 
 // desktopUAFor 桌面端 UA：两段品牌一致（与业务链路同源，都是 SDK 的 buildUserAgent）。
-// CN 5.11.3 → `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`；
+// CN 5.12.3 → `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0`；
 // global 5.11.7 → `workbuddy-ai/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`
-// （2026-12-02 本机 5.11.7 真机 /v2/report 与 /v2/plugin/auth/token/refresh 实测）。
+// （global 2026-12-02 本机 5.11.7 真机 /v2/report 与 /v2/plugin/auth/token/refresh 实测）。
 func desktopUAFor(a *auth.Auth) string {
 	ver, _, _ := desktopTriple(a)
 	brand := uaBrandFor(a)

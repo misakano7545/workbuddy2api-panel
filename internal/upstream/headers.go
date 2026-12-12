@@ -19,10 +19,18 @@ const (
 	// （UA 的 `<brand>/<ver>` 与白名单头组的 X-IDE-Version）。
 	//
 	// 取值来源：官方分发包 resources/install-manifest.json（appVersion）+ cli/product.json
-	// （genieVersion）。
+	// （genieVersion）+ cli/package.json（内置 @genie/agent-cli 版本，即 UA 的 CLI 段）。
 	//
-	//	国内版 WorkBuddy      5.11.3（endpoint www.workbuddy.cn，DefaultModelOptimizationOff=false）
-	//	国际版 WorkBuddy AI   5.11.7（endpoint www.workbuddy.ai，isOversea=true）
+	//	国内版 WorkBuddy      5.12.3 / CLI 2.181.0（endpoint www.workbuddy.cn）
+	//	国际版 WorkBuddy AI   5.11.7 / CLI 2.176.0（endpoint www.workbuddy.ai）
+	//
+	// 国内版 5.12.3 三处静态证据（2026-12-12 拆本机安装包 resources/）：
+	//   install-manifest.json appVersion = 5.12.3；cli/product.json genieVersion = 5.12.3
+	//   （commit ecf7b820…、date 2026-12-02T17:49:27.233Z）；cli/package.json
+	//   @genie/agent-cli version = 2.181.0 —— 客户端 resolveBundledCliUserAgent()
+	//   直接把这个值拼成 `CLI/<ver>`，所以 CLI 段随包走到 2.181.0。
+	//   运行时旁证：客户端自带的本地探针 GET 127.0.0.1:18488/workbuddy/probe 回
+	//   {"app":"workbuddy-desktop","version":"5.12.3","platform":"win32"}。
 	//
 	// 国际版取值证据（2026-12-02 本机 5.11.7 真机抓包，/v2/chat/completions 与
 	// /v3/config 逐头比对）：
@@ -40,12 +48,12 @@ const (
 	// injectClientIdentityHeaders；X-Device-Token 仍不发——取值只有客户端 Turing SDK
 	// 能产，网关没有等价来源，账号配了 device_token 时才由 injectDeviceToken 带上。
 	// 抓包证据与结论见 docs/issue-257-client-identity.md。
-	defaultClientVersionCN     = "5.11.3"
+	defaultClientVersionCN     = "5.12.3"
 	defaultClientVersionGlobal = "5.11.7"
 	// defaultCliVersion* 出站 UA 中 `CLI/<ver>` 段版本 = 各分发包内置的 @genie/agent-cli，
-	// **随包走、不是一个全局值**：国内 5.11.3 与 国际 5.11.7 两个分发包当前都带 2.176.0。
+	// **随包走、不是一个全局值**：国内 5.12.3 带 2.181.0，国际 5.11.7 带 2.176.0。
 	// config upstream.cli_version 可覆盖。
-	defaultCliVersionCN     = "2.176.0"
+	defaultCliVersionCN     = "2.181.0"
 	defaultCliVersionGlobal = "2.176.0"
 
 	// defaultClientIdentityPlatform / defaultClientIdentityProduct 桌面端
@@ -294,6 +302,30 @@ func (c *Client) billingUA(a *auth.Auth) string {
 		return ""
 	}
 	return "axios/1.16.1"
+}
+
+// isCheckinPath 签到族（每日签到 / 签到活动状态）两条 billing 路径。
+func isCheckinPath(p string) bool {
+	return strings.HasSuffix(p, "/billing/meter/daily-checkin") ||
+		strings.HasSuffix(p, "/billing/meter/checkin-activity-status")
+}
+
+// checkinUA 签到族的出站 UA；空串表示沿用 billingUA。
+//
+// 5.12.0 起客户端只给这两条路径换 UA：`resolveCheckinClientUserAgent` 按
+// `isClientVersionAtLeast(ver,5,12,0)` 判定，命中后用客户端自身串（`WorkBuddy/<ver>`）
+// 覆盖 buildHeaders 的默认值，其余 billing 调用仍是 axios 实例。
+//
+// 对齐它是**指纹口径**、不是功能修复：2026-12-12 实测，同一账号同一 token 下
+// axios 与 WorkBuddy 两种 UA 打 daily-checkin 都返回 200（第二次是 10001 已签到），
+// 即上游并不强制这一形态。第三方报的 403 code=10085 只在「裸 4 头」请求上复现，
+// 与本仓 BillingHeaders 发的全套头族无关。
+// 只动 CN：global 签到没有该分发包的实测支撑。
+func (c *Client) checkinUA(a *auth.Auth) string {
+	if c == nil || c.globalOn(a) || c.attributionClientName() == "SaaS" {
+		return ""
+	}
+	return "WorkBuddy/" + c.clientVersion(a)
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
@@ -1016,6 +1048,8 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 	//（旧实现两个都发，是多出来的形态。）
 	if c != nil && c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
+	} else if ua := c.checkinUA(a); ua != "" && isCheckinPath(req.URL.Path) {
+		req.Header.Set("User-Agent", ua)
 	} else if ua := c.billingUA(a); ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}

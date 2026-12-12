@@ -77,8 +77,8 @@ func TestClientIdentityRealmIsolation(t *testing.T) {
 					t.Errorf("%s 国内版缺 %s", b.name, h)
 				}
 			}
-			if got := cn.Header.Get("X-Client-Version"); got != "5.11.3" {
-				t.Errorf("国内版 X-Client-Version=%q want 5.11.3", got)
+			if got := cn.Header.Get("X-Client-Version"); got != "5.12.3" {
+				t.Errorf("国内版 X-Client-Version=%q want 5.12.3", got)
 			}
 			if got := cn.Header.Get("X-Client-Platform"); got != "windows" {
 				t.Errorf("国内版 X-Client-Platform=%q want windows", got)
@@ -129,7 +129,7 @@ func TestClientIdentityFollowsOverride(t *testing.T) {
 	if got := req.Header.Get("X-Client-Version"); got != "5.9.3" {
 		t.Errorf("X-Client-Version=%q want 覆盖值 5.9.3", got)
 	}
-	if ua := req.Header.Get("User-Agent"); ua != "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.176.0" {
+	if ua := req.Header.Get("User-Agent"); ua != "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.181.0" {
 		t.Errorf("UA=%q 与 X-Client-Version 不一致", ua)
 	}
 }

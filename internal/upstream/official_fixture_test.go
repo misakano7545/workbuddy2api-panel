@@ -145,10 +145,10 @@ func TestParityValueScope(t *testing.T) {
 		key, official, ours string
 		same                bool
 	}{
-		{"user-agent", "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0", "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0", true},
-		{"user-agent", "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0", "WorkBuddy/5.11.3 CLI/2.176.0", false},
+		{"user-agent", "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0", "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", true},
+		{"user-agent", "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0", "WorkBuddy/5.12.3 CLI/2.181.0", false},
 		{"user-agent", "WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0", "WorkBuddy/5.9.4 WorkBuddy/5.9.4 CLI/2.165.0", false},
-		{"x-ide-version", "5.9.3", "5.11.3", true},
+		{"x-ide-version", "5.9.3", "5.12.3", true},
 		{"x-stainless-package-version", "6.25.0", "6.26.0", false},
 		{"x-stainless-runtime-version", "v22.21.1", "v22.22.0", false},
 	}

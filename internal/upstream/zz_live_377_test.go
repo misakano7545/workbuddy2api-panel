@@ -21,13 +21,12 @@ import (
 //
 // 2026-12-12 实测（CN 个人号，uid 11f49997…，客户端 5.12.3）：
 //
-//	签到 UA=axios/1.16.1      → 200 {"code":0,"data":{"credit":100,"streak_days":70}}
-//	签到 UA=WorkBuddy/5.11.3  → 400 10001「今天已签到」（同一天第二次，属幂等拒绝）
-//	状态 UA=WorkBuddy/5.11.3  → 200 active=true today_checked_in=true
+//	状态 UA=WorkBuddy/5.12.3 → 200 active=true today_checked_in=true
 //	余额 UA=axios / WorkBuddy → 都是 200 code=0（第三方报的 10085 不适用于我们的头族）
+//	签到 UA=axios / WorkBuddy → 都是 400 10001「今天已签到」（当天已领过，属幂等拒绝）
 //
-// 结论：加油站就是 daily-checkin，我们的 axios UA + 全套头族能正常领到 100 积分，
-// UA 不是这道题的门槛（第三方的 10085 是在「只有 4 个头」的裸请求上测到的）。
+// 结论：加油站就是 daily-checkin；进度、余额都正常，签到族两种 UA 都被接受
+// （所以 checkinUA 是**指纹对齐**，不是功能修复）。
 func TestZZLiveProbe377(t *testing.T) {
 	dir := os.Getenv("WB_PROBE_AUTHDIR")
 	if dir == "" {
