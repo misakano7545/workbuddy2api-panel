@@ -86,7 +86,8 @@ def write_config(home):
     src = yaml.safe_load(open(os.path.join(os.path.expanduser("~/.hermes"), "config.yaml"),
                               encoding="utf-8"))
     cfg = {
-        "model": src["model"],
+        # 直连 misakaai，绕开本机 Studio 模型桥：桥与本会话共用一条连接，嵌套跑会一直等。
+        "model": {"default": "wb-cn:deepseek-v4.1-flash", "provider": "misakaai"},
         "providers": src["providers"],
         "custom_providers": src["custom_providers"],
         "approvals": {"mode": "off"},
@@ -99,6 +100,16 @@ def write_config(home):
     shutil.copy(os.path.join(os.path.expanduser("~/.hermes"), "auth.json"), home)
 
 
+def kill_gateway(home):
+    pidf = os.path.join(home, "gateway.pid")
+    if os.path.isfile(pidf):
+        try:
+            pid = json.load(open(pidf, encoding="utf-8"))["pid"]
+            os.kill(int(pid), 9)
+        except Exception:
+            pass
+
+
 def blobs(cond, sha):
     d = os.path.join(WORK, "w", f"{cond}")
     shutil.rmtree(d, ignore_errors=True)
@@ -109,6 +120,7 @@ def blobs(cond, sha):
                           capture_output=True, check=True).stdout
     open(os.path.join(d, "change.diff"), "wb").write(diff)
     home = os.path.join(WORK, "h", f"{cond}-run")
+    kill_gateway(home)
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     write_config(home)
@@ -177,6 +189,7 @@ def run():
             prf = os.path.join(wd, "autobot-pr.md")
             body = open(prf, encoding="utf-8").read().strip() if os.path.isfile(prf) else ""
             stats = session_stats(home)
+            kill_gateway(home)
             d["runs"].append({"cond": cond, "rep": rep, "sha": d["prepare"]["shas"][cond],
                               "seconds": secs, "body": body, "session": stats,
                               "log_tail": out[-500:]})
