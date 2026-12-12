@@ -3369,10 +3369,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !modelBlock.Blocked {
 		modelBlock = h.cfg.Pool.ModelBlockedForRealm(curModel, realm)
 	}
-	// 长时间额度窗口的结构化字段（对齐上游 unavailable_pool）：全池该模型清一色被
-	// 「用量配额」挡住（上游 6004/6000，或我们自己按窗口百分比停的车），且最早解封
-	// 在 10 分钟以外——这一轮对话不可能等到恢复。响应带 retryable:false + reset_at
-	// （Unix 秒），客户端（Hermes 等）可立即展示真实重置时刻，而不是按默认退避空转。
+	// 长时间额度窗口的结构化字段（对齐上游 unavailable_pool）：全池该模型被「用量
+	// 配额」挡住，且最早解封在 10 分钟以外。响应带 reset_at（Unix 秒），客户端
+	// （Hermes 等）可立即展示真实重置时刻，而不是按默认退避空转。
+	//
+	// retryable:false 只给「我们自己按窗口百分比停的车」：那是这个模型的额度真的到顶，
+	// 等窗口过去才行。上游 6000/6004 是模型级限流，换模型就能继续跑，标成不可重试会把
+	// 客户端整轮打死——它们只带 reset_at，重试语义交给 429 本身。
 	//
 	// 只在「本次没有上游错误」或「最后一次失败就是 6004 软限流」时取：余额耗尽
 	// （14018/ErrHardCredit）有自己的恢复口径（签到/加量包），不能挂上模型窗口的
@@ -3380,7 +3383,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	var quotaFields map[string]any
 	if ue == nil || ue.Kind == upstream.ErrSoftRate {
 		if modelBlockAllQuota(modelBlock) || modelBlockAllWindowQuota(modelBlock) {
-			quotaFields = modelQuotaWindowFields(modelBlock.Until)
+			quotaFields = modelQuotaWindowFields(modelBlock.Until, modelBlockAllWindowQuota(modelBlock))
 		}
 	}
 	if ue == nil && h.cfg.Pool != nil && h.cfg.Pool.AllHardCreditForRealm(realm) {
@@ -3633,17 +3636,20 @@ func modelBlockAllQuota(blk pool.ModelBlockStatus) bool {
 // 标 retryable:false 反而会让客户端放弃本可恢复的重试。
 const quotaWindowNotRetryableAfter = 10 * time.Minute
 
-// modelQuotaWindowFields 组装「长时间额度窗口」的结构化字段：
-//   - retryable:false  这一轮对话不可能等到额度恢复（客户端别再按默认退避空转）；
-//   - reset_at         最早解封时刻，Unix 秒（与上游 unavailable_pool 同口径）。
+// modelQuotaWindowFields 组装「长时间额度窗口」的结构化字段：reset_at 是最早解封
+// 时刻（Unix 秒，与上游 unavailable_pool 同口径）；notRetryable 时另带 retryable:false。
 //
 // Until 零值（上游没给重置时刻）或剩余不足 quotaWindowNotRetryableAfter 时返回 nil：
 // 宁可让客户端按普通可重试处理，也不谎报一个它其实等得到的窗口。
-func modelQuotaWindowFields(until time.Time) map[string]any {
+func modelQuotaWindowFields(until time.Time, notRetryable bool) map[string]any {
 	if until.IsZero() || time.Until(until) <= quotaWindowNotRetryableAfter {
 		return nil
 	}
-	return map[string]any{"retryable": false, "reset_at": until.Unix()}
+	fields := map[string]any{"reset_at": until.Unix()}
+	if notRetryable {
+		fields["retryable"] = false
+	}
+	return fields
 }
 
 // modelQuotaCode 返回锁因里的用量配额业务码：6000（kimi 系「用量频率限制」，
