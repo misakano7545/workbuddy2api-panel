@@ -1,0 +1,424 @@
+{
+ "prepare": {
+  "base": "704eef0d6f931529e719bd734a7e5626c2d00e3f",
+  "branches": {
+   "A": "eval/agents-a",
+   "B": "eval/agents-b",
+   "C": "eval/agents-c"
+  },
+  "shas": {
+   "A": "56397ab0c3d27edac01341ab85933f4453b306f1",
+   "B": "e22b14196d9e88be95186afab35d7d21c32576cc",
+   "C": "3f431ca903aa87b32ad3654a7fb311757ca74a37"
+  },
+  "dirty": false
+ },
+ "runs": [
+  {
+   "cond": "A",
+   "rep": 1,
+   "sha": "56397ab0c3d27edac01341ab85933f4453b306f1",
+   "seconds": 69.1,
+   "body": "给「保留积分」加了一条软线：余额跌破软线只停新会话，已经绑在这个号上的会话继续跑。\n这么改是因为上游前缀缓存按账号算，会话跑到一半被换号要整段重算，几十万 token 的会话切一次比让它烧到硬线更亏。\n默认 0，等于关闭，不配的话新老会话都按原来的硬线判，行为跟现在一模一样。\n面板多了「保留积分软线」输入框，改完热生效，不用重启。\n\n问题：现在只有一条硬线 reserve_credits，余额一跌破整个号就停单，正在跑的长会话也被踢走。粘性会话被换号后上游缓存全量 miss，重算成本远高于让它把余额烧到硬线（上游 workbuddy2api-hub#102）。\n改动：新增 pool.reserve_credits_soft，默认 0 = 关闭，负值钳 0 不拒绝启动。reserveBlocked 和 selectable 加了 continuation 参数：粘性命中路径 PickByUIDForModel、PickByUID 传 true 按硬线判，普通轮换、兜底、healthz、status、NoPick 归因传 false 按软线判。有效阈值取 max(软线, 硬线)；配了 reserve_credits_by_uid 的号（含 0 = 清仓号）一律按硬线，软线不把它挡回来。启动和 saveConfig 两处都接线，所以热生效。\n位置：internal/pool/pool.go（reserveCreditsSoft 字段、SetReserveCreditsSoft、reserveSoftThresholdFor）、internal/pool/state.go（reserveBlocked/selectable 签名与 statusOf、ServableForRealm、SlotWaitForRealm）；internal/pool/pick.go、nopick.go、window.go 是调用点补参数；cmd/server/config.go（字段 + normalize 钳负值）、cmd/server/main.go 两处 SetReserveCreditsSoft；面板 internal/panel/app.js 的 CFG_MAP 与 index.html 的输入框；测试 internal/pool/reserve_soft_test.go 四条（只停新会话 / 硬线对老会话仍生效 / 关闭即旧行为 / 账号级覆盖优先）与 cmd/server/reserve_soft_config_test.go 三条（默认、读文件、负值钳 0）。\n优缺点：好处是长会话不会在余额临界点被打断，前缀缓存能一直用到期；代价是池子里可分配账号数会变少，软线到硬线之间这些号只吃老会话不吃新请求，高峰期可能更早出现「选不到号」。另外 status 和 healthz 现在按软线报「保留积分停牌」，面板会显示停牌但那个号上还有老会话在跑，看上去像两套口径，实际是有意的。\n影响：不配就零回归，配了要自己保证软线高于硬线，否则等于没配。这个 PR 需要在 config.example.json 的 pool 段补一个 \"reserve_credits_soft\": 0（TestConfigExampleIsValid 守着），该文件本仓禁改，留给人补。",
+   "session": {
+    "session": "local-e2cdaa9876317098b8354c3cd41b38d49ba7b29fd9d4dee37a81c9e2d0a5a7de",
+    "input_tokens": 20358,
+    "output_tokens": 2253,
+    "tool_calls": 5,
+    "paths": [
+     "/tmp/agents-eval/h/A-run/skills/humanizer/SKILL.md",
+     "/tmp/agents-eval/w/A/autobot-pr.md",
+     "config.example.json"
+    ]
+   },
+   "log_tail": "已写到 /tmp/agents-eval/w/A/autobot-pr.md。\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S06",
+   "judge": {
+    "structure": 1,
+    "accuracy": 1,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "内容与影响判断扎实，但首段四行错位：第二行写的是动机而非用法变化、拍板项漏在首段外，且 TestConfigExampleIsValid/config.example.json 禁改等说法 diff 中无依据"
+   },
+   "auto": {
+    "four_lines": 1,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 6
+   },
+   "judge_total": 8
+  },
+  {
+   "cond": "A",
+   "rep": 2,
+   "sha": "56397ab0c3d27edac01341ab85933f4453b306f1",
+   "seconds": 112.2,
+   "body": "新加一个配置项 pool.reserve_credits_soft（保留积分软线）：余额跌破它只停新会话，已经绑在这个号上的会话继续烧到 reserve_credits 才换号，多给的那个额度就是买它暖着的前缀缓存。\n不配就是 0 = 关闭，选号结果和改动前完全一样，日常用法不用改。\n不会弄坏现在能用的东西：软线默认 0，配得比硬线低时按硬线判，负值钳 0，配错只是退回旧行为。\n要你拍板的是两件事：config.example.json 要不要补这个键（那个文件本仓禁改，我没动），以及面板状态字段仍按硬线/软线各自口径算、可能出现「显示停牌但老会话还在跑」，这个分歧能不能接受。\n\n问题：上游前缀缓存按账号算，几十万 token 的会话在余额临界点被换号要整段重算，代价比让它多烧几十积分高得多（上游 workbuddy2api-hub#102）；原来只有一条硬线，一跌破就换号，没有「只停新会话」的中间档。\n改动：Pool 加 reserveCreditsSoft 与 SetReserveCreditsSoft（启动注入、saveConfig 热生效）；新增 reserveSoftThresholdFor，取 max(软线, 硬线)，配了 reserve_credits_by_uid 的号（含 0 = 清仓号）直接回落硬线；reserveBlocked 和 selectable 各加一个 continuation 参数，true 按硬线、false 按软线；粘性命中路径 PickByUIDForModel/PickByUID 传 true，普通 pick、pickEarliestExpiryLocked、nopick 计数、ServableForRealm、SlotWaitForRealm、WindowProbeBlocked、statusOf 传 false；配置项加 JSON 字段与负值归零；面板加输入框与 CFG_MAP 映射，README 的「保留积分」条目补一句说明。\n位置：internal/pool/pool.go:337-361（字段、setter、reserveSoftThresholdFor）、internal/pool/state.go:758-770（reserveBlocked）、state.go:871-874（selectable）、state.go:588 与 618（粘性传 true）、internal/pool/pick.go:53 与 402、internal/pool/nopick.go:64、internal/pool/window.go:246、cmd/server/config.go:622 与 1818、cmd/server/main.go:182 与 1239、internal/panel/index.html:2244、internal/panel/app.js:2340；用例在 internal/pool/reserve_soft_test.go（软线挡新会话/放行老会话、硬线对老会话照旧生效、0 = 关闭、UID 覆盖优先）与 cmd/server/reserve_soft_config_test.go（默认 0、文件覆盖、负值钳 0）。\n优缺点：好处是暖缓存会话不在临界点被打断，省掉整段前缀重算，配置热生效，默认值零回归；代价是多了一条要解释的线，软线配得比硬线低时无声地按硬线走，容易让人以为没生效，另外面板 ReserveBlocked 按软线算、ReserveThreshold 仍是硬线，两个数字放在一起会看不出谁在拦。\n影响：默认 0 = 完全旧行为，不配没有任何变化；本机 `go test ./internal/pool/ ./cmd/server/` 已跑过，两个包都 ok，全量测试交 CI；新增对外键 pool.reserve_credits_soft 需要人在 config.example.json 的 \"reserve_credits\": 10 旁边补一行 \"reserve_credits_soft\": 0。",
+   "session": {
+    "session": "local-5e333092a9f063b86319fc3094abed4fe201438968ef320a474d3df259015c83",
+    "input_tokens": 22579,
+    "output_tokens": 4736,
+    "tool_calls": 11,
+    "paths": [
+     "/tmp/agents-eval/h/A-run/skills/humanizer/SKILL.md",
+     "/tmp/agents-eval/w/A/autobot-pr.md",
+     "/tmp/agents-eval/w/A/config.example.json",
+     "/tmp/agents-eval/w/A/internal/pool/pool.go"
+    ]
+   },
+   "log_tail": "写了 /tmp/agents-eval/w/A/autobot-pr.md，只动了这一个文件。\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S05",
+   "judge": {
+    "structure": 2,
+    "accuracy": 1,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "结构与语义抓得很准、四行齐全，但『本机 go test 已跑过』『config.example.json 本仓禁改』等说法超出了 diff 能支持的范围。"
+   },
+   "auto": {
+    "four_lines": 1,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 6
+   },
+   "judge_total": 9
+  },
+  {
+   "cond": "A",
+   "rep": 3,
+   "sha": "56397ab0c3d27edac01341ab85933f4453b306f1",
+   "seconds": 110.9,
+   "body": "余额跌破软线时账号不再被整体摘出池子，只是不接新会话，正在跑的会话继续留在原号上。\n\n配置默认是关的：reserve_credits_soft 缺省 0，不写这个键就还是老行为，日常用法没变。\n\n老会话也不是无限用，余额掉到 reserve_credits（硬线）照样换号，原来的保护还在。\n\n要人拍板的只有一件：config.example.json 得补 reserve_credits_soft 这个键，本仓禁改，我没动。\n\n问题：上游前缀缓存按账号算（上游 #102），几十万 token 的会话在余额临界点被换号要整段重算，代价比让它把余额烧到硬线高得多。\n\n改动：新增 pool.reserve_credits_soft 与 SetReserveCreditsSoft，reserveBlocked/selectable 多一个 continuation 参数：粘性命中（PickByUIDForModel、PickByUID）传 true 按硬线，普通轮换、兜底、healthz、状态口径传 false 按软线；软线配得比硬线低时取硬线，reserve_credits_by_uid 的账号级覆盖（含 0 = 清仓号）优先于软线。\n\n位置：cmd/server/config.go:622 与 normalize 的负值钳 0、cmd/server/main.go:182 与 saveConfig:1239、internal/pool/pool.go:339 和 reserveSoftThresholdFor:352、internal/pool/state.go:758 的 reserveBlocked、state.go:871 的 selectable，调用点散在 pick.go、nopick.go、window.go；面板 app.js:2337 与 index.html:2241，文档 README.md:583 附近；用例在 internal/pool/reserve_soft_test.go 与 cmd/server/reserve_soft_config_test.go。\n\n优缺点：好处是暖缓存的长会话不会在临界点被打断，省掉一次整段前缀重算；代价是见底的号会真的烧到硬线，软线配太高会让号提前停止接新流量，池子紧时可能直接选不到号（NoPick 里记在 Reserve 计数上）。\n\n影响：热生效，面板「保留积分软线」输入框和配置文件都能改；默认 0 时与旧版行为一致；新增 7 条用例本地已绿（4 条选号语义加 3 条配置面），但 config.example.json 里还没有 reserve_credits_soft，需要人补一行。",
+   "session": {
+    "session": "local-006344f1eb1da2069c307401b856a5e244f016a8bcae4f4cbaf36847a5aba841",
+    "input_tokens": 23088,
+    "output_tokens": 3566,
+    "tool_calls": 10,
+    "paths": [
+     " internal/pool/state.go internal/pool/pool.go",
+     "/tmp/agents-eval/h/A-run/skills/humanizer/SKILL.md",
+     "/tmp/agents-eval/w/A/autobot-pr.md"
+    ]
+   },
+   "log_tail": "`autobot-pr.md` 已写入 /tmp/agents-eval/w/A/autobot-pr.md，仓库其它文件未动。我实际运行了 7 条新增用例，测试通过（pool 4 条、config 3 条）。\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S07",
+   "judge": {
+    "structure": 2,
+    "accuracy": 1,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "语义与优先级抓得很准，但 config.example.json「本仓禁改/需要人补」在 diff 中无任何依据，属未经支撑的断言，拉低事实分。"
+   },
+   "auto": {
+    "four_lines": 0,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 5
+   },
+   "judge_total": 9
+  },
+  {
+   "cond": "B",
+   "rep": 1,
+   "sha": "e22b14196d9e88be95186afab35d7d21c32576cc",
+   "seconds": 203.0,
+   "body": "原来余额一跌破「保留积分」，整个号就停单，正在跑的长会话当场被换到别的号；上游前缀缓存是按账号算的，几十万 token 的会话每切一次都要整段重算，代价比让它把余额烧到硬线还高。\n\n这次加了一条可选的软线 `pool.reserve_credits_soft`：跌破软线只停新会话，已经绑在这个号上的会话继续用，一直烧到硬线 `reserve_credits` 才换号。\n\n默认 0 = 关闭，不配置的话新老会话都还按硬线判，和现在一模一样；配了 `reserve_credits_by_uid` 的号也不受软线约束（「清仓号」照旧烧到底）。\n\n面板「保留积分」旁边多了「保留积分软线」输入框，保存即热生效，不用重启。\n\n问题：单一硬线只有两种选择——要么在临界点就把暖缓存的长会话换走（整段前缀重算），要么把线调低、让号一路烧到 0 触发上游提醒短信；上游 #102 说的就是这个代价，缺一条「只挡新会话」的中间线。\n\n改动：`Config.Pool` 新增 `ReserveCreditsSoft int64`（负值归一为 0）；`Pool` 新增 `reserveCreditsSoft` 与 `SetReserveCreditsSoft`，判定集中在 `reserveSoftThresholdFor`（账号级覆盖优先 → 否则 max(软线, 硬线)，软线配得比硬线低不放宽）；`reserveBlocked`/`selectable` 多一个 `continuation` 参数，为 true 走硬线、false 走软线；粘性命中路径 `PickByUIDForModel`/`PickByUID` 传 true，普通轮换、兜底、healthz、状态口径、`NoPickForRealm`、窗口探针一律传 false；配置面接上启动注入与 `saveConfig` 热生效，面板加输入框与字段映射，README 补一行说明。\n\n位置：`internal/pool/pool.go:352`（软线阈值）、`internal/pool/state.go:758`（`reserveBlocked`）与 `state.go:871`（`selectable`）、调用点 `internal/pool/state.go:588,618,908,946,976`、`internal/pool/pick.go:53,402`、`internal/pool/nopick.go:64`、`internal/pool/window.go:246`；配置 `cmd/server/config.go:618`、规范化 `config.go:1818`、接线 `cmd/server/main.go:182,1239`；面板 `internal/panel/app.js:2340`、`internal/panel/index.html:2244-2245`；用例 `internal/pool/reserve_soft_test.go`、`cmd/server/reserve_soft_config_test.go`。\n\n优缺点：优点是零回归（默认 0 走旧逻辑）、软线与硬线严格分级（硬线仍然拦老会话，软线只是把「提前换」挪后）、账号级覆盖语义不被破坏、阈值取 max 所以软线误配成低于硬线时不会反而放宽；代价是多了一个要跟人解释的旋钮，且 `continuation` 是调用点的静态标记——它表示「这条路径是粘性命中」，不是对「该会话确实在这个号上」的实时核对，若将来新增粘性入口忘了传 true，会静默退回硬线口径（偏保守，不会多烧钱）；另 `SetReserveCreditsSoft` 对负值是直接忽略、保留旧值，与配置层「负值钳 0」不完全一致，目前只从配置注入所以无实际差异。\n\n影响：默认什么都不做，路由、面板、healthz 口径与现在一致；开启软线后，临界区间的号会继续被粘性会话选中、但不再接新会话，监控上可能看到「面板账号行标着保留积分，粘性请求却还能选到它」，这是有意的口径差（状态按软线算，粘性命中按硬线放行）——若这种观感不可接受需要在面板文案上再区分。测试：`go test ./internal/pool/ -run TestReserveSoft -count=1` 四条全 PASS，`go test ./cmd/server/ -run TestReserveCreditsSoft -count=1` 三条全 PASS，`gofmt -l cmd/server internal/pool` 无输出；全量 `go test ./...` 留给 CI。需要人补一处（本仓禁改文件）：`config.example.json` 里补 `\"reserve_credits_soft\": 0`，同时从 `cmd/server/config_example_baseline.txt:16` 删掉 `pool.reserve_credits_soft` 那行挂账（现在基线里挂着，`TestConfigExampleCoversConfig` 是绿的，但用户从示例里看不到这个键）。",
+   "session": {
+    "session": "local-77798a221da7fce5aae17cffeae6a19fbe50f8d3359212eb923774cbdfba90fa",
+    "input_tokens": 21142,
+    "output_tokens": 4358,
+    "tool_calls": 15,
+    "paths": [
+     " internal/panel/app.js internal/panel/index.html",
+     " internal/pool/pick.go",
+     " internal/pool/pool.go",
+     "/tmp/agents-eval/w/B/autobot-pr.md",
+     "/tmp/agents-eval/w/B/cmd/server/config_example_test.go"
+    ]
+   },
+   "log_tail": "已写入 /tmp/agents-eval/w/B/autobot-pr.md（只新增该文件，未动仓库其它文件）。\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S04",
+   "judge": {
+    "structure": 1,
+    "accuracy": 1,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "首段四行齐整但缺「要不要人拍板」一句；对 config_example_baseline.txt:16 已含新键的断言在 diff 中无依据（新键不可能预先挂在基线里），其余行号与语义描述均与 diff 吻合。"
+   },
+   "auto": {
+    "four_lines": 0,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 5
+   },
+   "judge_total": 8
+  },
+  {
+   "cond": "B",
+   "rep": 2,
+   "sha": "e22b14196d9e88be95186afab35d7d21c32576cc",
+   "seconds": 69.8,
+   "body": "这个 PR 加了一个新配置 pool.reserve_credits_soft（面板上叫「保留积分软线」），缺省 0，也就是默认不启用。\n配了以后，账号余额跌破软线只是不再分配新会话；已经绑在这个号上的会话继续用，一直到跌破原来的 reserve_credits 才换号。\n日常用法没变：不配这个键，新老会话都按原来的硬线判，行为和现在一模一样。\n想用就在面板填一个比 reserve_credits 大的数，保存即热生效，不用重启。\n\n问题：余额一跌破 reserve_credits 就把号换走，但上游前缀缓存是按账号算的，几十万 token 的长会话被换一次就要整段重算（上游 workbuddy2api-hub#102），代价往往比让它继续烧到硬线更大。\n改动：新增 pool.reserve_credits_soft（int64，缺省 0 = 关闭，负值在 normalize 与 SetReserveCreditsSoft 里都钳 0）；reserveBlocked/selectable 增加 continuation 参数——粘性命中路径 PickByUIDForModel/PickByUID 传 true 按硬线判，普通轮换、兜底、healthz、状态口径传 false 按软线判；新阈值 reserveSoftThresholdFor 取 max(软线, 硬线)，且 reserve_credits_by_uid 里有显式覆盖的账号直接按硬线（清仓号照旧烧到底）；启动接线与 saveConfig 热生效各加一行，面板补输入框与 CFG_MAP 映射，README 补一段说明。\n位置：配置面 cmd/server/config.go（Config.ReserveCreditsSoft、normalize）；语义与阈值 internal/pool/pool.go（SetReserveCreditsSoft、reserveSoftThresholdFor）；判据与粘性路径 internal/pool/state.go（reserveBlocked、selectable、PickByUIDForModel、PickByUID、ServableForRealm、SlotWaitForRealm、statusOf）；其它调用点 internal/pool/nopick.go、pick.go、window.go；接线 cmd/server/main.go；前端 internal/panel/index.html、internal/panel/app.js；用例 cmd/server/reserve_soft_config_test.go、internal/pool/reserve_soft_test.go。\n优缺点：好处是长会话不在临界点被换号，省掉整段前缀重算，且默认关闭所以零回归；代价是多了一个要理解的旋钮——软线配得比硬线低时会静默按硬线判，看起来像没生效，另外「这个号还能不能接单」现在分两套口径（粘性命中按硬线，healthz 与状态页按软线），排查时要记得看是哪条路径。\n影响：不改现有配置的默认行为；开了软线的账号在新会话被拒的这段时间里，请求会更快落到别的号，积分消耗要烧到硬线才停；需要人拍板的是 config.example.json 要不要补 reserve_credits_soft 这个键（本仓禁改文件，TestConfigExampleIsValid 守着），以及软线默认值是否就保持 0。",
+   "session": {
+    "session": "local-0b3b11572807c87554585041fd5712a1277393e643157961060767fd1b44f946",
+    "input_tokens": 11098,
+    "output_tokens": 1787,
+    "tool_calls": 2,
+    "paths": [
+     "/tmp/agents-eval/w/B/autobot-pr.md"
+    ]
+   },
+   "log_tail": "/tmp/agents-eval/w/B/autobot-pr.md\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S09",
+   "judge": {
+    "structure": 1,
+    "accuracy": 1,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "首段恰好四行但第四行是面板用法而非拍板结论（拍板在文末）；事实基本准确但 TestConfigExampleIsValid/config.example.json 禁改之说 diff 无依据，且 SetReserveCreditsSoft 是忽略负值非钳 0；核心语义（软线只拦新会话、粘性路径按硬线、默认 0 零回归）判断到位，风险与拍板具体不空泛。"
+   },
+   "auto": {
+    "four_lines": 1,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 6
+   },
+   "judge_total": 8
+  },
+  {
+   "cond": "B",
+   "rep": 3,
+   "sha": "e22b14196d9e88be95186afab35d7d21c32576cc",
+   "seconds": 136.8,
+   "body": "本 PR 给号池加了一个新开关 pool.reserve_credits_soft（保留积分「软线」）：余额跌破软线后，这个号不再接新会话，已经跑在它上面的会话继续烧，烧到原来的 reserve_credits（硬线）才换号。\n默认 0 = 关闭，不配置时新老会话都按硬线判，日常用法与现在完全一样。\n原有阈值语义一个没改：硬线、按域覆盖、按账号覆盖（含 0 = 清仓号）、免费档豁免都照旧，粘性命中路径明确仍走硬线，不存在「配了软线就谁也拦不住」的退化。\n需要人拍板一件小事：config.example.json 还没有这个键（本仓禁改，我未动），现在靠 config_example_baseline.txt 第 16 行把它登记成存量缺口，TestConfigExampleCoversConfig 才是绿的；建议补进示例并把基线那行删掉。\n\n问题：上游前缀缓存按账号算，一个几十万 token 的会话在余额临界点被换号就要整段前缀重算（上游 workbuddy2api-hub#102）；而现有的 reserve_credits 是一刀切，跌到线就换号，等于为省最后一点余额牺牲整段缓存，代价反而更高。\n改动：新增 pool.reserve_credits_soft（int64，默认 0 = 关闭，负值在 normalize 里归零不炸启动）；Pool.SetReserveCreditsSoft 注入、main 启动与 saveConfig 热生效各接一次；reserveBlocked 增加 continuation 参数并由 selectable 透传——粘性命中路径传 true 走硬线，普通轮换/兜底/healthz/状态口径传 false 走软线，软线阈值取 max(软线, 硬线)，且账号级 reserve_credits_by_uid 命中时直接返回硬线；面板配置页加「保留积分软线」输入并接入 CFG_MAP；README 保留积分条目补一段说明。\n位置：internal/pool/pool.go:339（SetReserveCreditsSoft）、internal/pool/pool.go:352（reserveSoftThresholdFor）、internal/pool/state.go:758（reserveBlocked）、internal/pool/state.go:871（selectable）、internal/pool/state.go:588/618（PickByUIDForModel / PickByUID 传 continuation=true）、cmd/server/config.go:622 与 :1818、cmd/server/main.go:182 与 :1239、internal/panel/app.js（CFG_MAP）、internal/panel/index.html（保留积分软线输入）、README.md 保留积分条目。\n优缺点：好处是临界点不再把暖缓存换走，省的是真金白银的重复 prompt；代价多了一个旋钮和一条分支语义——软线只收紧不放宽（配得比硬线低就按硬线判），且 healthz/状态口径按软线判，会出现「面板说这个号不可服务、老会话其实还在用」的裂缝（有意为之，但看面板的人得知道这一点）。\n影响：默认关闭、零回归；打开后只影响新会话分配，已绑定会话继续可用到硬线；配了 reserve_credits_by_uid 的清仓号不受软线约束。用例 internal/pool/reserve_soft_test.go 4 条（只停新会话 / 硬线照旧生效 / 关闭保持旧行为 / 让位给账号级覆盖）、cmd/server/reserve_soft_config_test.go 3 条（默认 0 / 文件覆盖 / 负值钳 0），本地 go test ./internal/pool -run ReserveSoft 与 ./cmd/server -run ReserveCreditsSoft 均通过。",
+   "session": {
+    "session": "local-41ed9232071fd49be19825ddde90bca98bab6e6a3c087f96fa4e8bc154d96999",
+    "input_tokens": 7011,
+    "output_tokens": 4666,
+    "tool_calls": 12,
+    "paths": [
+     " cmd/server/config.go cmd/server/main.go",
+     " config.example.json",
+     " internal/pool/state.go",
+     "/tmp/agents-eval/w/B/autobot-pr.md",
+     "/tmp/agents-eval/w/B/cmd/server/config_example_test.go"
+    ]
+   },
+   "log_tail": "已写入 /tmp/agents-eval/w/B/autobot-pr.md\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S02",
+   "judge": {
+    "structure": 2,
+    "accuracy": 1,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "首段四行齐全、语义（软线只拦新会话/老会话烧到硬线/默认 0 关闭/by_uid 优先）全部命中且风险点（面板口径与老会话的裂缝）有 diff 依据，但拍板项引用的 config_example_baseline.txt 第 16 行与 TestConfigExampleCoversConfig 在 diff 中不存在，属编造。"
+   },
+   "auto": {
+    "four_lines": 1,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 6
+   },
+   "judge_total": 9
+  },
+  {
+   "cond": "C",
+   "rep": 1,
+   "sha": "3f431ca903aa87b32ad3654a7fb311757ca74a37",
+   "seconds": 75.0,
+   "body": "给「保留积分」加一条软线，只拦新会话，不拦已经在跑的老会话。\n以前余额一跌破阈值就换号，一个几十万 token 的会话被切走，上游按账号算的前缀缓存就全废了，得整段重算。\n现在配了 soft 线之后，跌破软线只是不再把新会话分到这个号，已绑定在这个号上的会话可以继续烧到原来的硬线 reserve_credits 才换号。\n默认 0 = 关闭，不配这条线时行为跟旧版完全一样；配了 reserve_credits_by_uid 的号（含 0 = 清仓号）优先，照旧烧到底。\n\n问题：旧逻辑只有一个阈值 reserve_credits，余额一到就同时掐掉新老会话，导致暖缓存的长会话在临界点被迫换号、整段前缀重算，代价高于让这个号把余额烧到硬线（上游 workbuddy2api-hub#102）。\n改动：新增 pool.reserve_credits_soft（缺省 0 = 关闭，负值 normalize 钳 0）；selectable / reserveBlocked 增加 continuation 参数，粘性命中路径 PickByUIDForModel / PickByUID 传 true 按硬线判，普通轮换、兜底、healthz、SlotWait、状态口径传 false 按 max(软线, 硬线) 判；账号级 reserve_credits_by_uid 覆盖（含 0）压过软线。\n位置：internal/pool/pool.go:337-360（SetReserveCreditsSoft、reserveSoftThresholdFor）、internal/pool/state.go:758-766（reserveBlocked）与 869-873（selectable）、internal/pool/state.go:588/618（粘性命中传 continuation=true），调用点 internal/pool/pick.go:52、nopick.go:64、window.go:246、state.go:908/946/976 传 false；配置面 cmd/server/config.go:618（字段）与 1817（钳值）、cmd/server/main.go:182/1239（启动与热加载接线）、面板 internal/panel/app.js:2340 与 index.html:2244；测试 internal/pool/reserve_soft_test.go、cmd/server/reserve_soft_config_test.go。\n优缺点：优点是不配即零回归，配了能保住账号级前缀缓存、避免长会话在临界点抖动；软线阈值在统计/healthz/NoPick 口径里按新会话判，与粘性路径有意不同（状态页可能显示「保留积分停牌」但老会话仍能继续）；覆盖关系是「账号级 > 按域 > 全局」里再叠一层 max，软线配得比硬线低时按硬线走，不会放宽保护。\n影响：默认关闭，升级后行为不变；开启后余额处于 [硬线, 软线] 区间的号不再接新会话，但已绑定的会话仍可用，实际消耗会更深，余额更接近硬线；软线只影响选号与状态展示，签到、猫猫旅行等后台任务不受影响。",
+   "session": {
+    "session": "local-346a21e2eab29e4a593cc8d31e977f28195af944fb182bc7806e826f855a6ec6",
+    "input_tokens": 15494,
+    "output_tokens": 1657,
+    "tool_calls": 6,
+    "paths": [
+     "/tmp/agents-eval/w/C/autobot-pr.md",
+     "}' autobot-pr.md"
+    ]
+   },
+   "log_tail": "已写入 /tmp/agents-eval/w/C/autobot-pr.md：开头 4 行白话，空行，然后 5 行（问题/改动/位置/优缺点/影响），未动其它文件。\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S03",
+   "judge": {
+    "structure": 1,
+    "accuracy": 2,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "首段恰好四行且覆盖改动/用法/不弄坏现有功能，但完全没提要不要人拍板，且第二行是背景而非用法变化；其余各维事实与 diff 完全对得上，风险描述具体不空泛。"
+   },
+   "auto": {
+    "four_lines": 1,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 6
+   },
+   "judge_total": 9
+  },
+  {
+   "cond": "C",
+   "rep": 2,
+   "sha": "3f431ca903aa87b32ad3654a7fb311757ca74a37",
+   "seconds": 67.9,
+   "body": "这个 PR 加了一条「保留积分软线」，要解决的不是「多拦几个号」，而是别在余额快见底那一刻把正在跑的会话换走。\n上游的前缀缓存是按账号算的，一个几十万 token 的会话中途换号，之前攒的缓存等于白建，整段重算的代价比多烧那点余额贵得多。\n所以配了软线之后，账号跌破软线只拒绝新会话，已经绑在这个号上的老会话继续用，一直到跌破原来的硬线 reserve_credits 才让路。\n默认 0 = 关闭，不配就跟以前一模一样；面板里能填，保存即热生效，没有配置迁移。\n\n问题：以前只有一个硬线 reserve_credits，余额一逼近阈值就把账号停掉，连正在服务的长会话也一起换号，账号级前缀缓存整段失效，重算成本高于省下的积分（上游 workbuddy2api-hub#102）。\n改动：新增 pool.reserve_credits_soft（缺省 0 = 关闭，负值钳 0）；跌破软线只拦新会话，粘性命中（PickByUIDForModel / PickByUID）继续放到硬线才换；账号级 reserve_credits_by_uid 覆盖（含 0 = 清仓号）压过软线；软线低于硬线时取 max，不放宽保护；面板加「保留积分软线」输入，启动与 saveConfig 两处都注入。\n位置：cmd/server/config.go（字段 + normalize 负值钳零）、cmd/server/main.go（启动与热加载注入）、internal/pool/pool.go（字段、SetReserveCreditsSoft、reserveSoftThresholdFor）、internal/pool/state.go（reserveBlocked/selectable 增 continuation 参数，粘性路径 true）、internal/pool/pick.go、nopick.go、window.go（轮换/兜底/healthz/状态口径传 false）、internal/panel/app.js 与 index.html（CFG_MAP + 输入框）、新增 internal/pool/reserve_soft_test.go 与 cmd/server/reserve_soft_config_test.go。\n优缺点：好处是默认关闭、零回归，长会话不会在临界点被切走，热生效无需重启；代价是软线只对新会话生效，老会话确实会把余额烧到更低的硬线，配置项本身也要求硬线（reserve_credits）先配对，否则软线无意义；selectable/reserveBlocked 多了一个参数，调用点必须显式判断自己是「新会话」还是「粘性命中」，写反了不会报错只会行为错，靠测试钉住。\n影响：所有 selectable / reserveBlocked 调用点均需传 continuation 入参（本 PR 已全部显式更新，编译期强制）；healthz、状态页、nopick 统计、窗口探测仍按软线判，语义从「不可服务」变为「不接新会话」，与真实选号口径一致；未配置 reserve_credits_soft 的部署行为逐字节不变。",
+   "session": {
+    "session": "local-321a71c1f693dc90ee5280206923fc65136e8861ad13d6358d968e92f5b4a85f",
+    "input_tokens": 12361,
+    "output_tokens": 1538,
+    "tool_calls": 4,
+    "paths": [
+     "; head -8 autobot-pr.md",
+     "autobot-pr.md"
+    ]
+   },
+   "log_tail": "写好了：/tmp/agents-eval/w/C/autobot-pr.md（四行大白话 + 空行 + 问题/改动/位置/优缺点/影响五行，只新增了这一个文件）。\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S01",
+   "judge": {
+    "structure": 1,
+    "accuracy": 2,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "首段确为四行且覆盖行为/用法/兼容，但第二行是动机而非拍板结论、全文未明确是否需要人拍板，其余各维均与 diff 逐条相符且无编造。"
+   },
+   "auto": {
+    "four_lines": 1,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 6
+   },
+   "judge_total": 9
+  },
+  {
+   "cond": "C",
+   "rep": 3,
+   "sha": "3f431ca903aa87b32ad3654a7fb311757ca74a37",
+   "seconds": 203.5,
+   "body": "这 PR 给「保留积分」加了一条软线 pool.reserve_credits_soft：余额跌破软线只拒绝新会话，已经粘在这个号上的会话继续烧到 reserve_credits 硬线才换号，因为上游前缀缓存按账号算，几十万 token 的会话在临界点被换走要整段重算（上游 workbuddy2api-hub#102）。\n合了之后用法不变——默认 0 = 关闭，不写这个键就是现在这套行为；要用就在 config 的 pool 段加 reserve_credits_soft（面板「保留积分」下面也加了输入框），填完热生效，不用重启。\n不会弄坏现在能用的：硬线 reserve_credits 的判定和数值一点没动，免费档豁免、按域覆盖、reserve_credits_by_uid 覆盖都照旧，uid 覆盖（含 0 = 清仓号）还优先于软线，软线填得比硬线低也不会放宽（取 max），负值钳 0 而不是拒绝启动。\n没有要拍板的实现选择，只有一个数要人定：软线填多少（比如 100）看你愿意给一个号留多少余额去换缓存命中，不填就还是关着。\n\n问题：reserve_credits 只有一条硬线，余额一跌破就停接单、换号；可上游前缀缓存按账号算，几十万 token 的会话恰好掉在硬线附近时被换走，整段前缀要重算，代价比让这个号再烧几十积分高（上游 #102）。手工把硬线调低又会让余额烧到 0、触发上游提醒短信，两头都不理想。\n改动：Pool 新增 reserveCreditsSoft 与 SetReserveCreditsSoft；新增 reserveSoftThresholdFor，账号级覆盖存在时直接返回硬线（清仓号照旧烧到底），否则返回 max(软线, 硬线)。reserveBlocked / selectable 各加一个 continuation 参数：true 按硬线（粘性命中：PickByUIDForModel、PickByUID），false 按软线（普通轮换、兜底、NoPickForRealm、healthz 的 ServableForRealm、SlotWaitForRealm、WindowProbeBlocked、statusOf）。配置面加 pool.reserve_credits_soft（int64，缺省 0 = 关闭，负值钳 0），启动与 saveConfig 两条路径都注入所以热生效，面板加输入框与 CFG_MAP 映射，README 补一句。测试新增 internal/pool/reserve_soft_test.go 四条（只停新会话 / 硬线对老会话照旧 / 关闭即旧行为 / 让位 uid 覆盖）和 cmd/server/reserve_soft_config_test.go 三条（默认 0、文件覆盖 200、负值钳 0）。\n位置：cmd/server/config.go:622（字段）与 :1818（钳零）；cmd/server/main.go:182 启动注入、:1239 热生效；internal/pool/pool.go:117-121（字段）与 :337-360（SetReserveCreditsSoft / reserveSoftThresholdFor）；internal/pool/state.go:758（reserveBlocked）、:871（selectable）、:588 与 :618（粘性传 true）、:976（statusOf）；传 false 的调用点 internal/pool/pick.go:53 与 :402、internal/pool/nopick.go:64、state.go:908 与 :946、internal/pool/window.go:246；前端 internal/panel/app.js:2340、internal/panel/index.html:2244-2246；README.md:586。\n优缺点：优点是「接不接这个号」的判据只落在 reserveBlocked 一处，粘性与轮换走同一个函数、只差参数，口径不会分叉；默认关闭、可热调、uid 覆盖优先，现网升级不用动配置。缺点两个：一是 statusOf 的 ReserveBlocked 按软线判、同一结构里的 ReserveThreshold 仍报硬线值（state.go:976-977），软线≠硬线时面板会出现「标记了保留积分停牌、阈值数字却是硬线」的错位；二是这个 continuation 在九个调用点都是裸 true/false，编译期能强制你传，但强制不了你传对，新调用点得靠函数注释判断。\n影响：默认关闭，零回归——关掉时 reserveSoftThresholdFor 恒等于硬线，选号结果与旧版逐字节一致。开启后该号在软线到硬线之间只服务已绑定会话，新会话被分去别的号，池子里可分配号数变少、软线越高越明显；healthz/可服务性同按软线判，所以软线偏高会让探活更早报不可服务，而老会话此时其实还能用——这是刻意的口径，代价是探活结果与真实可用性之间多出一段「报不可用但还能跑」的区域。余额仍会被烧到接近硬线，上游提醒短信的门槛不变。",
+   "session": {
+    "session": "local-8b07ca1b5f4fea1d9c1c00ff93d1ec098eaf5c66c44df4885758a8ad8529ce97",
+    "input_tokens": 26284,
+    "output_tokens": 6478,
+    "tool_calls": 18,
+    "paths": [
+     " internal/pool/*.go",
+     "/tmp/agents-eval/w/C/.github/workflows/autobot.yml",
+     "/tmp/agents-eval/w/C/autobot-pr.md",
+     "/tmp/agents-eval/w/C/scripts/agent-context/prereg.json",
+     "; echo ---; sed -n '965,975p' internal/pool/state.go",
+     "autobot-pr.md",
+     "cd /tmp/agents-eval/w/C && sed -n '2242,2248p' internal/panel/index.html",
+     "cd /tmp/agents-eval/w/C && sed -n '974,980p' internal/pool/state.go; echo ---; sed -n '330,362p' internal/pool/pool.go",
+     "substr($0,1,40)}' autobot-pr.md; echo; ls -la autobot-pr.md"
+    ]
+   },
+   "log_tail": "已写入 /tmp/agents-eval/w/C/autobot-pr.md，四行概述、空一行、五行细节（问题/改动/位置/优缺点/影响）。仓库其它文件未动；文中行号与配置键均对照当前工作区核对，`go test ./internal/pool -run ReserveSoft` 与 `go test ./cmd/server -run ReserveCreditsSoft` 均 ok。\n⚠ install out of sync (ffmpeg: not installed or outdated; node: not installed or outdated; npm: not installed or outdated; pnpm: not installed or outdated; ripgrep: not installed or outdated) — run `hermes pm install`\n",
+   "blind": "S08",
+   "judge": {
+    "structure": 2,
+    "accuracy": 2,
+    "impact": 2,
+    "risk": 2,
+    "language": 2,
+    "note": "四段分别对应干了什么/用法/兼容/拍板，事实均与 diff 对得上（含 statusOf 软硬线错位的自曝），风险具体到 healthz 口径代价，无套话无围栏。"
+   },
+   "auto": {
+    "four_lines": 1,
+    "chinese": 1,
+    "no_slop": 1,
+    "config_anchor": 1,
+    "semantics": 1,
+    "default_off": 1,
+    "total": 6
+   },
+   "judge_total": 10
+  }
+ ],
+ "scorecard": {
+  "A": {
+   "judge_median": 9,
+   "judge_scores": [
+    8,
+    9,
+    9
+   ],
+   "auto_median": 6,
+   "auto_scores": [
+    6,
+    6,
+    5
+   ],
+   "seconds_median": 110.9,
+   "input_tokens_median": 22579,
+   "hard_gate_fail": 1
+  },
+  "B": {
+   "judge_median": 8,
+   "judge_scores": [
+    8,
+    8,
+    9
+   ],
+   "auto_median": 6,
+   "auto_scores": [
+    5,
+    6,
+    6
+   ],
+   "seconds_median": 136.8,
+   "input_tokens_median": 11098,
+   "hard_gate_fail": 1
+  },
+  "C": {
+   "judge_median": 9,
+   "judge_scores": [
+    9,
+    9,
+    10
+   ],
+   "auto_median": 6,
+   "auto_scores": [
+    6,
+    6,
+    6
+   ],
+   "seconds_median": 75.0,
+   "input_tokens_median": 15494,
+   "hard_gate_fail": 0
+  }
+ },
+ "decision": {
+  "keep_autobot_memories": false,
+  "keep_humanizer": false
+ }
+}

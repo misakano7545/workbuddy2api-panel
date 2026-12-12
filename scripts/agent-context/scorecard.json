@@ -1,0 +1,59 @@
+{
+ "scorecard": {
+  "A": {
+   "judge_median": 9,
+   "judge_scores": [
+    8,
+    9,
+    9
+   ],
+   "auto_median": 6,
+   "auto_scores": [
+    6,
+    6,
+    5
+   ],
+   "seconds_median": 110.9,
+   "input_tokens_median": 22579,
+   "hard_gate_fail": 1
+  },
+  "B": {
+   "judge_median": 8,
+   "judge_scores": [
+    8,
+    8,
+    9
+   ],
+   "auto_median": 6,
+   "auto_scores": [
+    5,
+    6,
+    6
+   ],
+   "seconds_median": 136.8,
+   "input_tokens_median": 11098,
+   "hard_gate_fail": 1
+  },
+  "C": {
+   "judge_median": 9,
+   "judge_scores": [
+    9,
+    9,
+    10
+   ],
+   "auto_median": 6,
+   "auto_scores": [
+    6,
+    6,
+    6
+   ],
+   "seconds_median": 75.0,
+   "input_tokens_median": 15494,
+   "hard_gate_fail": 0
+  }
+ },
+ "decision": {
+  "keep_autobot_memories": false,
+  "keep_humanizer": false
+ }
+}
