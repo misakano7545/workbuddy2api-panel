@@ -459,7 +459,7 @@ def finish(src, pol):
         if code != 0:
             return False, f"{' '.join(cmd[1:])} 未通过：{out[-600:]}"
     run("git", "add", "-A")
-    run("git", *BOT, "commit", "-q", "-m", f"autobot: 借鉴 {src} 的实现（agent 改写，非原样移植）")
+    run("git", *BOT, "commit", "-q", "-m", f"feat(upstream): 借鉴 {src} 的实现（agent 改写，非原样移植）")
     return True, ""
 
 

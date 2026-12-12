@@ -664,3 +664,18 @@ func TestChatLogRowCarriesRequestID(t *testing.T) {
 		t.Fatalf("流水行必须带 credit= 段，实际输出:\n%s", out)
 	}
 }
+
+// TestInterruptedOutcomeIsNotOK 固化「outcome=interrupted → ok=false」。
+//
+// e.OK 是 outcome 的派生量：面板成功率对被打断的请求下降是有意的。曾有人把这里
+// 当 bug 改回「HTTP 200 就是 ok」，测试直接守住语义，不再靠一句话提醒。
+func TestInterruptedOutcomeIsNotOK(t *testing.T) {
+	tr := &requestTrace{id: "r1", start: time.Now(), stat: &chatStat{outcome: reqlog.OutcomeInterrupted}}
+	e := tr.event(http.StatusOK)
+	if e.Outcome != reqlog.OutcomeInterrupted {
+		t.Fatalf("outcome=%q，应保留 interrupted", e.Outcome)
+	}
+	if e.OK {
+		t.Error("interrupted 必须是 ok=false（面板成功率下降是刻意的）")
+	}
+}
