@@ -2337,7 +2337,7 @@ const CFG_MAP = {
   soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
   breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
   idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
-  reserve_credits: ['pool', 'reserve_credits'],
+  reserve_credits: ['pool', 'reserve_credits'], reserve_credits_soft: ['pool', 'reserve_credits_soft'],
   // 主动额度扫描（真计费）：开关与模型白名单要重启，周期/条数/阈值热生效。
   quota_scan_enabled: ['pool', 'quota_scan_enabled'],
   quota_scan_interval_minutes: ['pool', 'quota_scan_interval_minutes'],

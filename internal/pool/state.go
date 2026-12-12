@@ -585,7 +585,7 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 		return nil
 	}
 	now := time.Now()
-	if !p.selectable(e, now, model) {
+	if !p.selectable(e, now, model, true) {
 		return nil
 	}
 	// 积分保底（粘性路径）：与 pick 的 floorBlocked 同判据——触底 + 收费即拦
@@ -615,7 +615,7 @@ func (p *Pool) PickByUID(uid string) *auth.Auth {
 		return nil
 	}
 	now := time.Now()
-	if !p.selectable(e, now, "") {
+	if !p.selectable(e, now, "", true) {
 		return nil
 	}
 	e.lastUsed = now
@@ -753,11 +753,16 @@ func (p *Pool) AllHardCreditForRealm(realm string) bool {
 // modelFree=true（请求模型是免费档）时恒 false：额度耗尽连 x0.00 免费档也会 429 14018，
 // 见底的号要把最后额度留给免费模型（保命模式付费/免费档分流，借鉴 swysgh/workbuddy2api）。
 // 阈值优先级：账号级覆盖 > 按域 > 全局（见 reserveThresholdFor）。
-func (p *Pool) reserveBlocked(e *entry, modelFree bool) bool {
+// continuation=true（这个号已经在服务当前会话）时按硬线判，反之按软线（见
+// reserveSoftThresholdFor）——软线只用来停新会话，避免在临界点把暖缓存的老会话换走。
+func (p *Pool) reserveBlocked(e *entry, modelFree, continuation bool) bool {
 	if modelFree {
 		return false
 	}
 	t := p.reserveThresholdFor(e)
+	if !continuation {
+		t = p.reserveSoftThresholdFor(e)
+	}
 	return t > 0 && e.creditsTotal > 0 && e.credits <= t
 }
 
@@ -863,8 +868,8 @@ func (p *Pool) dailyCapped(e *entry, now time.Time) bool {
 // selectable 选号判据（调用方须持锁）：健康（model 非空走 6004 模型豁免口径）+
 // 未占满在途 + 未因保留积分停牌（免费档豁免，见 modelFreeOf）+ 当日预算未用完
 // （dailyCapped，免费档不豁免）。选号入口统一走这里，「不可选」的 policy 只此一处。
-func (p *Pool) selectable(e *entry, now time.Time, model string) bool {
-	if p.inFlightFull(e) || p.reserveBlocked(e, p.modelFreeOf(e, model)) {
+func (p *Pool) selectable(e *entry, now time.Time, model string, continuation bool) bool {
+	if p.inFlightFull(e) || p.reserveBlocked(e, p.modelFreeOf(e, model), continuation) {
 		return false
 	}
 	// 每日积分预算：当日实扣到线即让位，其他号继续接单。
@@ -900,7 +905,7 @@ func (p *Pool) ServableForRealm(realm string) bool {
 		if p.inFlightFull(e) {
 			continue
 		}
-		if p.reserveBlocked(e, false) {
+		if p.reserveBlocked(e, false, false) {
 			continue // 保留积分停牌号不接单 → 不算可服务（同 inFlightFull 口径；探活无模型上下文，按付费口径）
 		}
 		if p.dailyCapped(e, now) {
@@ -938,7 +943,7 @@ func (p *Pool) SlotWaitForRealm(model, realm string) bool {
 		if p.dailyCapped(e, now) {
 			continue // 满额要等到次日 0 点，等名额不会变好（同 reserveBlocked 口径）
 		}
-		if p.inFlightFull(e) && !p.reserveBlocked(e, p.modelFreeOf(e, model)) {
+		if p.inFlightFull(e) && !p.reserveBlocked(e, p.modelFreeOf(e, model), false) {
 			return true
 		}
 	}
@@ -968,7 +973,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		// 每模型一行（modelCooldowns 内未到期的条目），多模型同时限流全部展示。
 		// 到期判据 = 该模型的独立冷却 until 未过；条件满足才输出，随到期自然消失，
 		// 普通软冷却（无模型级表）/硬冷却不产生台账（零回归）。
-		ReserveBlocked:           p.reserveBlocked(e, false),
+		ReserveBlocked:           p.reserveBlocked(e, false, false),
 		ReserveThreshold:         p.reserveThresholdFor(e),
 		RateLimitedModels:        p.rateLimitedModelsLocked(e, now),
 		Realm:                    e.a.Realm(),
