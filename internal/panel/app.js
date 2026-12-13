@@ -4694,6 +4694,12 @@ function expDayDiff(dateStr) {
 }
 
 function renderExpirySnapshot(d) {
+  /* 禁用 / 暂停的号单列。它们不参与选号，积分无法消耗，却和可用号一起进了「该日到期」
+     合计，把到期压力抬高（实测 25 个号里 10 个禁用，占未到期批次的 35%）。而且余额后台
+     刷新会跳过禁用号（schedule.include_disabled_in_tasks=false），这些行的数据停在最后一次
+     成功刷新，日期一过又会被 days>=0 静默丢掉，看起来像「被消耗了」。
+     处理：单列「不可消耗」分组、不进合计、日均需耗留 —，但保留日期与金额——重新登录 /
+     解禁后积分仍在，到期前重登是真实的行动信号，不能藏。 */
   const rows = [];
   for (const a of (d && d.accounts) || []) {
     const bs = expBucketList(a).filter(b => {
@@ -4701,7 +4707,7 @@ function renderExpirySnapshot(d) {
       return days !== null && days >= 0;
     });
     if (!bs.length) continue;  // 无未来批次（长期包/已清空）不入表
-    rows.push({ a, bs });
+    rows.push({ a, bs, frozen: !!(a.disabled || a.paused) });
   }
   // 按最早到期日升序；同一天按昵称/uid 兜底，保证多次刷新顺序稳定。
   rows.sort((x, y) => {
@@ -4710,6 +4716,9 @@ function renderExpirySnapshot(d) {
     const ay = String(y.a.nickname || y.a.uid || '');
     return ax < ay ? -1 : ax > ay ? 1 : 0;
   });
+  // 排序后再分组：组内仍按到期日升序，可用组在前、冻结组单列在表尾。
+  const usableRows = rows.filter(r => !r.frozen);
+  const frozenRows = rows.filter(r => r.frozen);
   const EXP_HEAD = 3;  // 默认只展开最近到期的 3 个账号，其余收纳成一行
   /* 「最近到期」这一格分两层（用户反馈：旧版日期 / 随后 N 批 / 7 天内合计 三行
      同字号同颜色，主次分不出来）：
@@ -4717,13 +4726,18 @@ function renderExpirySnapshot(d) {
        第二行 = 后续批次索引，只给日期与剩余量，弱化到 --ink-3 / 12px。
      该批积分与日均需耗本来就有独立列，这里不再重复一遍；紧急性依旧只由
      「距到期」列着色，不额外加色点。 */
-  const rowOf = ({ a, bs }, hidden) => {
+  const rowOf = ({ a, bs, frozen }, hidden) => {
     const first = bs[0];
     const days = expDayDiff(first.date);
     const daily = Math.ceil(first.remain / Math.max(1, days));
     const week = bs.filter(b => expDayDiff(b.date) <= 7).reduce((s, b) => s + b.remain, 0);
-    const color = days <= 3 ? 'var(--bad)' : days <= 7 ? 'var(--warn)' : 'var(--ok)';
+    // 冻结号没有「消耗」可言：距到期与金额弱化，日均需耗留 —；日期照常显示（重登截止）。
+    const color = frozen ? 'var(--ink-3)' : days <= 3 ? 'var(--bad)' : days <= 7 ? 'var(--warn)' : 'var(--ok)';
     const when = days === 0 ? '今天到期' : days === 1 ? '明天到期' : days + ' 天后到期';
+    const badge = frozen
+      ? '<span class="tag mute" style="margin-left:6px" title="不参与选号，积分无法消耗；重新登录 / 解禁后可在到期前使用">' +
+        (a.disabled ? '已禁用' : '已暂停') + '·不可消耗</span>'
+      : '';
     const head = '<div class="exp-first">' +
       '<span class="exp-date">' + esc(first.date) + '</span>' +
       '<span class="exp-days">（' + when + '）</span>' +
@@ -4733,22 +4747,23 @@ function renderExpirySnapshot(d) {
     const rest = bs.slice(1, 4).map(b => '<span>随后 ' + esc(b.date.slice(5)) + ' · ' +
       fmtTok(b.remain) + '</span>').join('');
     const more = bs.length > 4 ? '<span>等 ' + bs.length + ' 批</span>' : '';
-    return '<tr' + (hidden ? ' data-exp-row="rest" hidden' : '') + '>' +
-      '<td>' + remarkName(a.uid, esc(a.nickname || String(a.uid || '').slice(0, 8))) + '</td>' +
+    return '<tr' + (hidden ? ' data-exp-row="' + (frozen ? 'frozen' : 'rest') + '" hidden' : '') + '>' +
+      '<td>' + remarkName(a.uid, esc(a.nickname || String(a.uid || '').slice(0, 8))) + badge + '</td>' +
       '<td>' + head +
         (rest ? '<div class="exp-batches">' + rest + more + '</div>' : '') + '</td>' +
       '<td class="num" style="color:' + color + '">' +
         (days === 0 ? '今天' : days === 1 ? '明天' : days + ' 天') + '</td>' +
-      '<td class="num">' + fmtTok(first.remain) + '</td>' +
-      '<td class="num">' + fmtTok(daily) + '</td>' +
+      '<td class="num">' +
+        (frozen ? '<span style="color:var(--ink-3)">' + fmtTok(first.remain) + '</span>' : fmtTok(first.remain)) + '</td>' +
+      '<td class="num">' + (frozen ? '—' : fmtTok(daily)) + '</td>' +
       '</tr>';
   };
-  // 跨账号合计（issue #102）：同一份快照、同样只算有未来批次的号，按 UTC+8 自然日
-  // 累加「该日到期」。cn/global 的积分不同源，混用时按域分开合计——混加一行没有意义。
+  // 跨账号合计（issue #102）：只算可消耗的号（冻结号的积分花不出去，计入合计只会制造假压力），
+  // 按 UTC+8 自然日累加「该日到期」。cn/global 的积分不同源，混用时按域分开合计。
   const expRealm = a => (a.realm === 'global' ? 'global' : 'cn');
-  const splitRealm = new Set(rows.map(r => expRealm(r.a))).size > 1;
+  const splitRealm = new Set(usableRows.map(r => expRealm(r.a))).size > 1;
   const dayMap = new Map();
-  for (const { a, bs } of rows) {
+  for (const { a, bs } of usableRows) {
     for (const b of bs) {
       const key = (splitRealm ? expRealm(a) + '|' : '') + b.date;
       let t = dayMap.get(key);
@@ -4760,7 +4775,9 @@ function renderExpirySnapshot(d) {
   const dayTotals = [...dayMap.values()].sort((x, y) =>
     (x.date < y.date ? -1 : x.date > y.date ? 1 : 0) || (x.realm < y.realm ? -1 : 1));
   if ($('expTotalNote')) {
-    $('expTotalNote').textContent = dayTotals.length ? dayTotals.length + ' 个到期日' : '暂无';
+    $('expTotalNote').textContent = dayTotals.length
+      ? dayTotals.length + ' 个到期日' + (frozenRows.length ? '（不含不可消耗账号）' : '')
+      : '暂无';
   }
   $('expTotalBody').innerHTML = dayTotals.map(t => {
     const days = expDayDiff(t.date);
@@ -4773,15 +4790,31 @@ function renderExpirySnapshot(d) {
       '<td class="num">' + t.uids.size + '</td></tr>';
   }).join('');
   // 收纳行沿用「积分构成」页的分组行样式（pk-group-summary / pk-group-toggle）。
-  const rest = rows.slice(EXP_HEAD);
-  $('expBody').innerHTML = !rows.length ? '<tr><td colspan="5">暂无未来到期批次</td></tr>'
-    : rows.slice(0, EXP_HEAD).map(r => rowOf(r, false)).join('') +
+  const rest = usableRows.slice(EXP_HEAD);
+  const usableHtml = usableRows.length
+    ? usableRows.slice(0, EXP_HEAD).map(r => rowOf(r, false)).join('') +
       (rest.length ? '<tr class="pk-group-summary"><td colspan="5">' +
         '<button type="button" class="pk-group-toggle" data-exp-rest="' + rest.length +
         '" aria-expanded="false">其余 ' + rest.length + ' 个账号，展开</button></td></tr>' +
-        rest.map(r => rowOf(r, true)).join('') : '');
+        rest.map(r => rowOf(r, true)).join('') : '')
+    : '<tr><td colspan="5">可用账号暂无未来到期批次</td></tr>';
+  // 冻结组单列在表尾，默认收起：标题说明「不可消耗 + 数据停在禁用前」，行内保留日期与金额。
+  const frozenHtml = frozenRows.length
+    ? '<tr class="pk-group-summary"><td colspan="5">' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="pk-group-toggle" style="width:auto" data-exp-frozen="' + frozenRows.length +
+      '" aria-expanded="false"><span data-exp-frozen-lb>另有 ' + frozenRows.length +
+      ' 个不可消耗账号（已禁用 / 已暂停），展开</span></button>' +
+      // .exp-est 的样式只挂在 .exp-first 下，这里在分组行里，颜色与字号得自带。
+      '<span class="exp-est" style="font-size:11px;color:var(--ink-3);cursor:default" ' +
+      'title="余额后台刷新会跳过禁用账号，这些行停在最后一次成功刷新">积分无法消耗，不计入合计与日均；重新登录 / 解禁后可在到期前使用</span>' +
+      '</div>' +
+      '</td></tr>' + frozenRows.map(r => rowOf(r, true)).join('')
+    : '';
+  $('expBody').innerHTML = usableHtml + frozenHtml;
   // 重建 tbody 后恢复用户上次的展开选择（否则下一轮 5s 轮询会把展开收回）。
   applyRestToggle($('expBody'), restOpen.expBody);
+  applyFrozenToggle($('expBody'), restOpen.expFrozen);
   // 数据节奏透明化：界面 5 秒轮询，但卡片只随余额后台刷新更新（默认每 5 分钟）。
   const iv = Number(d && d.balance_refresh_sec) || 0;
   const at = d && d.balance_refreshed_at ? new Date(d.balance_refreshed_at).getTime() : 0;
@@ -4793,8 +4826,11 @@ function renderExpirySnapshot(d) {
       cadence += '，' + (min < 1 ? '刚刚更新' : min + ' 分钟前更新');
     }
   }
-  $('expNote').textContent = rows.length
-    ? rows.length + ' 个账号有未到期批次 · ' + cadence + ' · 明细见「积分构成」'
+  const noteParts = [];
+  if (usableRows.length) noteParts.push(usableRows.length + ' 个账号有未到期批次');
+  if (frozenRows.length) noteParts.push(frozenRows.length + ' 个不可消耗（禁用/暂停）已单列');
+  $('expNote').textContent = noteParts.length
+    ? noteParts.join(' · ') + ' · ' + cadence + ' · 明细见「积分构成」'
     : '暂无未来到期批次';
 }
 
@@ -4808,6 +4844,22 @@ function applyRestToggle(body, expanded) {
   btn.setAttribute('aria-expanded', String(!!expanded));
   btn.textContent = (expanded ? '收起其余 ' : '其余 ') + btn.dataset.expRest + ' 个账号' +
     (expanded ? '' : '，展开');
+}
+
+// applyFrozenToggle 与 applyRestToggle 同款：禁用 / 暂停号的「不可消耗」分组独立收起，
+// 展开态存在 restOpen.expFrozen 里（同一个对象，渲染重建后由本函数恢复）。
+// 与可用组分开的状态，避免「展开其余账号」把冻结组一起拉开。
+function applyFrozenToggle(body, expanded) {
+  if (!body) return;
+  const btn = body.querySelector('button[data-exp-frozen]');
+  if (!btn) return;
+  body.querySelectorAll('tr[data-exp-row="frozen"]').forEach(row => { row.hidden = !expanded; });
+  btn.setAttribute('aria-expanded', String(!!expanded));
+  const lb = btn.querySelector('[data-exp-frozen-lb]');
+  if (lb) {
+    lb.textContent = (expanded ? '收起 ' : '另有 ') + btn.dataset.expFrozen +
+      ' 个不可消耗账号（已禁用 / 已暂停）' + (expanded ? '' : '，展开');
+  }
 }
 
 // 收纳行展开/收起（与「积分构成」页 pkDetail 同款：查 data 行 + aria-expanded + 改按钮文案）。
@@ -4825,6 +4877,20 @@ function bindRestToggle(id) {
   });
 }
 bindRestToggle('expBody');
+
+// 冻结组（禁用 / 暂停）的独立展开监听：状态同样写 restOpen，但用另一个键。
+function bindFrozenToggle(id) {
+  const body = $(id);
+  if (!body) return;
+  body.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-exp-frozen]');
+    if (!btn) return;
+    const next = btn.getAttribute('aria-expanded') !== 'true';
+    restOpen.expFrozen = next;
+    applyFrozenToggle(body, next);
+  });
+}
+bindFrozenToggle('expBody');
 
 /* ── 精简 QR 编码器（券码 + 登录授权链接用）────────────────────────────
    规格子集：byte 模式、ECC L、版本 1-6（v6 两块相等，需交织）、固定掩码 0。

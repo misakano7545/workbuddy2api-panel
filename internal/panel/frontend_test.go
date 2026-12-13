@@ -2398,7 +2398,8 @@ ctx.$ = id => ctx[id];
 vm.createContext(ctx);
 // 展开态恢复另有专测；这里只断言快照/排序/兜底渲染（桩无按钮 → applyRestToggle 直接返回）。
 vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' +
-  src.slice(start, end) + '\nthis.renderExpirySnapshot=renderExpirySnapshot;', ctx);
+  src.slice(start, end) +
+  '\nthis.renderExpirySnapshot=renderExpirySnapshot;this.applyFrozenToggle=applyFrozenToggle;', ctx);
 const day = n => {
   const d = new Date(Date.now() + n * 86400000);
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -2554,6 +2555,119 @@ process.stdout.write(JSON.stringify({
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("acc state pref 输出缺少 %q: %s", want, got)
+		}
+	}
+}
+
+// TestAppJSExpiryFrozenAccounts 禁用 / 暂停的号必须单列、不进跨账号合计：
+// 它们不参与选号，积分无法消耗，混进「该日到期」只会制造假压力（实测占未到期批次 35%）。
+// 同时断言行内保留日期与金额、日均需耗留 —、分组独立收起（不与「其余账号」共用状态），
+// 以及只有冻结号时可用组给出明确占位而不是整表宣称「暂无」。
+func TestAppJSExpiryFrozenAccounts(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; expiry frozen test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function expCSTDate');
+const end = src.indexOf('// 收纳行展开/收起');
+if (start < 0 || end < 0) throw new Error('expiry snapshot helpers not found');
+const ctx = {
+  Number, String, Array, Date, Math, JSON, PK_DAY_MS: 86400000,
+  expBody: { innerHTML: '', querySelector: () => null }, expNote: { textContent: '' },
+  expTotalBody: { innerHTML: '' }, expTotalNote: { textContent: '' },
+  esc: s => String(s), fmtTok: n => String(n),
+  remarkName: (uid, html) => html,
+  remarkText: (uid, name) => name,
+  pkExpiryDateTime: ms => new Date(ms).toISOString(),
+};
+ctx.$ = id => ctx[id];
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' +
+  src.slice(start, end) +
+  '\nthis.renderExpirySnapshot=renderExpirySnapshot;this.applyFrozenToggle=applyFrozenToggle;', ctx);
+const day = n => {
+  const d = new Date(Date.now() + n * 86400000);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(d);
+  const p = t => (parts.find(x => x.type === t) || {}).value;
+  return p('year') + '-' + p('month') + '-' + p('day');
+};
+ctx.renderExpirySnapshot({
+  balance_refresh_sec: 300,
+  accounts: [
+    { uid: 'u1', nickname: 'U1', credits_expiry_buckets: [{ date: day(2), remain: 100 }] },
+    { uid: 'd1', nickname: 'D1', disabled: true, credits_expiry_buckets: [{ date: day(1), remain: 500 }] },
+    { uid: 'p1', nickname: 'P1', paused: true, credits_expiry_buckets: [{ date: day(1), remain: 300 }] },
+  ],
+});
+const html = ctx.expBody.innerHTML;
+const tot = ctx.expTotalBody.innerHTML;
+// 下面还要渲「只有冻结号」的快照，两个 note 先取。
+const note = ctx.expNote.textContent, totNote = ctx.expTotalNote.textContent;
+// 只有冻结号时：可用组要给占位，冻结组仍完整展示。
+ctx.renderExpirySnapshot({ accounts: [
+  { uid: 'd2', nickname: 'D2', disabled: true,
+    credits_expiry_buckets: [{ date: day(1), remain: 10 }] },
+] });
+const onlyFrozen = ctx.expBody.innerHTML;
+// 分组收起/展开是独立状态：直接驱动 applyFrozenToggle 检查行、aria 与文案。
+const mkRow = () => ({ hidden: false });
+const rowsF = [mkRow(), mkRow()];
+const lb = { textContent: '' };
+const btn = {
+  dataset: { expFrozen: '2' }, attrs: {},
+  setAttribute(k, v) { this.attrs[k] = v; },
+  getAttribute(k) { return this.attrs[k]; },
+  querySelector: sel => (sel === '[data-exp-frozen-lb]' ? lb : null),
+};
+const body = {
+  querySelector: sel => (sel === 'button[data-exp-frozen]' ? btn : null),
+  querySelectorAll: sel => (sel === 'tr[data-exp-row="frozen"]' ? rowsF : []),
+};
+ctx.applyFrozenToggle(body, true);
+const openedOk = !rowsF[0].hidden && !rowsF[1].hidden &&
+  btn.attrs['aria-expanded'] === 'true' &&
+  lb.textContent === '收起 2 个不可消耗账号（已禁用 / 已暂停）';
+ctx.applyFrozenToggle(body, false);
+const closedOk = rowsF[0].hidden && rowsF[1].hidden &&
+  btn.attrs['aria-expanded'] === 'false' &&
+  lb.textContent === '另有 2 个不可消耗账号（已禁用 / 已暂停），展开';
+process.stdout.write(JSON.stringify({
+  group: html.includes('data-exp-frozen="2"'),
+  badges: html.includes('已禁用·不可消耗') && html.includes('已暂停·不可消耗'),
+  frozenHidden: (html.match(/data-exp-row="frozen" hidden/g) || []).length === 2,
+  dash: html.includes('>—<'),
+  usableTotals: tot.includes('>100<') && !tot.includes('500') && !tot.includes('300'),
+  totNote, note,
+  onlyPlaceholder: onlyFrozen.includes('可用账号暂无未来到期批次'),
+  onlyGroup: onlyFrozen.includes('data-exp-frozen="1"'),
+  openedOk, closedOk,
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "expiry-frozen-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("expiry frozen node test failed: %v\n%s", err, out)
+	}
+	got := strings.TrimSpace(string(out))
+	for _, want := range []string{
+		`"group":true`, `"badges":true`, `"frozenHidden":true`, `"dash":true`,
+		`"usableTotals":true`, `"onlyPlaceholder":true`, `"onlyGroup":true`,
+		`"totNote":"1 个到期日（不含不可消耗账号）"`,
+		`1 个账号有未到期批次`, `2 个不可消耗（禁用/暂停）已单列`,
+		`"openedOk":true`, `"closedOk":true`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expiry frozen 输出缺少 %q: %s", want, got)
 		}
 	}
 }
