@@ -539,16 +539,32 @@ let lastAccountsList = [];
 let accGroupFilter = '';
 let lastVisibleAccounts = [];
 
-/* 鉴权状态筛选（issue #338）：取值就是服务端 Status.auth_state 的枚举，不在前端另立一套。
+/* 鉴权状态筛选（issue #338）：下拉按 accStateOf 的归类取值，服务端 auth_state 原样保留
+   （行内标签与「导出状态清单」仍读它，处置原因不丢）。
    顺序即下拉顺序：先把要动手的排前面，正常号最后。
    选中值按 #160 的下拉记忆落本机（wb2api.pref.v1 的 accState）：**首访仍是「全部状态」**
    （#338 的可见性不动，新浏览器照样先看到待重登/封禁号），但用户主动选过一次之后，
    刷新/重开保持该选择——运营常用「正常」视图，不必每次重选。空值 = 删键 = 全部。 */
 const ACC_STATES = [
   ['reauth', '待重登'], ['restricted', '上游封禁'], ['renew_dead', '续期失效'],
-  ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['ok', '正常'],
+  ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['paused', '已暂停选号'],
+  ['ok', '正常'],
 ];
 let accStateFilter = prefGet('accState');
+
+/* accStateOf 状态下拉的归类（只在前端多一层，不改服务端 auth_state）：
+   - 已禁用 → 一律「其它禁用」（服务端按原因给的是 reauth / restricted / disabled，这里不拆）；
+   - 未禁用但 RT 已死 / 疑似登录失效 → 保持原枚举（债务优先：别把要处理的号藏进「已暂停」）；
+   - 未禁用且暂停选号 → 「已暂停」（新增伪状态：暂停只是临时让位，与禁用不是一回事）；
+   - 其余 → 服务端 auth_state（正常）。
+   这样「正常」= 真正在选号池里的号，暂停号不再混在里面数。 */
+function accStateOf(s) {
+  if (s.disabled) return 'disabled';
+  const st = s.auth_state || '';
+  if (st === 'renew_dead' || st === 'session_dead') return st;
+  if (s.paused) return 'paused';
+  return st;
+}
 
 /* syncStateFilter 重建状态下拉（数量按全池算，与 realm 页签同口径：筛了国内版也能看到
    全池有 6 个待重登）。选中值在新池里没有就退回「全部状态」，否则会筛出永远空表。
@@ -558,7 +574,7 @@ function syncStateFilter() {
   const sel = $('accStateFilter');
   if (!sel) return;
   const cnt = {};
-  lastAccountsList.forEach(s => { const k = s.auth_state || ''; cnt[k] = (cnt[k] || 0) + 1; });
+  lastAccountsList.forEach(s => { const k = accStateOf(s); cnt[k] = (cnt[k] || 0) + 1; });
   const opts = ACC_STATES.filter(([k]) => cnt[k]);
   if (lastAccountsList.length && accStateFilter && !opts.some(([k]) => k === accStateFilter)) {
     accStateFilter = '';
@@ -615,7 +631,7 @@ function renderAccounts(list) {
   syncStateFilter();
   // 鉴权状态筛选与 realm/分组是「与」关系：筛了待重登再筛国内版，看的是国内的待重登。
   if (accStateFilter) {
-    filtered = filtered.filter(s => (s.auth_state || '') === accStateFilter);
+    filtered = filtered.filter(s => accStateOf(s) === accStateFilter);
   }
   lastVisibleAccounts = filtered;
   // 组内批量只在「筛到某一组」时才露出来：全部分组下这几个按钮等于第二个「全部签到」，

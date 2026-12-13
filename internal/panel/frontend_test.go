@@ -1408,6 +1408,7 @@ const stubs = {
   document: { activeElement: null },
   lastAccountsList: [], accRealmFilter: 'all',
   accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {}, syncStateFilter: () => {}, ACC_STATES: [], accStateFilter: '',
+  accStateOf: s => (s.auth_state || ''),
   esc: x => String(x == null ? '' : x),
   remarkName: (uid, name) => name,
   rateLimitRowsHtml: () => '',
@@ -2669,6 +2670,55 @@ process.stdout.write(JSON.stringify({
 		if !strings.Contains(got, want) {
 			t.Fatalf("expiry frozen 输出缺少 %q: %s", want, got)
 		}
+	}
+}
+
+// TestAppJSAccStateOf 状态下拉的归类：已禁用一律「其它禁用」（不按服务端原因拆），
+// 未禁用的鉴权债务（续期失效 / 疑似登录失效）优先于「已暂停」，暂停选号单列「已暂停」，
+// 其余才是「正常」。行内标签与 CSV 仍读服务端 auth_state，不受影响。
+func TestAppJSAccStateOf(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; acc state of test skipped")
+	}
+	script := `const fs = require('fs'); const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('/* accStateOf 状态下拉的归类');
+const e = src.indexOf('/* syncStateFilter 重建状态下拉');
+if (s < 0 || e < 0) throw new Error('accStateOf block not found');
+const ctx = { String };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(s, e) + '\nthis.f=accStateOf;', ctx);
+const rows = [
+  { uid: 'ok', auth_state: 'ok' },
+  { uid: 'paused', auth_state: 'ok', paused: true },
+  { uid: 'off', auth_state: 'disabled', disabled: true },
+  { uid: 'reauthOff', auth_state: 'reauth', disabled: true },
+  { uid: 'restrictedOff', auth_state: 'restricted', disabled: true },
+  { uid: 'renew', auth_state: 'renew_dead' },
+  { uid: 'renewPaused', auth_state: 'renew_dead', paused: true },
+  { uid: 'sdead', auth_state: 'session_dead' },
+];
+process.stdout.write(JSON.stringify({
+  map: rows.map(r => r.uid + '=' + ctx.f(r)).join(' '),
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "acc-state-of-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("acc state of node test failed: %v\n%s", err, out)
+	}
+	got := strings.TrimSpace(string(out))
+	want := `"map":"ok=ok paused=paused off=disabled reauthOff=disabled restrictedOff=disabled ` +
+		`renew=renew_dead renewPaused=renew_dead sdead=session_dead"`
+	if !strings.Contains(got, want) {
+		t.Fatalf("acc state of 输出不对: %s", got)
 	}
 }
 
