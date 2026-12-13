@@ -100,6 +100,7 @@ const stubs = {
   lastAccountsList: [], accRealmFilter: 'all',
   accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {},
   syncStateFilter: () => {}, accStateFilter: '',
+  accSel: new Set(), syncAccSelBar: () => {},
   ACC_STATES: [['reauth', '待重登'], ['restricted', '上游封禁'], ['renew_dead', '续期失效'],
     ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['ok', '正常']],
   esc: x => String(x == null ? '' : x),

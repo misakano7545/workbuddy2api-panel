@@ -1408,6 +1408,7 @@ const stubs = {
   document: { activeElement: null },
   lastAccountsList: [], accRealmFilter: 'all',
   accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {}, syncStateFilter: () => {}, ACC_STATES: [], accStateFilter: '',
+  accSel: new Set(), syncAccSelBar: () => {},
   esc: x => String(x == null ? '' : x),
   remarkName: (uid, name) => name,
   rateLimitRowsHtml: () => '',
@@ -2669,6 +2670,222 @@ process.stdout.write(JSON.stringify({
 		if !strings.Contains(got, want) {
 			t.Fatalf("expiry frozen 输出缺少 %q: %s", want, got)
 		}
+	}
+}
+
+// TestAppJSAccMultiSelect 账号池多选：勾选集合按 uid 存，跨 5s 轮询重画与切筛选都保留，
+// 空快照不清、账号被移除才清掉；行高亮、表头全选态（checked / indeterminate）与选择条计数
+// 都由集合推导。
+func TestAppJSAccMultiSelect(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; acc multi select test skipped")
+	}
+	script := `const fs = require('fs'); const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('/* 多选（批量暂停 / 恢复选号）');
+const e = src.indexOf('// renderModelLocks');
+if (s < 0 || e < 0) throw new Error('accounts block not found');
+const els = {};
+const el = k => (els[k] = els[k] || { textContent: '', value: '', innerHTML: '', hidden: false,
+  checked: false, indeterminate: false, querySelectorAll: () => [] });
+const store = {};
+const ctx = {
+  String, Set, Number, Date, Math, Array, Object,
+  document: { activeElement: null },
+  prefGet: k => store[k] || '',
+  prefSet: (k, v) => { if (v) store[k] = v; else delete store[k]; },
+  esc: x => String(x == null ? '' : x),
+  remarkName: (uid, name) => name,
+  accountProxyHTML: () => '',
+  rateLimitRowsHtml: () => '',
+  disabledKind: () => null, disabledAge: () => '',
+  ago: () => '刚刚', dur: () => '12m',
+  formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
+  $: el,
+  setHTML: (node, html) => { node.innerHTML = html; },
+};
+vm.createContext(ctx);
+// lastAccountsList / accRealmFilter / accGroupFilter / lastVisibleAccounts 声明在切片起点之前，
+// 这里补一份（与 TestAppJSAccountCreditsNoProgressBar 同款）。
+vm.runInContext("'use strict';\n" +
+  "let lastAccountsList = []; let accRealmFilter = 'all'; let accGroupFilter = ''; let lastVisibleAccounts = [];\n" +
+  src.slice(s, e) +
+  '\nthis.render=renderAccounts;this.sel=accSel;this.setState=v=>{accStateFilter=v;};', ctx);
+const pool = [
+  { uid: 'a', nickname: 'A', auth_state: 'ok' },
+  { uid: 'b', nickname: 'B', auth_state: 'ok', paused: true },
+  { uid: 'c', nickname: 'C', auth_state: 'disabled', disabled: true },
+  { uid: 'd', nickname: 'D', auth_state: 'ok' },
+];
+const cnt = (html, re) => (html.match(re) || []).length;
+// 1) 初始：每行一个勾选框、无勾选、选择条隐藏。
+ctx.render(pool);
+const html0 = el('accBody').innerHTML;
+const boxes = cnt(html0, /data-acc-sel="/g);
+const barHidden0 = el('accSelBar').hidden;
+// 2) 勾两个（一个可用、一个禁用）：行高亮 + checked + 选择条计数；表头是「部分选中」。
+ctx.sel.add('a'); ctx.sel.add('c');
+ctx.render(pool);
+const html1 = el('accBody').innerHTML;
+const checked1 = cnt(html1, /data-acc-sel="[^"]+" checked/g);
+const selOn1 = cnt(html1, /sel-on/g);
+const barText1 = el('accSelCnt').textContent, barHidden1 = el('accSelBar').hidden;
+const headPartial = !el('accSelAll').checked && el('accSelAll').indeterminate;
+// 3) 5s 轮询重画：勾选态必须还在（状态只在集合里，不在 DOM 上）。
+ctx.render(pool);
+const checked2 = cnt(el('accBody').innerHTML, /data-acc-sel="[^"]+" checked/g);
+// 4) 切筛选（只看正常）：集合跨筛选保留，选择条报「当前视图」，表头仍是部分选中。
+ctx.setState('ok');
+ctx.render(pool);
+const rows3 = cnt(el('accBody').innerHTML, /data-acc-sel="/g);
+const barText3 = el('accSelCnt').textContent;
+const headPartial3 = !el('accSelAll').checked && el('accSelAll').indeterminate;
+// 5) 空快照：轮询偶发空 payload 不能把勾选当「账号没了」清掉（与 #381 同款守卫）。
+ctx.setState('');
+ctx.render([]);
+const emptyKept = [...ctx.sel].sort().join(',');
+const barTextEmpty = el('accSelCnt').textContent;
+ctx.render(pool);
+const checkedAfterEmpty = cnt(el('accBody').innerHTML, /data-acc-sel="[^"]+" checked/g);
+// 6) 账号被移除：集合里只剩还在池里的 uid。
+ctx.render(pool.filter(x => x.uid !== 'c'));
+const afterPrune = [...ctx.sel].sort().join(',');
+process.stdout.write(JSON.stringify({
+  boxes, barHidden0, checked1, selOn1, barText1, barHidden1, headPartial,
+  checked2, rows3, barText3, headPartial3, emptyKept, barTextEmpty, checkedAfterEmpty, afterPrune,
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "acc-multisel-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("acc multi select node test failed: %v\n%s", err, out)
+	}
+	got := strings.TrimSpace(string(out))
+	for _, want := range []string{
+		`"boxes":4`, `"barHidden0":true`, `"checked1":2`, `"selOn1":2`,
+		`"barText1":"已选 2 个"`, `"barHidden1":false`, `"headPartial":true`,
+		`"checked2":2`, `"rows3":3`, `"barText3":"已选 2 个 · 当前视图 1"`, `"headPartial3":true`,
+		`"emptyKept":"a,c"`, `"barTextEmpty":"已选 2 个 · 当前视图 0"`,
+		`"checkedAfterEmpty":2`, `"afterPrune":"a"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("acc multi select 输出缺少 %q: %s", want, got)
+		}
+	}
+}
+
+// TestAppJSAccBatchPauseResume 选中批量只做暂停 / 恢复选号：目标按状态过滤（已禁用、
+// 已是目标状态的跳过）、顺序打单号接口、「只留已选」按整池算且在剩余可选为 0 时拦下。
+func TestAppJSAccBatchPauseResume(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; acc batch pause/resume test skipped")
+	}
+	script := `const fs = require('fs'); const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const s = src.indexOf('/* 选中批量（只做暂停 / 恢复选号）');
+const e = src.indexOf('/* ── 模型');
+if (s < 0 || e < 0) throw new Error('sel batch block not found');
+const calls = [], toasts = [], questions = [];
+let confirmAns = true, rendered = 0;
+const handlers = {};
+const mk = id => ({ addEventListener: (t, fn) => { handlers[id + ':' + t] = fn; } });
+const els = { accSelBar: mk('accSelBar'), accSelAll: mk('accSelAll') };
+const ctx = {
+  String, Set, encodeURIComponent,
+  $: id => els[id] || null,
+  api: async p => { calls.push(p); return { ok: true }; },
+  toast: (m, k) => toasts.push((k || '') + '|' + m),
+  confirm: q => { questions.push(q); return confirmAns; },
+  loadOverview: () => {},
+  remarkText: (uid, name) => name || uid,
+  accSel: new Set(),
+  lastAccountsList: [], lastVisibleAccounts: [],
+  renderAccounts: () => { rendered++; },
+};
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(s, e), ctx);
+const pool = [
+  { uid: 'a', nickname: 'A', auth_state: 'ok' },
+  { uid: 'b', nickname: 'B', auth_state: 'ok', paused: true },
+  { uid: 'c', nickname: 'C', auth_state: 'disabled', disabled: true },
+  { uid: 'd', nickname: 'D', auth_state: 'ok' },
+];
+ctx.lastAccountsList = pool; ctx.lastVisibleAccounts = pool;
+const bar = handlers['accSelBar:click'];
+const btn = act => ({ target: { closest: sel => (sel === 'button[data-sact]' ? { dataset: { sact: act } } : null) } });
+(async () => {
+  // 1) 暂停：勾了可用 / 已暂停 / 已禁用三个 → 只对可用那个发请求。
+  ctx.accSel.clear(); ['a', 'b', 'c'].forEach(u => ctx.accSel.add(u));
+  calls.length = 0; toasts.length = 0; questions.length = 0;
+  await bar(btn('pause'));
+  const pauseCalls = calls.join(','), pauseToast = toasts[0] || '', pauseQ = questions[0] || '';
+  // 2) 恢复：只对已暂停的号发请求。
+  ctx.accSel.clear(); ['b', 'c'].forEach(u => ctx.accSel.add(u));
+  calls.length = 0; toasts.length = 0;
+  await bar(btn('resume'));
+  const resumeCalls = calls.join(',');
+  // 3) 只留已选：勾 a → 暂停其余「可选」的号（b 已暂停、c 已禁用都不动），确认框报剩余数。
+  ctx.accSel.clear(); ctx.accSel.add('a');
+  calls.length = 0; toasts.length = 0; questions.length = 0;
+  await bar(btn('keep'));
+  const keepCalls = calls.join(','), keepQ = questions[0] || '';
+  // 4) 只留已选但已选全是暂停/禁用 → 拦下，不发任何请求。
+  ctx.accSel.clear(); ctx.accSel.add('b');
+  calls.length = 0; toasts.length = 0; questions.length = 0;
+  await bar(btn('keep'));
+  const guardCalls = calls.length, guardToast = toasts[0] || '', guardQ = questions.length;
+  // 5) 确认框取消 → 不发请求。
+  ctx.accSel.clear(); ctx.accSel.add('a'); confirmAns = false;
+  calls.length = 0;
+  await bar(btn('pause'));
+  const cancelCalls = calls.length;
+  confirmAns = true;
+  // 6) 取消选择：清集合并重画。
+  ctx.accSel.add('d'); const before = ctx.accSel.size;
+  await bar(btn('clear'));
+  process.stdout.write(JSON.stringify({
+    pauseCalls, pauseToast, pauseQ, resumeCalls, keepCalls, keepQ,
+    guardCalls, guardToast, guardQ, cancelCalls,
+    cleared: before === 2 && ctx.accSel.size === 0 && rendered > 0,
+  }));
+})();`
+	f, err := os.CreateTemp(t.TempDir(), "acc-batch-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("acc batch node test failed: %v\n%s", err, out)
+	}
+	got := strings.TrimSpace(string(out))
+	for _, want := range []string{
+		`"pauseCalls":"accounts/a/pause"`,
+		`"pauseToast":"ok|批量暂停选号：成功 1 个"`,
+		`对已选 3 个账号执行「暂停选号」？`,
+		`其中 2 个已是目标状态或已禁用，会跳过。`,
+		`"resumeCalls":"accounts/b/resume"`,
+		`"keepCalls":"accounts/d/pause"`,
+		`将暂停其余 1 个账号，池内只剩 1 个账号参与选号。`,
+		`"guardCalls":0`, `"guardQ":0`, `"cancelCalls":0`, `"cleared":true`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("acc batch 输出缺少 %q: %s", want, got)
+		}
+	}
+	if !strings.Contains(got, `"guardToast":"err|`) {
+		t.Fatalf("acc batch 缺少数为零时的拦截提示: %s", got)
 	}
 }
 
