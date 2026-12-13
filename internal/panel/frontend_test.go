@@ -2054,7 +2054,7 @@ process.stdout.write(JSON.stringify({
   note: note,
   head: cells(html2.split('<tr class="pk-group-summary"')[0]).map(c => [c[0], c[2]]),
   restHidden: (html2.match(/<tr data-exp-row="rest" hidden>/g) || []).length,
-  label: (html2.match(/data-exp-rest="\d+"[^>]*>([^<]+)</) || ['', ''])[1],
+  label: (html2.match(/data-exp-rest[^>]*>([^<]+)</) || ['', ''])[1],
 }));`
 	f, err := os.CreateTemp(t.TempDir(), "expsnap-*.cjs")
 	if err != nil {
@@ -2075,7 +2075,7 @@ process.stdout.write(JSON.stringify({
 	want := `{"rows":[["秋千易","2 天","41","21"],["秋","20 天","499","25"]],` +
 		`"when":"<D>（2 天后到期）",` +
 		`"datesOK":true,` +
-		`"note":` + strconv.Quote("2 个账号有未到期批次 · 未开启后台刷新 · 明细见「积分构成」") + `,` +
+		`"note":` + strconv.Quote("2 个可用账号有未到期批次 · 未开启后台刷新 · 明细见「积分构成」") + `,` +
 		// 收纳：只展开最近到期的 3 个（A1/A2/A3 按到期升序），其余 2 个 hidden。
 		`"head":[["A1","明天"],["A2","2 天"],["A3","3 天"]],"restHidden":2,"label":"其余 2 个账号，展开"}`
 	if strings.TrimSpace(string(out)) != want {
@@ -2222,11 +2222,11 @@ func TestAppJSExpiryRestToggleSurvivesRerender(t *testing.T) {
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('// 按 restOpen 把指定 tbody 的收纳行');
-const end = src.indexOf("bindRestToggle('expBody');") + "bindRestToggle('expBody');".length;
+const start = src.indexOf('/* 到期提醒三档的收起行文案');
+const end = src.indexOf("bindGroupToggle('expBody');") + "bindGroupToggle('expBody');".length;
 if (start < 0 || end < 0) throw new Error('rest toggle block not found');
 
-// 极简 tbody 桩：只实现 applyRestToggle / bindRestToggle 用到的 querySelector(All) 与事件。
+// 极简 tbody 桩：只实现 applyGroupToggle / bindGroupToggle 用到的 querySelector(All) 与事件。
 function makeBody(n) {
   const o = {
     rows: [], btn: null, handlers: {},
@@ -2240,11 +2240,13 @@ function makeBody(n) {
 function reset(o, n) {
   o.rows = Array.from({ length: n }, () => ({ hidden: true }));
   o.btn = {
-    dataset: { expRest: String(n) },
+    dataset: { expN: String(n) },
     textContent: '其余 ' + n + ' 个账号，展开',
     attrs: { 'aria-expanded': 'false' },
     getAttribute(k) { return this.attrs[k]; },
     setAttribute(k, v) { this.attrs[k] = v; },
+    hasAttribute: k => k === 'data-exp-rest',
+    querySelector: () => null,   // 「其余账号」这档没有 data-exp-lb 子节点，文案直接写按钮
   };
 }
 const bodies = { expBody: makeBody(7) };
@@ -2252,17 +2254,17 @@ const $ = id => bodies[id] || null;
 const ctx = { $ };
 vm.createContext(ctx);
 vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' + src.slice(start, end) +
-  '\nthis.restOpen = restOpen; this.applyRestToggle = applyRestToggle;', ctx);
+  '\nthis.restOpen = restOpen; this.applyGroupToggle = applyGroupToggle;', ctx);
 
 function click(body) {
-  body.handlers.click({ target: { closest: sel => (sel === 'button[data-exp-rest]' ? body.btn : null) } });
+  body.handlers.click({ target: { closest: sel => (sel === 'button[data-exp-rest],button[data-exp-paused],button[data-exp-off]' ? body.btn : null) } });
 }
 const exp = bodies.expBody;
 click(exp);
 const opened = { hidden: exp.rows.map(r => r.hidden), aria: exp.btn.attrs['aria-expanded'], text: exp.btn.textContent };
 // 模拟 5s 轮询重建 tbody：行/按钮回到折叠默认态，渲染函数随后按 restOpen 恢复。
 reset(exp, 7);
-ctx.applyRestToggle(exp, ctx.restOpen.expBody);
+ctx.applyGroupToggle(exp, 'rest', ctx.restOpen.rest);
 const survived = { hidden: exp.rows.map(r => r.hidden), aria: exp.btn.attrs['aria-expanded'], text: exp.btn.textContent };
 click(exp);
 const collapsed = { hidden: exp.rows.map(r => r.hidden), aria: exp.btn.attrs['aria-expanded'], text: exp.btn.textContent };
@@ -2295,7 +2297,7 @@ process.stdout.write(JSON.stringify({ opened, survived, collapsed }));`
 	}
 	jsStr := string(raw)
 	for _, fn := range []struct{ name, call string }{
-		{"renderExpirySnapshot", "applyRestToggle($('expBody'), restOpen.expBody);"},
+		{"renderExpirySnapshot", "applyGroupToggle($('expBody'), 'rest', restOpen.rest);"},
 	} {
 		at := strings.Index(jsStr, "function "+fn.name+"(")
 		if at < 0 {
@@ -2399,7 +2401,7 @@ vm.createContext(ctx);
 // 展开态恢复另有专测；这里只断言快照/排序/兜底渲染（桩无按钮 → applyRestToggle 直接返回）。
 vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' +
   src.slice(start, end) +
-  '\nthis.renderExpirySnapshot=renderExpirySnapshot;this.applyFrozenToggle=applyFrozenToggle;', ctx);
+  '\nthis.renderExpirySnapshot=renderExpirySnapshot;this.applyGroupToggle=applyGroupToggle;', ctx);
 const day = n => {
   const d = new Date(Date.now() + n * 86400000);
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -2469,7 +2471,7 @@ process.stdout.write(JSON.stringify({
 		`"order":true`, `"hasRest":true`, `"weekSum":true`, `"dayLabel":true`, `"fallback":true`,
 		`"totRows":2`, `"totCells":8`, `"totDay3":true`, `"totDay5":true`, `"totNoRealm":true`,
 		`"mixedRows":2`, `"mixedSplit":true`, `"totNote":"2 个到期日"`,
-		`每 5 分钟后台刷新`, `2 个账号有未到期批次`,
+		`每 5 分钟后台刷新`, `2 个可用账号有未到期批次`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expiry snapshot 输出缺少 %q: %s", want, got)
@@ -2559,14 +2561,16 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// TestAppJSExpiryFrozenAccounts 禁用 / 暂停的号必须单列、不进跨账号合计：
-// 它们不参与选号，积分无法消耗，混进「该日到期」只会制造假压力（实测占未到期批次 35%）。
-// 同时断言行内保留日期与金额、日均需耗留 —、分组独立收起（不与「其余账号」共用状态），
-// 以及只有冻结号时可用组给出明确占位而不是整表宣称「暂无」。
-func TestAppJSExpiryFrozenAccounts(t *testing.T) {
+// TestAppJSExpiryThreeTiers 到期提醒分三档：可用（顶部）/ 已暂停（中间）/ 已禁用（底部）。
+// - 已暂停：余额仍在刷新、恢复选号后积分能用，到期日是真实压力 → 计入「该日到期」合计与日均，
+//   只加标签，不弱化。
+// - 已禁用：数据停在最后一次成功刷新、积分花不出去 → 不进合计、日均需耗留 —。
+// 同时断言两档分组各自独立收起（不与「其余账号」共用状态）、顺序为可用→暂停→禁用，
+// 以及只有禁用号时可用组给出明确占位而不是整表宣称「暂无」。
+func TestAppJSExpiryThreeTiers(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; expiry frozen test skipped")
+		t.Skip("node not installed; expiry three tiers test skipped")
 	}
 	script := `const fs = require('fs');
 const vm = require('vm');
@@ -2587,7 +2591,7 @@ ctx.$ = id => ctx[id];
 vm.createContext(ctx);
 vm.runInContext("'use strict';\n" + 'const restOpen = Object.create(null);\n' +
   src.slice(start, end) +
-  '\nthis.renderExpirySnapshot=renderExpirySnapshot;this.applyFrozenToggle=applyFrozenToggle;', ctx);
+  '\nthis.renderExpirySnapshot=renderExpirySnapshot;this.applyGroupToggle=applyGroupToggle;', ctx);
 const day = n => {
   const d = new Date(Date.now() + n * 86400000);
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -2606,48 +2610,59 @@ ctx.renderExpirySnapshot({
 });
 const html = ctx.expBody.innerHTML;
 const tot = ctx.expTotalBody.innerHTML;
-// 下面还要渲「只有冻结号」的快照，两个 note 先取。
+// 下面还要渲「只有禁用号」的快照，两个 note 先取。
 const note = ctx.expNote.textContent, totNote = ctx.expTotalNote.textContent;
-// 只有冻结号时：可用组要给占位，冻结组仍完整展示。
+// 只有禁用号时：可用组要给占位，禁用组仍完整展示，且不冒出暂停组。
 ctx.renderExpirySnapshot({ accounts: [
   { uid: 'd2', nickname: 'D2', disabled: true,
     credits_expiry_buckets: [{ date: day(1), remain: 10 }] },
 ] });
-const onlyFrozen = ctx.expBody.innerHTML;
-// 分组收起/展开是独立状态：直接驱动 applyFrozenToggle 检查行、aria 与文案。
+const onlyOff = ctx.expBody.innerHTML;
+// 两档分组各自独立收起：直接驱动 applyGroupToggle 检查行、aria 与文案。
 const mkRow = () => ({ hidden: false });
-const rowsF = [mkRow(), mkRow()];
-const lb = { textContent: '' };
-const btn = {
-  dataset: { expFrozen: '2' }, attrs: {},
-  setAttribute(k, v) { this.attrs[k] = v; },
-  getAttribute(k) { return this.attrs[k]; },
-  querySelector: sel => (sel === '[data-exp-frozen-lb]' ? lb : null),
-};
-const body = {
-  querySelector: sel => (sel === 'button[data-exp-frozen]' ? btn : null),
-  querySelectorAll: sel => (sel === 'tr[data-exp-row="frozen"]' ? rowsF : []),
-};
-ctx.applyFrozenToggle(body, true);
-const openedOk = !rowsF[0].hidden && !rowsF[1].hidden &&
-  btn.attrs['aria-expanded'] === 'true' &&
-  lb.textContent === '收起 2 个不可消耗账号（已禁用 / 已暂停）';
-ctx.applyFrozenToggle(body, false);
-const closedOk = rowsF[0].hidden && rowsF[1].hidden &&
-  btn.attrs['aria-expanded'] === 'false' &&
-  lb.textContent === '另有 2 个不可消耗账号（已禁用 / 已暂停），展开';
+function mkToggle(key) {
+  const rows = [mkRow(), mkRow()];
+  const lb = { textContent: '' };
+  const btn = {
+    dataset: { expN: '2' }, attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return this.attrs[k]; },
+    querySelector: sel => (sel === '[data-exp-lb]' ? lb : null),
+  };
+  const body = {
+    querySelector: sel => (sel === 'button[data-exp-' + key + ']' ? btn : null),
+    querySelectorAll: sel => (sel === 'tr[data-exp-row="' + key + '"]' ? rows : []),
+  };
+  ctx.applyGroupToggle(body, key, true);
+  const open = !rows[0].hidden && !rows[1].hidden && btn.attrs['aria-expanded'] === 'true';
+  const openText = lb.textContent;
+  ctx.applyGroupToggle(body, key, false);
+  const closed = rows[0].hidden && rows[1].hidden && btn.attrs['aria-expanded'] === 'false';
+  const closedText = lb.textContent;
+  return { open, openText, closed, closedText };
+}
+const pT = mkToggle('paused'), oT = mkToggle('off');
 process.stdout.write(JSON.stringify({
-  group: html.includes('data-exp-frozen="2"'),
-  badges: html.includes('已禁用·不可消耗') && html.includes('已暂停·不可消耗'),
-  frozenHidden: (html.match(/data-exp-row="frozen" hidden/g) || []).length === 2,
+  orderOk: html.indexOf('U1') < html.indexOf('已暂停 1 个') &&
+    html.indexOf('已暂停 1 个') < html.indexOf('另有 1 个已禁用账号'),
+  pausedGroup: html.includes('data-exp-paused'),
+  offGroup: html.includes('data-exp-off'),
+  badges: html.includes('已暂停 · 暂不消耗') && html.includes('已禁用·不可消耗'),
+  pausedHidden: (html.match(/data-exp-row="paused" hidden/g) || []).length === 1,
+  offHidden: (html.match(/data-exp-row="off" hidden/g) || []).length === 1,
   dash: html.includes('>—<'),
-  usableTotals: tot.includes('>100<') && !tot.includes('500') && !tot.includes('300'),
+  pausedDaily: html.includes('>300<'),
+  totals: tot.includes('>100<') && tot.includes('>300<') && !tot.includes('500'),
   totNote, note,
-  onlyPlaceholder: onlyFrozen.includes('可用账号暂无未来到期批次'),
-  onlyGroup: onlyFrozen.includes('data-exp-frozen="1"'),
-  openedOk, closedOk,
+  onlyPlaceholder: onlyOff.includes('可用账号暂无未来到期批次'),
+  onlyOffGroup: onlyOff.includes('data-exp-off'),
+  onlyNoPaused: !onlyOff.includes('data-exp-paused'),
+  pausedOpen: pT.open && pT.openText === '收起已暂停 2 个',
+  pausedClosed: pT.closed && pT.closedText === '已暂停 2 个（不参与选号，仍计入合计），展开',
+  offOpen: oT.open && oT.openText === '收起 2 个已禁用账号',
+  offClosed: oT.closed && oT.closedText === '另有 2 个已禁用账号（不可消耗），展开',
 }));`
-	f, err := os.CreateTemp(t.TempDir(), "expiry-frozen-*.cjs")
+	f, err := os.CreateTemp(t.TempDir(), "expiry-tiers-*.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2657,17 +2672,18 @@ process.stdout.write(JSON.stringify({
 	f.Close()
 	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
 	if err != nil {
-		t.Fatalf("expiry frozen node test failed: %v\n%s", err, out)
+		t.Fatalf("expiry three tiers node test failed: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
 	for _, want := range []string{
-		`"group":true`, `"badges":true`, `"frozenHidden":true`, `"dash":true`,
-		`"usableTotals":true`, `"onlyPlaceholder":true`, `"onlyGroup":true`,
-		`"totNote":"1 个到期日（不含不可消耗账号）"`,
-		`1 个账号有未到期批次`, `2 个不可消耗（禁用/暂停）已单列`,
-		`"openedOk":true`, `"closedOk":true`} {
+		`"orderOk":true`, `"pausedGroup":true`, `"offGroup":true`, `"badges":true`,
+		`"pausedHidden":true`, `"offHidden":true`, `"dash":true`, `"pausedDaily":true`,
+		`"totals":true`, `"onlyPlaceholder":true`, `"onlyOffGroup":true`, `"onlyNoPaused":true`,
+		`"totNote":"2 个到期日（不含已禁用账号）"`,
+		`1 个可用账号有未到期批次`, `1 个已暂停（仍计入合计）`, `1 个已禁用（不计入合计）已单列`,
+		`"pausedOpen":true`, `"pausedClosed":true`, `"offOpen":true`, `"offClosed":true`} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("expiry frozen 输出缺少 %q: %s", want, got)
+			t.Fatalf("expiry three tiers 输出缺少 %q: %s", want, got)
 		}
 	}
 }
