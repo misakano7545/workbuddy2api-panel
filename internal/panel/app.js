@@ -4694,12 +4694,14 @@ function expDayDiff(dateStr) {
 }
 
 function renderExpirySnapshot(d) {
-  /* 禁用 / 暂停的号单列。它们不参与选号，积分无法消耗，却和可用号一起进了「该日到期」
+  /* 禁用的号单列。它们不参与选号、积分无法消耗，却和可用号一起进了「该日到期」
      合计，把到期压力抬高（实测 25 个号里 10 个禁用，占未到期批次的 35%）。而且余额后台
      刷新会跳过禁用号（schedule.include_disabled_in_tasks=false），这些行的数据停在最后一次
      成功刷新，日期一过又会被 days>=0 静默丢掉，看起来像「被消耗了」。
-     处理：单列「不可消耗」分组、不进合计、日均需耗留 —，但保留日期与金额——重新登录 /
-     解禁后积分仍在，到期前重登是真实的行动信号，不能藏。 */
+     暂停号不单列：暂停只影响派发，签到 / 活跃 / 保活 / 余额刷新照跑，数据是新的；
+     解禁后积分还能用，到期日是真实压力，照常计入合计。
+     处理：把禁用号单列「不可消耗」分组、不进合计、日均需耗留 —，但保留日期与金额——
+     重新登录后积分仍在，到期前重登是真实的行动信号，不能藏。 */
   const rows = [];
   for (const a of (d && d.accounts) || []) {
     const bs = expBucketList(a).filter(b => {
@@ -4707,7 +4709,7 @@ function renderExpirySnapshot(d) {
       return days !== null && days >= 0;
     });
     if (!bs.length) continue;  // 无未来批次（长期包/已清空）不入表
-    rows.push({ a, bs, frozen: !!(a.disabled || a.paused) });
+    rows.push({ a, bs, frozen: !!a.disabled });
   }
   // 按最早到期日升序；同一天按昵称/uid 兜底，保证多次刷新顺序稳定。
   rows.sort((x, y) => {
@@ -4735,9 +4737,10 @@ function renderExpirySnapshot(d) {
     const color = frozen ? 'var(--ink-3)' : days <= 3 ? 'var(--bad)' : days <= 7 ? 'var(--warn)' : 'var(--ok)';
     const when = days === 0 ? '今天到期' : days === 1 ? '明天到期' : days + ' 天后到期';
     const badge = frozen
-      ? '<span class="tag mute" style="margin-left:6px" title="不参与选号，积分无法消耗；重新登录 / 解禁后可在到期前使用">' +
-        (a.disabled ? '已禁用' : '已暂停') + '·不可消耗</span>'
-      : '';
+      ? '<span class="tag mute" style="margin-left:6px" title="不参与选号，积分无法消耗；重新登录后可在到期前使用">已禁用·不可消耗</span>'
+      : a.paused
+        ? '<span class="tag warn" style="margin-left:6px" title="暂停只影响派发：余额仍在刷新，到期日照常计入合计；恢复选号后可在到期前使用">已暂停 · 仍计入</span>'
+        : '';
     const head = '<div class="exp-first">' +
       '<span class="exp-date">' + esc(first.date) + '</span>' +
       '<span class="exp-days">（' + when + '）</span>' +
@@ -4804,7 +4807,7 @@ function renderExpirySnapshot(d) {
       '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
       '<button type="button" class="pk-group-toggle" style="width:auto" data-exp-frozen="' + frozenRows.length +
       '" aria-expanded="false"><span data-exp-frozen-lb>另有 ' + frozenRows.length +
-      ' 个不可消耗账号（已禁用 / 已暂停），展开</span></button>' +
+      ' 个已禁用账号（不可消耗），展开</span></button>' +
       // .exp-est 的样式只挂在 .exp-first 下，这里在分组行里，颜色与字号得自带。
       '<span class="exp-est" style="font-size:11px;color:var(--ink-3);cursor:default" ' +
       'title="余额后台刷新会跳过禁用账号，这些行停在最后一次成功刷新">积分无法消耗，不计入合计与日均；重新登录 / 解禁后可在到期前使用</span>' +
@@ -4828,7 +4831,7 @@ function renderExpirySnapshot(d) {
   }
   const noteParts = [];
   if (usableRows.length) noteParts.push(usableRows.length + ' 个账号有未到期批次');
-  if (frozenRows.length) noteParts.push(frozenRows.length + ' 个不可消耗（禁用/暂停）已单列');
+  if (frozenRows.length) noteParts.push(frozenRows.length + ' 个已禁用账号（不可消耗）已单列');
   $('expNote').textContent = noteParts.length
     ? noteParts.join(' · ') + ' · ' + cadence + ' · 明细见「积分构成」'
     : '暂无未来到期批次';
@@ -4846,7 +4849,7 @@ function applyRestToggle(body, expanded) {
     (expanded ? '' : '，展开');
 }
 
-// applyFrozenToggle 与 applyRestToggle 同款：禁用 / 暂停号的「不可消耗」分组独立收起，
+// applyFrozenToggle 与 applyRestToggle 同款：禁用号的「不可消耗」分组独立收起，
 // 展开态存在 restOpen.expFrozen 里（同一个对象，渲染重建后由本函数恢复）。
 // 与可用组分开的状态，避免「展开其余账号」把冻结组一起拉开。
 function applyFrozenToggle(body, expanded) {
@@ -4858,7 +4861,7 @@ function applyFrozenToggle(body, expanded) {
   const lb = btn.querySelector('[data-exp-frozen-lb]');
   if (lb) {
     lb.textContent = (expanded ? '收起 ' : '另有 ') + btn.dataset.expFrozen +
-      ' 个不可消耗账号（已禁用 / 已暂停）' + (expanded ? '' : '，展开');
+      ' 个已禁用账号（不可消耗）' + (expanded ? '' : '，展开');
   }
 }
 
@@ -4878,7 +4881,7 @@ function bindRestToggle(id) {
 }
 bindRestToggle('expBody');
 
-// 冻结组（禁用 / 暂停）的独立展开监听：状态同样写 restOpen，但用另一个键。
+// 冻结组（已禁用）的独立展开监听：状态同样写 restOpen，但用另一个键。
 function bindFrozenToggle(id) {
   const body = $(id);
   if (!body) return;

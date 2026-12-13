@@ -2559,8 +2559,10 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// TestAppJSExpiryFrozenAccounts 禁用 / 暂停的号必须单列、不进跨账号合计：
-// 它们不参与选号，积分无法消耗，混进「该日到期」只会制造假压力（实测占未到期批次 35%）。
+// TestAppJSExpiryFrozenAccounts 禁用的号必须单列、不进跨账号合计：
+// 它们不参与选号、积分无法消耗、余额数据也停在最后一次成功刷新，混进「该日到期」
+// 只会制造假压力（实测占未到期批次 35%）。暂停号相反：余额仍在刷新、到期日是真实
+// 压力，必须留在可用组并照常计入合计（只加「已暂停 · 仍计入」标记）。
 // 同时断言行内保留日期与金额、日均需耗留 —、分组独立收起（不与「其余账号」共用状态），
 // 以及只有冻结号时可用组给出明确占位而不是整表宣称「暂无」。
 func TestAppJSExpiryFrozenAccounts(t *testing.T) {
@@ -2631,17 +2633,17 @@ const body = {
 ctx.applyFrozenToggle(body, true);
 const openedOk = !rowsF[0].hidden && !rowsF[1].hidden &&
   btn.attrs['aria-expanded'] === 'true' &&
-  lb.textContent === '收起 2 个不可消耗账号（已禁用 / 已暂停）';
+  lb.textContent === '收起 2 个已禁用账号（不可消耗）';
 ctx.applyFrozenToggle(body, false);
 const closedOk = rowsF[0].hidden && rowsF[1].hidden &&
   btn.attrs['aria-expanded'] === 'false' &&
-  lb.textContent === '另有 2 个不可消耗账号（已禁用 / 已暂停），展开';
+  lb.textContent === '另有 2 个已禁用账号（不可消耗），展开';
 process.stdout.write(JSON.stringify({
-  group: html.includes('data-exp-frozen="2"'),
-  badges: html.includes('已禁用·不可消耗') && html.includes('已暂停·不可消耗'),
-  frozenHidden: (html.match(/data-exp-row="frozen" hidden/g) || []).length === 2,
+  group: html.includes('data-exp-frozen="1"'),
+  badges: html.includes('已禁用·不可消耗') && html.includes('已暂停 · 仍计入'),
+  frozenHidden: (html.match(/data-exp-row="frozen" hidden/g) || []).length === 1,
   dash: html.includes('>—<'),
-  usableTotals: tot.includes('>100<') && !tot.includes('500') && !tot.includes('300'),
+  usableTotals: tot.includes('>100<') && tot.includes('>300<') && !tot.includes('500'),
   totNote, note,
   onlyPlaceholder: onlyFrozen.includes('可用账号暂无未来到期批次'),
   onlyGroup: onlyFrozen.includes('data-exp-frozen="1"'),
@@ -2663,8 +2665,8 @@ process.stdout.write(JSON.stringify({
 	for _, want := range []string{
 		`"group":true`, `"badges":true`, `"frozenHidden":true`, `"dash":true`,
 		`"usableTotals":true`, `"onlyPlaceholder":true`, `"onlyGroup":true`,
-		`"totNote":"1 个到期日（不含不可消耗账号）"`,
-		`1 个账号有未到期批次`, `2 个不可消耗（禁用/暂停）已单列`,
+		`"totNote":"2 个到期日（不含不可消耗账号）"`,
+		`2 个账号有未到期批次`, `1 个已禁用账号（不可消耗）已单列`,
 		`"openedOk":true`, `"closedOk":true`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expiry frozen 输出缺少 %q: %s", want, got)
