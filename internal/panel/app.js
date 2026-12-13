@@ -540,22 +540,30 @@ let accGroupFilter = '';
 let lastVisibleAccounts = [];
 
 /* 鉴权状态筛选（issue #338）：取值就是服务端 Status.auth_state 的枚举，不在前端另立一套。
-   顺序即下拉顺序：先把要动手的排前面，正常号最后。 */
+   顺序即下拉顺序：先把要动手的排前面，正常号最后。
+   选中值按 #160 的下拉记忆落本机（wb2api.pref.v1 的 accState）：**首访仍是「全部状态」**
+   （#338 的可见性不动，新浏览器照样先看到待重登/封禁号），但用户主动选过一次之后，
+   刷新/重开保持该选择——运营常用「正常」视图，不必每次重选。空值 = 删键 = 全部。 */
 const ACC_STATES = [
   ['reauth', '待重登'], ['restricted', '上游封禁'], ['renew_dead', '续期失效'],
   ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['ok', '正常'],
 ];
-let accStateFilter = '';
+let accStateFilter = prefGet('accState');
 
 /* syncStateFilter 重建状态下拉（数量按全池算，与 realm 页签同口径：筛了国内版也能看到
-   全池有 6 个待重登）。选中值在新池里没有就退回「全部状态」，否则会筛出永远空表。 */
+   全池有 6 个待重登）。选中值在新池里没有就退回「全部状态」，否则会筛出永远空表。
+   注意空池守卫：renderAccounts 会被 5s 轮询用 d.accounts || [] 调用，一次空快照不能把
+   刚恢复的偏好清掉（lastAccountsList.length 为 0 时不做回退判定）。 */
 function syncStateFilter() {
   const sel = $('accStateFilter');
   if (!sel) return;
   const cnt = {};
   lastAccountsList.forEach(s => { const k = s.auth_state || ''; cnt[k] = (cnt[k] || 0) + 1; });
   const opts = ACC_STATES.filter(([k]) => cnt[k]);
-  if (accStateFilter && !opts.some(([k]) => k === accStateFilter)) accStateFilter = '';
+  if (lastAccountsList.length && accStateFilter && !opts.some(([k]) => k === accStateFilter)) {
+    accStateFilter = '';
+    prefSet('accState', '');
+  }
   setHTML(sel, '<option value="">全部状态</option>' + opts.map(([k, label]) =>
     '<option value="' + k + '">' + esc(label) + ' (' + cnt[k] + ')</option>').join(''));
   sel.value = accStateFilter;
@@ -1286,6 +1294,8 @@ if ($('btnAccStateCsv')) $('btnAccStateCsv').onclick = () => {
 if ($('accStateFilter')) {
   $('accStateFilter').onchange = () => {
     accStateFilter = $('accStateFilter').value;
+    // 选「全部状态」（空值）= 删键：用户的清除动作必须真的清掉记忆（#193 同口径）。
+    prefSet('accState', accStateFilter);
     renderAccounts(lastAccountsList);
   };
 }
