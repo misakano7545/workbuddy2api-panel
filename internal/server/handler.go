@@ -2882,6 +2882,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 							logfmt.Label(acct.UID, acct.Nickname), bareModel, kind, logfmt.Truncate(payload, 200))
 					}
 				}
+			case stats.FinishReason() == "abort" || stats.FinishReason() == "aborted":
+				// An explicit terminal abort is not a normal end or an SSE error frame.
+				// Preserve the committed HTTP 200 and forwarded SSE; only classify the log.
+				st.finishReason = stats.FinishReason()
+				if r.Context().Err() != nil {
+					st.outcome = reqlog.OutcomeInterrupted
+				} else {
+					st.outcome = reqlog.OutcomeStreamError
+				}
 			case stats.SawToolCalls() && !hasUsage && usageRequested(body):
 				st.outcome = reqlog.OutcomeInterrupted
 				log.Printf("WARN: [server] stream acct=%s model=%s: 工具调用流在末帧 usage 前结束（finish=%q，客户端拿到的参数可能半截）",

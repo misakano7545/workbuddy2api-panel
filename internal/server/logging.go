@@ -76,6 +76,8 @@ type chatStat struct {
 	hasCache         bool
 	budget           *dailyBudget
 
+	finishReason string
+
 	// 调用来源（客户端 IP / User-Agent）。空 = 未采集（logging.request_client_info
 	// 关闭，或非 chat 路径），展示层一律以 "-" 兜底。
 	clientIP  string
@@ -703,6 +705,7 @@ func (t *requestTrace) event(status int) reqlog.Event {
 		e.ConversationKey = logfmt.Truncate(s.convKey, maxConversationKeyLen)
 		e.ConversationSource = s.convSource
 		e.Outcome = s.outcome
+		e.FinishReason = s.finishReason
 		e.TTFBMs = s.ttfb.Milliseconds()
 		e.Attempts = s.attempts
 		e.PromptTokens = s.promptTokens
