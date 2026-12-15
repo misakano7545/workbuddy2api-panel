@@ -955,10 +955,7 @@ function renderAccounts(list) {
     const nameHtml = remarkName(s.uid, s.nickname ? esc(s.nickname) : '<span style="color:var(--ink-3)">未命名</span>');
     const tags = (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') +
       (s.enterprise ? ' <span class="realm-tag">企业版</span>' : '') +
-      (s.api_key ? ' <span class="realm-tag">API Key</span>' : '') +
-      // 付费标记：只标「付费」不标「免费」—— 免费是绝大多数，标出来是噪音。
-      // PaidKnown=false（没观测到）时什么都不显示，不冒充「免费」。
-      (s.paid_known && s.is_paid ? ' <span class="realm-tag paid-tag">付费</span>' : '');
+      (s.api_key ? ' <span class="realm-tag">API Key</span>' : '');
     return '<tr class="' + cls + '" title="uid: ' + esc(s.uid) + '">' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
