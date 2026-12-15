@@ -4158,6 +4158,7 @@ function renderUsage(d) {
   renderUsageDim();
   renderCreditDim();
   renderUsageChart(usageData.series || []);
+  renderUsageSpeedChart(usageData.series || []);
   renderUsageHours(usageData.series || []);
 }
 
@@ -4447,6 +4448,129 @@ function renderUsageChart(series) {
   host.innerHTML = out;
 }
 
+
+/* renderUsageSpeedChart 吐字速率（tok/s）时序折线图。
+ *
+ * 数据：每桶的 avg_tokens_per_second（后端 Agg.AvgTPS）。没观测到速率的桶后端给 0，
+ * 这里把 <=0 当「无观测」断线 —— 不画成 0 tok/s：0 是「很慢」，没测是「不知道」，
+ * 混同会让人以为模型卡死过。
+ *
+ * 与 Token 时序共用同一套时间轴口径（真实时间轴 + 同样 6 个刻度），上下两图竖向
+ * 对齐，可以对照「某个 token 高峰点的速度」。
+ */
+function renderUsageSpeedChart(series) {
+  const host = $('usSpeedChart');
+  if (!host) return;
+  const pts = [];
+  for (const p of series) {
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const r = Number(p.avg_tokens_per_second || 0);
+    pts.push({ t, scope: p.scope, raw: p.t, rate: r > 0 ? r : null, req: Number(p.requests || 0) });
+  }
+  const note = $('usSpeedNote');
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+  const valid = pts.filter(p => p.rate !== null);
+  if (!valid.length) {
+    host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+
+  const W = 1200, H = 160, PL = 58, PR = 14, PT = 16, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+
+  let peak = valid[0];
+  let sum = 0;
+  for (const p of valid) {
+    sum += p.rate;
+    if (p.rate > peak.rate) peak = p;
+  }
+  const avg = sum / valid.length;
+  const max = Math.max(1, peak.rate * 1.08);
+  if (note) {
+    note.textContent =
+      valid.length + ' 个样本点 · 峰值 ' + fmtRate(peak.rate) + ' @ ' + fmtTokTimeLabel(peak) +
+      ' · 均值 ' + fmtRate(avg);
+  }
+
+  const xOf = t => PL + (t - t0) / span * iw;
+  const yOf = v => PT + ih - ih * (v / max);
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+
+  // y 轴网格 + 刻度（单位 tok/s，标在刻度值上）
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - (ih * i / 4);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+           '" text-anchor="end">' + Math.round(max * i / 4) + '</text>';
+  }
+
+  // 均值虚线（与 Token 图同语言：虚线 = 参考线）
+  if (avg > 0 && avg < max) {
+    const y = yOf(avg);
+    out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
+           '" text-anchor="start">均值 ' + fmtRate(avg) + '</text>';
+  }
+
+  // 折线：无观测处断开（不跨空档连线），每点小圆点带 <title> 悬停看明细
+  let seg = [];
+  const flush = () => {
+    if (seg.length > 1) out += '<polyline class="speedline" points="' + seg.join(' ') + '"/>';
+    seg = [];
+  };
+  for (const p of pts) {
+    if (p.rate === null) { flush(); continue; }
+    const x = xOf(p.t).toFixed(1), y = yOf(p.rate).toFixed(1);
+    seg.push(x + ',' + y);
+    out += '<circle class="speeddot" cx="' + x + '" cy="' + y + '" r="1.8"><title>' +
+           esc(p.raw) + '  ' + fmtRate(p.rate) + ' / ' + p.req + ' 次</title></circle>';
+  }
+  flush();
+
+  // 峰值标注
+  {
+    const px = xOf(peak.t), py = yOf(peak.rate);
+    const anchor = px > W - PR - 90 ? 'end' : 'middle';
+    out += '<text class="tk-peak" x="' + Math.max(PL, Math.min(W - PR, px)).toFixed(1) +
+           '" y="' + Math.max(10, py - 5).toFixed(1) + '" text-anchor="' + anchor + '">峰值 ' +
+           fmtRate(peak.rate) + '</text>';
+  }
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
+
+  // x 轴刻度：与上图相同口径（6 个位置取最近的实际点）
+  const TICKS = Math.min(6, pts.length);
+  const usedLabel = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const d = Math.abs(pts[i].t - target);
+      if (d < best) { best = d; bi = i; }
+    }
+    if (usedLabel.has(bi)) continue;
+    usedLabel.add(bi);
+    const p = pts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+           '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
+  }
+
+  out += '</svg>';
+  host.innerHTML = out;
+}
 // fmtTokTip 图表 tooltip 的数值格式（与柱体标签同口径；前端测试以此为切片标记）。
 function fmtTokTip(v) { return fmtTok(v); }
 
