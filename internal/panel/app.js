@@ -4501,55 +4501,98 @@ function renderUsageChart(series) {
 }
 
 
-/* renderUsageSpeedChart 吐字速率（tok/s）时序折线图。
- *
- * 数据：每桶的 avg_tokens_per_second（后端 Agg.AvgTPS）。没观测到速率的桶后端给 0，
- * 这里把 <=0 当「无观测」断线 —— 不画成 0 tok/s：0 是「很慢」，没测是「不知道」，
- * 混同会让人以为模型卡死过。
- *
- * 与 Token 时序共用同一套时间轴口径（真实时间轴 + 同样 6 个刻度），上下两图竖向
- * 对齐，可以对照「某个 token 高峰点的速度」。
- */
-function renderUsageSpeedChart(series) {
-  const host = $('usSpeedChart');
-  if (!host) return;
-  const pts = [];
-  for (const p of series) {
-    const t = parsePointTime(p);
-    if (t === null) continue;
-    const r = Number(p.avg_tokens_per_second || 0);
-    pts.push({ t, scope: p.scope, raw: p.t, rate: r > 0 ? r : null, req: Number(p.requests || 0) });
+/* ── 吐字速率时序图 ───────────────────────────────────────────────
+   两种形态：
+   - 套餐分组（默认）：usageData.tps_by_account（后端按 uid×时间桶的速率原值
+     V/VN）+ usagePlans（uid → 套餐分类）→ 每个套餐一条线。
+     组内均值 = ΣV/ΣVN（按样本数加权，不能把各账号的均值再平均）。
+   - 兜底（套餐未加载 / 后端没给 tps_by_account）：原来的全局单线 +
+     均值虚线 + 峰值。 */
+
+const SPEED_PLAN_ORDER = ['standard', 'trial', 'free', 'activity', 'unknown'];
+const SPEED_PLAN_COLORS = {
+  standard: 'var(--bh-5)',   // 付费订阅（标准版）
+  trial: 'var(--accent)',    // 体验版
+  free: 'var(--ok)',         // 免费版
+  activity: 'var(--bh-4)',   // 活动号
+  unknown: 'var(--ink-3)',   // 未分类 / 套餐未加载
+};
+
+/* speedPlanGroups 把 tps_by_account 按套餐归类、按时间桶加权合并。
+   返回 [{plan, label, color, pts:[{t(ms), raw, scope, rate, vn}]}]，按套餐固定顺序排列。
+   vn=0 的点 rate=null —— 保持断线（不画成 0 tok/s，与单线形态同口径）。 */
+function speedPlanGroups() {
+  const raw = (usageData && usageData.tps_by_account) || [];
+  if (!raw.length) return [];
+  const acc = {};
+  for (const s of raw) {
+    const p = usagePlans[s.uid];
+    const plan = (p && p.plan) || 'unknown';
+    const b = acc[plan] || (acc[plan] = {});
+    for (const q of (s.points || [])) {
+      const ms = parsePointTime({ t: q.t });
+      if (ms === null) continue;
+      const e = b[q.t] || (b[q.t] = { t: ms, raw: q.t, scope: q.scope || 'hour', v: 0, vn: 0 });
+      e.v += Number(q.v || 0);
+      e.vn += Number(q.vn || 0);
+    }
   }
-  const note = $('usSpeedNote');
-  if (!pts.length) {
-    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
-    if (note) note.textContent = '—';
-    return;
+  const out = [];
+  for (const plan of SPEED_PLAN_ORDER) {
+    const b = acc[plan];
+    if (!b) continue;
+    const pts = [];
+    for (const k in b) {
+      const e = b[k];
+      pts.push({ t: e.t, raw: e.raw, scope: e.scope, vn: e.vn,
+                 rate: e.vn > 0 ? e.v / e.vn : null });
+    }
+    pts.sort((a, c) => a.t - c.t);
+    if (pts.length) out.push({ plan: plan, label: PLAN_LABELS[plan] || '未分类',
+      color: SPEED_PLAN_COLORS[plan] || 'var(--ink-3)', pts: pts });
   }
-  const valid = pts.filter(p => p.rate !== null);
-  if (!valid.length) {
+  return out;
+}
+
+/* drawSpeedLines 画吐字速率折线（一或多条）。
+   groups: [{label, color, pts:[{t, raw, scope, rate, vn, req}]}]；
+   grouped=true 表示按套餐分组 → 图例换成组名、不画全局均值线、峰值标所属组。 */
+function drawSpeedLines(host, note, lg, groups, grouped) {
+  const allPts = [];
+  for (const g of groups) for (const p of g.pts) allPts.push(p);
+  allPts.sort((a, b) => a.t - b.t);
+
+  let peak = null, peakGroup = null;
+  for (const g of groups) {
+    for (const p of g.pts) {
+      if (p.rate === null) continue;
+      if (!peak || p.rate > peak.rate) { peak = p; peakGroup = g; }
+    }
+  }
+  if (!peak) {
     host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
     if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
     return;
   }
 
   const W = 1200, H = 160, PL = 58, PR = 14, PT = 16, PB = 28;
   const iw = W - PL - PR, ih = H - PT - PB;
-  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const t0 = allPts[0].t, t1 = allPts[allPts.length - 1].t;
   const span = Math.max(1, t1 - t0);
-
-  let peak = valid[0];
-  let sum = 0;
-  for (const p of valid) {
-    sum += p.rate;
-    if (p.rate > peak.rate) peak = p;
-  }
-  const avg = sum / valid.length;
   const max = Math.max(1, peak.rate * 1.08);
+
+  const valid = allPts.filter(p => p.rate !== null);
+  const avg = valid.reduce((s, p) => s + p.rate, 0) / Math.max(1, valid.length);
+  // 分组形态：allPts 是「各组的点」并集，同一个时间桶会被多个组各算一次 ——
+  // 备注要数「去重后的时间桶数」，不能用 allPts.length。
+  const uniqT = new Set(valid.map(p => p.t));
   if (note) {
-    note.textContent =
-      valid.length + ' 个样本点 · 峰值 ' + fmtRate(peak.rate) + ' @ ' + fmtTokTimeLabel(peak) +
-      ' · 均值 ' + fmtRate(avg);
+    note.textContent = grouped
+      ? uniqT.size + ' 个时段 · 按套餐分组 · 峰值 ' + fmtRate(peak.rate) +
+        '（' + peakGroup.label + '） @ ' + fmtTokTimeLabel(peak)
+      : valid.length + ' 个样本点 · 峰值 ' + fmtRate(peak.rate) + ' @ ' +
+        fmtTokTimeLabel(peak) + ' · 均值 ' + fmtRate(avg);
   }
 
   const xOf = t => PL + (t - t0) / span * iw;
@@ -4566,8 +4609,9 @@ function renderUsageSpeedChart(series) {
            '" text-anchor="end">' + Math.round(max * i / 4) + '</text>';
   }
 
-  // 均值虚线（与 Token 图同语言：虚线 = 参考线）
-  if (avg > 0 && avg < max) {
+  // 均值虚线（单线形态）：与 Token 图同语言（虚线 = 参考线）。
+  // 分组形态不画 —— 各组均值不同，画一条「总体均值」会把两组差异抹平。
+  if (!grouped && avg > 0 && avg < max) {
     const y = yOf(avg);
     out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
            '" y2="' + y.toFixed(1) + '"/>';
@@ -4575,23 +4619,31 @@ function renderUsageSpeedChart(series) {
            '" text-anchor="start">均值 ' + fmtRate(avg) + '</text>';
   }
 
-  // 折线：无观测处断开（不跨空档连线），每点小圆点带 <title> 悬停看明细。
+  // 折线：无观测处断开（rate=null），每点小圆点带 <title> 悬停看明细。
   // 用 smoothPath（Fritsch–Carlson 单调保形，和余额图同一套）而不是 polyline：
-  // 72 个点铺 1200px 每点 16px，折线拐角会看起来"尖"；单调保形保证极值点
+  // 72 个点铺 1200px 每点 16px，折线拐角会看起来「尖」；单调保形保证极值点
   // 切线=0 → 峰值不被削、也不出现过冲（不会把真实跳变画小或画大）。
-  let seg = [];
-  const flush = () => {
-    if (seg.length > 1) out += '<path class="speedline" d="' + smoothPath(seg) + '"/>';
-    seg = [];
-  };
-  for (const p of pts) {
-    if (p.rate === null) { flush(); continue; }
-    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
-    seg.push({ x: x, y: y });
-    out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.8"><title>' +
-           esc(p.raw) + '  ' + fmtRate(p.rate) + ' / ' + p.req + ' 次</title></circle>';
+  for (const g of groups) {
+    let seg = [];
+    const flush = () => {
+      if (seg.length > 1) {
+        out += '<path class="speedline" d="' + smoothPath(seg) +
+               '" style="stroke:' + g.color + '"/>';
+      }
+      seg = [];
+    };
+    for (const p of g.pts) {
+      if (p.rate === null) { flush(); continue; }
+      const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
+      seg.push({ x: x, y: y });
+      let tip = esc(p.raw) + '  ' + fmtRate(p.rate);
+      if (grouped) tip = esc(g.label) + ' · ' + tip + '（' + p.vn + ' 样本）';
+      else tip += ' / ' + p.req + ' 次';
+      out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+             '" r="1.8" style="fill:' + g.color + '"><title>' + tip + '</title></circle>';
+    }
+    flush();
   }
-  flush();
 
   // 峰值标注
   {
@@ -4599,24 +4651,24 @@ function renderUsageSpeedChart(series) {
     const anchor = px > W - PR - 90 ? 'end' : 'middle';
     out += '<text class="tk-peak" x="' + Math.max(PL, Math.min(W - PR, px)).toFixed(1) +
            '" y="' + Math.max(10, py - 5).toFixed(1) + '" text-anchor="' + anchor + '">峰值 ' +
-           fmtRate(peak.rate) + '</text>';
+           fmtRate(peak.rate) + (grouped ? '（' + esc(peakGroup.label) + '）' : '') + '</text>';
   }
 
   out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
 
   // x 轴刻度：与上图相同口径（6 个位置取最近的实际点）
-  const TICKS = Math.min(6, pts.length);
+  const TICKS = Math.min(6, allPts.length);
   const usedLabel = new Set();
   for (let k = 0; k < TICKS; k++) {
     const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
     let bi = 0, best = Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      const d = Math.abs(pts[i].t - target);
+    for (let i = 0; i < allPts.length; i++) {
+      const d = Math.abs(allPts[i].t - target);
       if (d < best) { best = d; bi = i; }
     }
     if (usedLabel.has(bi)) continue;
     usedLabel.add(bi);
-    const p = pts[bi];
+    const p = allPts[bi];
     const cx = xOf(p.t);
     const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
     out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
@@ -4625,7 +4677,54 @@ function renderUsageSpeedChart(series) {
 
   out += '</svg>';
   host.innerHTML = out;
+
+  // 图例：分组形态按组名列（顺序同色序），单线形态恢复静态文案。
+  if (lg) {
+    lg.innerHTML = grouped
+      ? groups.map(g => '<i class="sw" style="background:' + g.color + '"></i>' + esc(g.label)).join('')
+      : '<i class="sw sw-spd"></i>吐字速率 (tok/s)<span class="sep"></span><i class="sw sw-t"></i>均值';
+  }
 }
+
+/* renderUsageSpeedChart 吐字速率（tok/s）时序图入口。
+ * 数据：套餐分组走 usageData.tps_by_account（后端按 uid×时间桶的速率原值 V/VN）；
+ * 没有 tps_by_account（或套餐尚未加载）则退回全局 series 的 avg_tokens_per_second
+ * 单线。没观测到速率的桶 rate=null 断线 —— 0 是「很慢」，没测是「不知道」。 */
+function renderUsageSpeedChart(series) {
+  const host = $('usSpeedChart');
+  if (!host) return;
+  const note = $('usSpeedNote');
+  const lg = $('usSpeedLegend');
+
+  const groups = speedPlanGroups();
+  if (groups.length) {
+    drawSpeedLines(host, note, lg, groups, true);
+    return;
+  }
+
+  const pts = [];
+  for (const p of series) {
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const r = Number(p.avg_tokens_per_second || 0);
+    pts.push({ t: t, scope: p.scope, raw: p.t, rate: r > 0 ? r : null, req: Number(p.requests || 0) });
+  }
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    return;
+  }
+  const valid = pts.filter(p => p.rate !== null);
+  if (!valid.length) {
+    host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    return;
+  }
+  drawSpeedLines(host, note, lg, [{ label: '', color: 'var(--accent)', pts: pts }], false);
+}
+
 // fmtTokTip 图表 tooltip 的数值格式（与柱体标签同口径；前端测试以此为切片标记）。
 function fmtTokTip(v) { return fmtTok(v); }
 
@@ -4707,7 +4806,11 @@ async function warmUsagePlans() {
       if (a.uid) m[a.uid] = { plan: a.plan || '', evidence: a.plan_evidence || '' };
     }
     usagePlans = m;
-    if (usageData && usDim === 'account') renderUsageDim();
+    if (usageData) {
+      if (usDim === 'account') renderUsageDim();
+      // 速率图也按新套餐信息重画：分组形态依赖 usagePlans。
+      renderUsageSpeedChart(usageData.series || []);
+    }
   } catch (e) {
     // 失败静默：保留旧映射，等下一轮节流窗口再试。
   }
@@ -4720,7 +4823,6 @@ if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
 if ($('usRange')) trangeBind('usRange', loadUsage);
 
 /* ── 积分构成 ─────────────────────────────────────────────────────── */
-// 套餐标签（后端 pool.ClassifyPlan 判定，unknown 不显示）：一眼看出该指望哪个号。
 /* 一个账号的余额是若干积分包之和。包按来源命名（「国内运营裂变包」「拉新权益包」
    「个人体验版」…），面额从 6 到 1500 不等，且**按次发放**。所以两个任务完成度
    完全一致的账号，余额可能差上千——差别只在包里。这里把逐包明细摊开，并给每个

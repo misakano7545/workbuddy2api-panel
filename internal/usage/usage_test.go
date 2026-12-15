@@ -396,3 +396,32 @@ func TestAliasMergeInStats(t *testing.T) {
 		t.Fatalf("ModelWindow=%+v want 单行 glm-5.2", mw)
 	}
 }
+
+// TPSByAccount：按账号×时间桶的吐字速率原值（V=速率累计、VN=样本数），供用量页
+// 「吐字速率」图按套餐分组。同一账号同小时的多次采样要累加（分组均值用 ΣV/ΣVN）；
+// 没有速率样本的桶 VN=0 也要出现（前端据此断线，不画成 0 tok/s）。
+func TestSnapshotTPSByAccount(t *testing.T) {
+	r := New("")
+	now := time.Now()
+	r.Add(now, "cn", "u1", "m", Delta{TokensPerSecond: 100, HasTPS: true}, true)
+	r.Add(now, "cn", "u1", "m", Delta{TokensPerSecond: 300, HasTPS: true}, true)
+	r.Add(now, "cn", "u2", "m", Delta{TokensPerSecond: 200, HasTPS: true}, true)
+	// 另一小时、有请求但没有速率样本（如 sync 请求）→ VN=0 的点仍要在。
+	r.Add(now.Add(-2*time.Hour), "cn", "u2", "m", Delta{PromptTokens: 1, HasPromptTokens: true}, true)
+
+	s := r.Snapshot(24, nil)
+	if len(s.TPSByAccount) != 2 {
+		t.Fatalf("tps_by_account = %d 项, want 2", len(s.TPSByAccount))
+	}
+	if s.TPSByAccount[0].UID != "u1" || s.TPSByAccount[1].UID != "u2" {
+		t.Fatalf("uid 顺序 = %q,%q, want u1,u2", s.TPSByAccount[0].UID, s.TPSByAccount[1].UID)
+	}
+	p1 := s.TPSByAccount[0].Points
+	if len(p1) != 1 || p1[0].V != 400 || p1[0].VN != 2 || p1[0].Scope != "hour" {
+		t.Fatalf("u1 points = %+v, want 1 个 hour 点 V=400 VN=2", p1)
+	}
+	p2 := s.TPSByAccount[1].Points
+	if len(p2) != 2 || p2[0].VN != 0 || p2[1].V != 200 || p2[1].VN != 1 {
+		t.Fatalf("u2 points = %+v, want 2 个点（一个 VN=0、一个 V=200 VN=1）", p2)
+	}
+}

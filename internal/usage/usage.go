@@ -518,18 +518,38 @@ func (a *creditAcc) finish() CreditAgg {
 	return out
 }
 
+// TPSPoint 一个账号在某一时间桶的吐字速率原值（V=速率累计、VN=样本数）。
+// 前端按账号套餐类型分组求均值时必须 ΣV/ΣVN —— 不能把各账号/各桶的均值再平均
+// （样本数不同的桶权重不同）。
+type TPSPoint struct {
+	T     string  `json:"t"`
+	Scope string  `json:"scope"`
+	V     float64 `json:"v"`
+	VN    int64   `json:"vn"`
+}
+
+// AccountTPSSeries 单个账号的吐字速率时序（「吐字速率」图按套餐分组用）。
+type AccountTPSSeries struct {
+	UID    string     `json:"uid"`
+	Points []TPSPoint `json:"points"`
+}
+
 // Snapshot 面板一次拉取的全部用量视图数据。
 type Snapshot struct {
-	Totals          Agg         `json:"totals"`
-	ByRealm         []KeyedAgg  `json:"by_realm"`
-	ByAccount       []KeyedAgg  `json:"by_account"`
-	ByModel         []KeyedAgg  `json:"by_model"`
-	Series          []Point     `json:"series"`
-	CreditByAccount []CreditAgg `json:"credit_by_account"`
-	CreditByModel   []CreditAgg `json:"credit_by_model"`
-	Buckets         int         `json:"buckets"`
-	FileBytes       int64       `json:"file_bytes"`
-	Since           string      `json:"since,omitempty"`
+	Totals    Agg        `json:"totals"`
+	ByRealm   []KeyedAgg `json:"by_realm"`
+	ByAccount []KeyedAgg `json:"by_account"`
+	ByModel   []KeyedAgg `json:"by_model"`
+	Series    []Point    `json:"series"`
+	// TPSByAccount 按账号的吐字速率时序（只有 t/scope/v/vn 四个字段的紧凑形态）。
+	// 供用量页「吐字速率」图按账号套餐分组画线。无速率样本的桶 VN=0 也输出，
+	// 前端见 VN=0 就断线（不画成 0 tok/s）。无数据时不序列化（omitempty）。
+	TPSByAccount    []AccountTPSSeries `json:"tps_by_account,omitempty"`
+	CreditByAccount []CreditAgg        `json:"credit_by_account"`
+	CreditByModel   []CreditAgg        `json:"credit_by_model"`
+	Buckets         int                `json:"buckets"`
+	FileBytes       int64              `json:"file_bytes"`
+	Since           string             `json:"since,omitempty"`
 	// LastError/FailedFlushes 落盘健康观测：失败计数与最近一次错误（面板可显示
 	// 「用量文件已 N 轮没写成功」）；零值省略，健康时不出现。
 	LastError     string `json:"last_error,omitempty"`
@@ -631,6 +651,8 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	modelAgg := map[string]*aggAcc{}
 	hourSeries := map[string]*aggAcc{}
 	daySeries := map[string]*aggAcc{}
+	// acctTPS: uid → (scope 原串，如 "h:2026-12-15T14") → 该账号该时段的累计。
+	acctTPS := map[string]map[string]*aggAcc{}
 	creditAcctAgg := map[string]*creditAcc{}
 	creditModelAgg := map[string]*creditAcc{}
 	rateCache := map[string]string{}
@@ -696,6 +718,13 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 			}
 			daySeries[scope].add(b)
 		}
+		if acctTPS[b.UID] == nil {
+			acctTPS[b.UID] = map[string]*aggAcc{}
+		}
+		if acctTPS[b.UID][b.Scope] == nil {
+			acctTPS[b.UID][b.Scope] = &aggAcc{}
+		}
+		acctTPS[b.UID][b.Scope].add(b)
 		if b.CRN > 0 {
 			ca := creditAcctAgg[b.UID]
 			if ca == nil {
@@ -769,6 +798,34 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	sort.Strings(hourKeys)
 	for _, k := range hourKeys {
 		snap.Series = append(snap.Series, Point{T: k, Scope: "hour", Agg: hourSeries[k].finish()})
+	}
+
+	// 按账号的速率时序（uid、scope 均升序，输出稳定）。scope 用原始串排序：
+	// "d:" 字典序小于 "h:"，所以日点恒在小时点之前，与 snap.Series 同序。
+	tpsUids := make([]string, 0, len(acctTPS))
+	for uid := range acctTPS {
+		tpsUids = append(tpsUids, uid)
+	}
+	sort.Strings(tpsUids)
+	for _, uid := range tpsUids {
+		scopes := acctTPS[uid]
+		keys := make([]string, 0, len(scopes))
+		for k := range scopes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		as := AccountTPSSeries{UID: uid}
+		for _, k := range keys {
+			a := scopes[k]
+			scope, t := "hour", strings.TrimPrefix(k, "h:")
+			if strings.HasPrefix(k, "d:") {
+				scope, t = "day", strings.TrimPrefix(k, "d:")
+			}
+			as.Points = append(as.Points, TPSPoint{T: t, Scope: scope, V: a.tpsSum, VN: a.tpsSamples})
+		}
+		if len(as.Points) > 0 {
+			snap.TPSByAccount = append(snap.TPSByAccount, as)
+		}
 	}
 
 	if r.path != "" {

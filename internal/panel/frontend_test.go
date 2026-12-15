@@ -3001,3 +3001,51 @@ func stripJSCommentsAndStrings(src string) string {
 	}
 	return b.String()
 }
+
+// TestAppJSSpeedPlanGroups 吐字速率按套餐分组：组内均值 = ΣV/ΣVN（按样本数加权，
+// 不能对均值再平均）；vn=0 → rate=null（断线，不画成 0 tok/s）；无套餐归 unknown(未分类)。
+func TestAppJSSpeedPlanGroups(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; speed plan group test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const g1 = src.indexOf('const SPEED_PLAN_ORDER');
+const g2 = src.indexOf('/* drawSpeedLines');
+const p1 = src.indexOf('function parsePointTime');
+const p2 = src.indexOf('function fmtTokTimeLabel');
+if ([g1, g2, p1, p2].some(v => v < 0)) throw new Error('speed group helpers not found');
+const ctx = { Date, Number, String, Math, RegExp, isNaN, Array, Object, Set };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(p1, p2) + src.slice(g1, g2) +
+  '\nconst PLAN_LABELS = { free: "免费版", trial: "体验版", activity: "活动号", standard: "标准版" };' +
+  '\nlet usagePlans = { u1: { plan: "standard" }, u2: { plan: "trial" }, u3: { plan: "trial" } };' +
+  '\nlet usageData = { tps_by_account: [' +
+  '{ uid: "u1", points: [{ t: "2026-12-15T10", scope: "hour", v: 100, vn: 1 }] },' +
+  '{ uid: "u2", points: [{ t: "2026-12-15T10", scope: "hour", v: 200, vn: 1 }, { t: "2026-12-15T11", scope: "hour", v: 0, vn: 0 }] },' +
+  '{ uid: "u3", points: [{ t: "2026-12-15T10", scope: "hour", v: 600, vn: 3 }] },' +
+  '{ uid: "ux", points: [{ t: "2026-12-15T10", scope: "hour", v: 50, vn: 1 }] }' +
+  '] };' +
+  '\nthis.speedPlanGroups = speedPlanGroups;', ctx);
+const g = ctx.speedPlanGroups();
+process.stdout.write(JSON.stringify(g.map(x => ({ plan: x.plan, label: x.label, pts: x.pts.map(p => [p.raw, p.rate, p.vn]) }))));`
+	f, err := os.CreateTemp(t.TempDir(), "speedplan-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("speed plan group node test failed: %v\n%s", err, out)
+	}
+	got := strings.TrimSpace(string(out))
+	const want = `[{"plan":"standard","label":"标准版","pts":[["2026-12-15T10",100,1]]},{"plan":"trial","label":"体验版","pts":[["2026-12-15T10",200,4],["2026-12-15T11",null,0]]},{"plan":"unknown","label":"未分类","pts":[["2026-12-15T10",50,1]]}]`
+	if got != want {
+		t.Fatalf("speed plan groups = %s\n want %s", got, want)
+	}
+}
