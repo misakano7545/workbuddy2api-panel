@@ -2732,7 +2732,7 @@ const a = { requests: 1, errors: 0, prompt_tokens: 1, completion_tokens: 1, tota
 const out = {};
 for (const dim of ['account', 'model', 'realm']) {
   const m = ctx.US_DIMS[dim];
-  const row = ctx.usRow('x', '', a, dim === 'account' ? '<td class=\"num\">cn</td>' : '', m.withPerf, '');
+  const row = ctx.usRow('x', '', a, dim === 'account' ? '<td class=\"num\">cn</td><td>体验版</td>' : '', m.withPerf, '');
   out[dim] = { head: count(ctx.usDimHead(dim)), row: count(row), span: m.span };
 }
 process.stdout.write(JSON.stringify(out));`
@@ -2749,7 +2749,7 @@ process.stdout.write(JSON.stringify(out));`
 		t.Fatalf("usage dim column test failed: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
-	const want = `{"account":{"head":11,"row":11,"span":11},"model":{"head":8,"row":8,"span":8},"realm":{"head":8,"row":8,"span":8}}`
+	const want = `{"account":{"head":12,"row":12,"span":12},"model":{"head":8,"row":8,"span":8},"realm":{"head":8,"row":8,"span":8}}`
 	if got != want {
 		t.Fatalf("usage dim counts=%s want %s", got, want)
 	}

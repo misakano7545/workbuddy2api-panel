@@ -4009,7 +4009,7 @@ function usRow(name, sub, a, mid, withPerf, nameHtml) {
    账号 / 模型 / 域三张表此前各自占一个 box，页面纵向拉得很长且表头结构几乎一样。
    现在合成一个 box：表头由维度定义生成，行渲染复用 usRow，切换零请求。 */
 const US_DIMS = {
-  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 11 },
+  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 12 },
   model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 8 },
   realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
 };
@@ -4029,7 +4029,7 @@ function usSortRows(rows, sort) {
 function usDimHead(dim) {
   const m = US_DIMS[dim] || US_DIMS.account;
   return '<tr><th class="mark" aria-hidden="true"></th><th>' + esc(m.title) + '</th>' +
-    (m.withRealm ? '<th>域</th>' : '') +
+    (m.withRealm ? '<th>域</th><th>套餐</th>' : '') +
     '<th class="num">请求</th><th class="num">失败</th>' +
     '<th class="num">Prompt</th><th class="num">缓存命中率</th><th class="num">Completion</th><th class="num">合计</th>' +
     (m.withPerf ? '<th class="num">均延迟</th><th class="num">均速率</th>' : '') +
@@ -4048,6 +4048,13 @@ function usTabsHtml(dims, active, counts) {
 
 const US_DIM_TABS = [['account', '按账号'], ['model', '按模型'], ['realm', '按域']];
 
+// 套餐标签（后端 pool.ClassifyPlan 的 PlanKind）：用量明细的套餐列与积分构成页共用。
+// unknown 不在表里 → 单元格显示「—」，无法判定就不猜。
+const PLAN_LABELS = { free: '免费版', trial: '体验版', activity: '活动号', standard: '标准版' };
+// usagePlans: uid → {plan, evidence}，由 warmUsagePlans（见 loadUsage）从
+// /panel/api/packages 的结果填充；用量明细「按账号」的套餐列从这里 join。
+let usagePlans = {}, usagePlansAt = 0, usagePlansBusy = false;
+
 function renderUsageDim() {
   const d = usageData || {};
   const m = US_DIMS[usDim] || US_DIMS.account;
@@ -4063,10 +4070,19 @@ function renderUsageDim() {
     const key = isAcct ? String(x.key || '').slice(0, 8) : x.key;
     // 账号行：主文本「备注 / 昵称 / uid8」三档回落，另挂 uid8 虚体保证能定位；
     // 副行只在有备注时放昵称——没备注时主文本已经是昵称，副行再写一遍是重复。
+    // 套餐列：从 /panel/api/packages 的分类结果 join（warmUsagePlans 后台填充）。
+    // 还没拿到或无法判定 → 显示「—」，不猜。
+    let planCell = '';
+    if (isAcct) {
+      const p = usagePlans[x.key];
+      const lab = p && PLAN_LABELS[p.plan] ? PLAN_LABELS[p.plan] : '';
+      planCell = '<td' + (p && p.evidence ? ' title="' + esc(p.evidence) + '"' : '') + '>' +
+        (lab ? esc(lab) : '—') + '</td>';
+    }
     return usRow(key,
       isAcct ? (remarkOf(x.key) ? (x.extra || '') : '') : '',
       x,
-      isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
+      isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' + planCell : '',
       m.withPerf,
       isAcct ? remarkNameWithUID(x.key, esc(key)) : '');
   }).join('') || '<tr><td colspan="' + m.span + '" class="empty">暂无数据</td></tr>';
@@ -4651,6 +4667,9 @@ async function loadUsage() {
     await warmUsageModelRates();
     const d = await api('usage?' + q.toString());
     renderUsage(d);
+    // 套餐列增强：不 await（/panel/api/packages 逐账号查上游较慢），
+    // 数据回来后自己重绘按账号表。
+    warmUsagePlans();
   } catch (e) {
     // 失败时三块都要清干净：只改图表会留下上一次窗口的数字，看起来像"刷新成功"。
     usageData = null;
@@ -4665,10 +4684,35 @@ async function loadUsage() {
     $('usCreditHead').innerHTML = '';
     $('usDimTabs').innerHTML = usTabsHtml(US_DIM_TABS, usDim, null);
     $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, null);
-    $('usDimBody').innerHTML = '<tr><td colspan="11" class="empty">读取用量失败</td></tr>';
+    $('usDimBody').innerHTML = '<tr><td colspan="' + (US_DIMS[usDim] || US_DIMS.account).span + '" class="empty">读取用量失败</td></tr>';
     $('usCreditBody').innerHTML = '<tr><td colspan="7" class="empty">读取用量失败</td></tr>';
     $('usHourBody').innerHTML = '<tr><td colspan="8" class="empty">读取用量失败</td></tr>';
   }
+}
+
+
+/* warmUsagePlans 拉账号套餐分类，给用量明细「按账号」的套餐列 join。
+   /panel/api/packages 是逐账号实时查上游（一次 60 个包 × N 个号，较慢），所以：
+   - 10 分钟节流（Date.now() - usagePlansAt）；并发去重（usagePlansBusy）；
+   - 不阻塞用量页渲染：表格先出，数据回来后再重绘一次按账号表；
+   - 失败静默保留旧映射 —— 套餐列是增强信息，不能因为它让用量页报错。 */
+async function warmUsagePlans() {
+  if (usagePlansBusy) return;
+  if (Date.now() - usagePlansAt < 10 * 60 * 1000) return;
+  usagePlansBusy = true;
+  try {
+    const d = await api('packages');
+    const m = {};
+    for (const a of (d.accounts || [])) {
+      if (a.uid) m[a.uid] = { plan: a.plan || '', evidence: a.plan_evidence || '' };
+    }
+    usagePlans = m;
+    if (usageData && usDim === 'account') renderUsageDim();
+  } catch (e) {
+    // 失败静默：保留旧映射，等下一轮节流窗口再试。
+  }
+  usagePlansBusy = false;
+  usagePlansAt = Date.now();
 }
 
 if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
@@ -4677,7 +4721,6 @@ if ($('usRange')) trangeBind('usRange', loadUsage);
 
 /* ── 积分构成 ─────────────────────────────────────────────────────── */
 // 套餐标签（后端 pool.ClassifyPlan 判定，unknown 不显示）：一眼看出该指望哪个号。
-const PLAN_LABELS = { free: '免费版', trial: '体验版', activity: '活动号', standard: '标准版' };
 /* 一个账号的余额是若干积分包之和。包按来源命名（「国内运营裂变包」「拉新权益包」
    「个人体验版」…），面额从 6 到 1500 不等，且**按次发放**。所以两个任务完成度
    完全一致的账号，余额可能差上千——差别只在包里。这里把逐包明细摊开，并给每个
