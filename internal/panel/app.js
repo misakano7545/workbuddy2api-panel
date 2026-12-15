@@ -4523,17 +4523,20 @@ function renderUsageSpeedChart(series) {
            '" text-anchor="start">均值 ' + fmtRate(avg) + '</text>';
   }
 
-  // 折线：无观测处断开（不跨空档连线），每点小圆点带 <title> 悬停看明细
+  // 折线：无观测处断开（不跨空档连线），每点小圆点带 <title> 悬停看明细。
+  // 用 smoothPath（Fritsch–Carlson 单调保形，和余额图同一套）而不是 polyline：
+  // 72 个点铺 1200px 每点 16px，折线拐角会看起来"尖"；单调保形保证极值点
+  // 切线=0 → 峰值不被削、也不出现过冲（不会把真实跳变画小或画大）。
   let seg = [];
   const flush = () => {
-    if (seg.length > 1) out += '<polyline class="speedline" points="' + seg.join(' ') + '"/>';
+    if (seg.length > 1) out += '<path class="speedline" d="' + smoothPath(seg) + '"/>';
     seg = [];
   };
   for (const p of pts) {
     if (p.rate === null) { flush(); continue; }
-    const x = xOf(p.t).toFixed(1), y = yOf(p.rate).toFixed(1);
-    seg.push(x + ',' + y);
-    out += '<circle class="speeddot" cx="' + x + '" cy="' + y + '" r="1.8"><title>' +
+    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
+    seg.push({ x: x, y: y });
+    out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.8"><title>' +
            esc(p.raw) + '  ' + fmtRate(p.rate) + ' / ' + p.req + ' 次</title></circle>';
   }
   flush();
