@@ -32,6 +32,7 @@ const ctx = {
   String, Number, Math, Date, Object, Array, Set, JSON, RegExp, console, encodeURIComponent,
   api: async () => store.payload,
   esc: x => String(x == null ? '' : x),
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>',
   setHTML: () => {}, toast: () => {},
   renderUpdateStatus: () => {}, renderExpirySnapshot: () => {},
   renderAccounts: () => { calls.accounts++; },

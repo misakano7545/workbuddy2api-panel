@@ -58,6 +58,9 @@ type TokenUsageDelta struct {
 	LatencyMs           int64
 	HasTokensPerSecond  bool
 	TokensPerSecond     float64
+	// HasTTFB/TTFBMs 首帧等待（ms）：只有流式请求有首帧观测，非流式 false。
+	HasTTFB bool
+	TTFBMs  int64
 	// 上游 usage 的 prompt 缓存命中/未命中 token（日志与用量视图展示用）。
 	HasCacheTokens  bool
 	CacheHitTokens  int64
@@ -203,7 +206,11 @@ type Status struct {
 	ConsecutiveFails int       `json:"consecutive_fails"`
 	DegradeUntil     time.Time `json:"degrade_until,omitempty"` // 连败降权截止（非零且未过 = 降权中）
 	// 运行态（不持久化）：在途请求数 + 熔断器状态。
-	InFlight     int       `json:"in_flight"`
+	InFlight int `json:"in_flight"`
+	// InFlightMax 单账号在途上限（按 realm 分档，见 inFlightLimit）。
+	// 0/负 = 不限。透出给面板是为了让「在途 3」有意义 —— 光看 3 不知道离满还有多远，
+	// 也不明白「为什么这个号突然分不到流量」（撞满被 selectable 排除）。
+	InFlightMax  int       `json:"in_flight_max"`
 	BreakerFails int       `json:"breaker_fails"`
 	BreakerUntil time.Time `json:"breaker_until,omitempty"`
 }

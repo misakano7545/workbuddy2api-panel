@@ -109,6 +109,8 @@ const stubs = {
   ago: () => '刚刚', dur: () => '1m',
   formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
   accountProxyHTML: () => '',
+  wCell: () => '<td></td>',
+  inFlightCell: () => '<td></td>',
   els: {},
 };
 const el = k => (stubs.els[k] = stubs.els[k] || { textContent: '', value: '', innerHTML: '', querySelectorAll: () => [] });

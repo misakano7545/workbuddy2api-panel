@@ -182,6 +182,21 @@ func main() {
 	p.SetReserveCreditsSoft(cfg.Pool.ReserveCreditsSoft)       // 保留积分软线：只停新会话（0 = 关闭）
 	p.SetReserveCreditsByRealm(cfg.Pool.ReserveCreditsByRealm)
 	p.SetReserveCreditsByUID(cfg.Pool.ReserveCreditsByUID) // 账号级覆盖（#68）：空表 = 不启用
+	// 跨域借调（pool.realm_pool_join，**默认关闭**）：把别的 realm 的账号借进本 realm
+	// 的选号候选，补充并发容量。nil/空 = 关闭，行为与无此功能时逐字节一致。
+	if len(cfg.Pool.RealmPoolJoin) > 0 {
+		rules := make([]pool.RealmJoinRule, 0, len(cfg.Pool.RealmPoolJoin))
+		for _, r := range cfg.Pool.RealmPoolJoin {
+			rules = append(rules, pool.RealmJoinRule{
+				ToRealm:   r.ToRealm,
+				FromRealm: r.FromRealm,
+				Models:    r.Models,
+				MaxShare:  r.MaxShare,
+			})
+		}
+		p.SetRealmJoin(rules)
+		log.Printf("INFO: [server] 跨域借调已启用 %d 条规则", len(rules))
+	}
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring, cfg.ExpiringSoonDur)
 	p.SetAccountPriority(cfg.Pool.AccountPriority) // 账号优先级/占比（issue #62）：空表 = 不启用
 	p.SetAccountShare(cfg.Pool.AccountShare)

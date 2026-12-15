@@ -96,6 +96,24 @@ function toast(msg, cls) {
   $('toasts').appendChild(el);
   setTimeout(() => el.remove(), 3600);
 }
+
+// toastHtml 富内容浮层：用于「权重计算过程」这类需要表格排版、且要停留久一点的说明。
+//
+// 与 toast 的分工：toast 是一行纯文本的瞬时提示（3.6s 自动消失）；这里要放表格与多行
+// 说明，纯文本塞不下，且用户需要时间对照公式 —— 所以给 12s 并允许点击关闭。
+function toastHtml(html) {
+  // 同一时间只留一个富浮层：这类内容是大块说明，叠三层会铺满半个屏幕，
+  // 且用户得点三次才关得掉。新的一次打开应当替换旧的。
+  document.querySelectorAll('#toasts .tst.rich').forEach(n => n.remove());
+  const el = document.createElement('div');
+  el.className = 'tst rich';
+  el.innerHTML = html;
+  el.style.cursor = 'pointer';
+  el.title = '点击关闭';
+  el.addEventListener('click', () => el.remove());
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 12000);
+}
 // esc 文本/属性双安全转义。不能只用 div.innerHTML（它转义 <>& 但不转义引号），
 // 否则字符串拼进 HTML 属性（如 title="uid: ..."）时引号可闭合属性并注入事件处理器。
 // 显式替换 5 个字符：& < > " '（& 必须最先，避免二次转义）。
@@ -419,11 +437,59 @@ function rateLimitRowsHtml(rows, now, realm) {
   }).join('') + '</div>';
 }
 
+// 用量单位制：english（k/m/b，默认，与原行为一致）或 zh（万/亿/万亿/亿亿）。
+//
+// 为什么要有这个开关：英文缩写 k/m/b 对中文用户不直观（1.87e8 写成 187.1m，
+// 换算成「1.87 亿」才一眼有数量级概念）。但英文缩写更紧凑、且是上游/日志的通用
+// 写法，所以不直接替换，而是做成可选设置项，默认保持原样。
+// 从 localStorage 恢复单位设置（刷新后保持用户选择）。
+// 放在变量初始化处而不是某个 init 函数里：formatTokenCount 在首次渲染时就要用，
+// 晚一步设置会让第一屏闪一下英文单位再变中文。
+let tokenUnitStyle = (typeof localStorage !== 'undefined'
+  && localStorage.getItem('wb2api.tokenUnit') === 'zh') ? 'zh' : 'english';
+
+// zhTokenUnits 中文数量级：万 → 亿 → 万亿 → 亿亿（万进）。
+//
+// 刻意不含「百万 / 百亿」：中文里它们是「百+万」「百+亿」的组合词，不是独立量级，
+// 单独当单位用会得出「1.87 百万」这种别扭读法。万进制才是中文的自然分档。
+const zhTokenUnits = [
+  { suffix: '亿亿', base: 1e16 },
+  { suffix: '万亿', base: 1e12 },
+  { suffix: '亿', base: 1e8 },
+  { suffix: '万', base: 1e4 },
+];
+
+// formatTokenCount 把 token 数格式化成可读字符串。
+//
+// 两种单位制共用同一套「四舍五入后自动升级量级」的逻辑：999999 应显示 1m / 100 万，
+// 而不是 1000k / 99.99 万 —— 否则跨档时读数会卡在 999.9 这种难看的值上。
 function formatTokenCount(tokens) {
   if (tokens == null || tokens === '') return '—';
   const n = Number(tokens);
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1000) return String(Math.round(n));
+
+  // 用 typeof 判存在而不是直接引用：前端测试的 vm 上下文是**切片加载**的，
+  // 常量声明可能在切片外（拿不到就 ReferenceError）。未定义时按英文处理，
+  // 与默认值一致，测试与生产行为都不变。
+  if (typeof tokenUnitStyle !== 'undefined' && tokenUnitStyle === 'zh') {
+    // 中文从「万」起步（1e4），所以 1000~9999 仍显示原始数字。
+    let picked = null;
+    for (const u of zhTokenUnits) {
+      if (n >= u.base) { picked = u; break; }
+    }
+    if (!picked) return String(Math.round(n));
+    let v = Number((n / picked.base).toFixed(1));
+    // 进位升级：999.95 万 → 1000 万 应当变成 0.0001 亿？不 —— 中文档位跨度是
+    // 1e4 的倍数（万→亿 是 1e4 倍），只有四舍五入凑满 10000 才需要升档。
+    const idx = zhTokenUnits.indexOf(picked);
+    if (idx > 0 && v >= 10000) {
+      picked = zhTokenUnits[idx - 1];
+      v = Number((n / picked.base).toFixed(1));
+    }
+    return v + picked.suffix;
+  }
+
   const units = [['k', 1e3], ['m', 1e6], ['b', 1e9]];
   let unit = units[0];
   for (const candidate of units) {
@@ -583,6 +649,130 @@ function syncGroupFilter() {
   sel.value = accGroupFilter;
 }
 
+
+// 选号权重的可观测展示（/status?weights=1 的客户端）。
+//
+// 定位：**只读参考值**，不参与任何决策。数据由后端 WeightSnapshot 算出，这里只负责
+// 格式化与拆解 tooltip。
+//
+// 为什么必须标「理论值」：真实抽签还有成本分层（同层才比权重）、优先级层、账号占比、
+// top5 短名单截断。这里的数是「不考虑这些时的相对权重」——不标会让人当精确概率。
+let weightMap = {};      // uid → {total, base, credit_part, idle_part, latency_factor}
+
+// wCell 渲染权重格。无数据时留空占位（保持列对齐）。
+// inFlightCell 渲染「在途」格：已用 / 上限，按状态着色。
+//
+// 为什么要把上限摆出来：只显示「3」的话，运维不知道离满还有多远，也不明白为什么
+// 某个号突然分不到流量 —— 撞满时 inFlightFull 为真，该号被 selectable 直接排除。
+//
+// 配色（用户指定）：
+//   左数字 绿 = 有在途在跑 / 白 = 零
+//   右数字 灰 = 未触顶 / 红 = 已触顶（used >= max）
+// 触顶时左边仍绿：左边表达「它在工作」（事实），右边表达「到上限了」（状态），两件事分开。
+// 不限（max <= 0）时只显示数字不带分母，避免「0 / 0」的歧义。
+function inFlightCell(s) {
+  const used = Number(s.in_flight || 0);
+  const max = Number(s.in_flight_max || 0);
+  const usedColor = used > 0 ? 'var(--ok)' : 'var(--ink)';
+  const usedHtml = '<span style="color:' + usedColor + '">' + used + '</span>';
+
+  if (max <= 0) {
+    return '<td class="num" title="在途 ' + used + '（未设上限）">' + usedHtml + '</td>';
+  }
+
+  const full = used >= max;
+  const maxColor = full ? 'var(--bad)' : 'var(--ink-3)';
+  const tip = full
+    ? '在途 ' + used + ' / 上限 ' + max + ' —— 已触顶，该账号此刻不参与选号（等有请求完成后自动恢复）'
+    : '在途 ' + used + ' / 上限 ' + max;
+  return '<td class="num" title="' + esc(tip) + '">' + usedHtml +
+    '<span style="color:var(--ink-3)"> / </span>' +
+    '<span style="color:' + maxColor + '">' + max + '</span></td>';
+}
+
+function wCell(uid) {
+  if (!uid) return '<td class="num"></td>';
+  const w = weightMap[uid];
+  if (!w) return '<td class="num"><span style="color:var(--ink-3)">—</span></td>';
+  // 延迟被压（<0.9）时标黄，让人一眼看出「这个号因慢被降权」。
+  const slow = w.latency_factor < 0.9;
+  const style = 'cursor:pointer;text-decoration:underline dotted' + (slow ? ';color:var(--warn)' : '');
+  // 占比才是运维真正关心的数（「这个号多久被选中一次」）。权重是相对值，
+  // 单看 5.7 / 9.3 不知道差多少；占比一眼就懂。top5 之外的号 share=0，标「—」
+  // 比标 0% 更诚实 —— 它根本没进短名单，不是「概率很低」。
+  const share = Number(w.share) || 0;
+  const shareTxt = share > 0 ? (share * 100).toFixed(0) + '%' : '—';
+  const cand = w.candidates || 5;
+  const tip = '权重 ' + w.total.toFixed(2) + '（基础 ' + w.base.toFixed(2) + ' × 延迟 ' + w.latency_factor.toFixed(2) + '）' +
+    '\n选中概率 ' + (share > 0 ? (share * 100).toFixed(1) + '%' : '0（不在 top' + cand + ' 短名单内）') +
+    '\n参与抽签的候选：' + cand + ' 个 —— 点击看计算过程';
+  return '<td class="num" style="' + style + '" title="' + esc(tip) + '"' +
+    ' data-wdetail="' + esc(uid) + '">' + w.total.toFixed(1) +
+    ' <span class="wshare">' + shareTxt + '</span></td>';
+}
+
+// showWeightDetail 弹出某个账号的完整权重计算过程。
+//
+// 为什么需要它：tooltip 只给结果，而运维真正要回答的是「这个 8.27 怎么算出来的」。
+// 把每个因子的公式与代入值摆出来，才能判断「权重异常」是配置问题还是数据问题。
+
+// showWeightHelp 弹出「权重怎么算」的总说明。
+//
+// 为什么要有它：表格里的 ⓘ 如果只靠 title 原生 tooltip，在本页的表头场景下点不到、
+// 悬停也不稳（表头在滚动容器内，浏览器原生 tooltip 常被裁切或一闪而过）。
+// 做成可点击的确定性入口，配合 internal/pool/weightview.go 形成「表头 → 公式」的闭环。
+function showWeightHelp() {
+  const rows = [
+    ['① 余额项', 'credits / maxCredits × 10',
+      '余额最高的号拿满分 10；分母用「本批次大」而非最大，避免大号永久固化。'],
+    ['② 闲置补偿', 'min(闲置小时 × 每小时权重, 上限)',
+      '久未使用的号逐渐加权，避免冷号永远轮不到。从未用过直接给上限。'],
+    ['③ 基础', '1 + 余额项 + 闲置补偿',
+      '权重里唯一的加性部分，其余都是乘数。'],
+    ['④ 延迟乘数', '1 / (1 + ewma / 本批中位EWMA)，钳在 [0.15, 1.0]',
+      '基准取本批中位数：全员慢时比值不变（不误伤），只有个别慢才降权。'],
+  ];
+  let html = '<div class="wd-hd">理论权重 = <b>基础 × 延迟乘数</b></div>';
+  html += '<table class="wd-tbl"><thead><tr><th>因子</th><th>公式</th><th>说明</th></tr></thead><tbody>';
+  rows.forEach(r => {
+    html += '<tr><td>' + esc(r[0]) + '</td><td class="fx">' + esc(r[1]) + '</td>' +
+      '<td class="fx">' + esc(r[2]) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  html += '<div class="wd-note">点具体账号的权重数字，可看该号的实时代入值。</div>';
+  html += '<div class="wd-warn">⚠️ 这是理论值。实际抽签还要过：成本分层（同层才比权重）、优先级层、账号占比、top5 短名单截断。</div>';
+  html += '<div class="wd-note">完整说明：internal/pool/weightview.go</div>';
+  toastHtml(html);
+}function showWeightDetail(uid) {
+  const w = weightMap[uid];
+  if (!w) { toast('该账号暂无权重数据（可能已禁用或不在候选中）', 'warn'); return; }
+  const acc = lastAccountsList.find(a => a.uid === uid) || {};
+  const name = acc.nickname || uid.slice(0, 8);
+  const f = (n, d) => (Number(n) || 0).toFixed(d === undefined ? 2 : d);
+  const hasEwma = Number(w.latency_ewma) > 0;
+  const rows = [
+    ['① 余额项', f(w.credit_part), 'credits / maxCredits × 10',
+      f(w.credits, 0) + ' / ' + f(w.max_credits, 0) + ' × 10 = ' + f(w.credit_part)],
+    ['② 闲置补偿', f(w.idle_part), 'min(闲置小时 × 每小时权重, 上限)',
+      f(w.idle_hours, 1) + 'h → ' + f(w.idle_part)],
+    ['③ 基础', f(w.base), '1 + 余额项 + 闲置补偿',
+      '1 + ' + f(w.credit_part) + ' + ' + f(w.idle_part) + ' = ' + f(w.base)],
+    ['④ 延迟乘数', '×' + f(w.latency_factor), '1 / (1 + ewma / 基准)，钳 [0.15, 1.0]',
+      hasEwma
+        ? 'ewma ' + f(w.latency_ewma, 0) + 'ms / 基准 ' + f(w.latency_ref_ms, 0) + 'ms → ×' + f(w.latency_factor)
+        : '无延迟样本 → 不奖不罚 ×1.00'],
+  ];
+  let html = '<div class="wd-hd">' + esc(name) + ' 的理论权重 <b>' + f(w.total) + '</b></div>';
+  html += '<table class="wd-tbl"><thead><tr><th>因子</th><th class="num">值</th><th>公式</th><th>代入</th></tr></thead><tbody>';
+  rows.forEach(r => {
+    html += '<tr><td>' + esc(r[0]) + '</td><td class="num"><b>' + esc(r[1]) + '</b></td>' +
+      '<td class="fx">' + esc(r[2]) + '</td><td class="fx">' + esc(r[3]) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  html += '<div class="wd-note">最终 = 基础 ' + f(w.base) + ' × 延迟 ' + f(w.latency_factor) + ' = <b>' + f(w.total) + '</b></div>';
+  html += '<div class="wd-warn">⚠️ 这是理论值。实际抽签还要过：成本分层（同层才比权重）、优先级层、账号占比、top5 短名单截断。</div>';
+  toastHtml(html);
+}
 function renderAccounts(list) {
   lastAccountsList = Array.isArray(list) ? list : [];
   if (document.activeElement?.matches?.('[data-proxy-uid]')) return;
@@ -617,6 +807,22 @@ function renderAccounts(list) {
   if (accStateFilter) {
     filtered = filtered.filter(s => (s.auth_state || '') === accStateFilter);
   }
+  // 为什么不按 uid / 余额排：运维最先想确认的是「哪些号最近在干活」，只有时间轴答得了。
+  // 久未成功（可能已死）的自然沉到底部，要排查时滚到底即可。
+  // ⚠️ last_success 是 RFC3339 字符串（如 2026-12-06T14:17:59+08:00），不是 unix 数字。
+  // 用 Number() 会得 NaN，比较恒 false ⇒ 排序完全失效。必须 Date.parse 转毫秒。
+  // 空/非法值按 0 处理：从未成功过的号排最后（它们最"不新鲜"）。
+  const lsMs = v => {
+    if (!v) return 0;
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : 0;
+  };
+  filtered = filtered.slice().sort((a, b) => {
+    const ta = lsMs(a.last_success);
+    const tb = lsMs(b.last_success);
+    if (ta !== tb) return tb - ta;   // 降序：最近调用的排前面
+    return String(a.uid).localeCompare(String(b.uid));
+  });
   lastVisibleAccounts = filtered;
   // 组内批量只在「筛到某一组」时才露出来：全部分组下这几个按钮等于第二个「全部签到」，
   // 白占位还容易点错作用域。
@@ -755,8 +961,9 @@ function renderAccounts(list) {
       '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
+      wCell(s.uid) +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
-      '<td class="num">' + (s.in_flight || 0) + '</td>' +
+      inFlightCell(s) +
       '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
         '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
         '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
@@ -1005,6 +1212,9 @@ let overviewSig = '';
 async function loadOverview(quiet) {
   try {
     const d = await api('overview');
+    // 权重随 overview 内联返回（后端 WeightSnapshot），不需要单独请求。
+    // 在 renderAccounts 之前赋值：渲染时 wCell 直接读 weightMap。
+    weightMap = d.weights || {};
     overviewData = d;
     if (d.proxy_pool) proxyData = d.proxy_pool;
     // 应用服务端透出的自动刷新间隔（首轮 overview 之后即生效；后续不变则不重建表）。
@@ -1186,9 +1396,27 @@ function renderRealmCreditTile(valId, metaId, expId, info) {
   }
 }
 
+// 权重表头的 ⓘ：点击/回车弹出计算方法总说明。
+//
+// 用独立监听而不是塞进 accBody 的委托：它在 thead 里，不在表格体的事件流上。
+// 同时绑 keydown，让它对键盘用户等价于一个按钮（role=button + tabindex 已给）。
+const whHelp = $('whHelp');
+// 判 addEventListener 而不是只判元素存在：前端测试的 $ 桩返回光对象，没有该方法。
+if (whHelp && typeof whHelp.addEventListener === 'function') {
+  // 用 typeof 兜住：前端测试是切片加载的，showWeightHelp 可能在切片外。
+  // 生产环境它一定存在（同文件定义），这里只影响测试上下文。
+  const onHelp = typeof showWeightHelp === 'function' ? showWeightHelp : () => {};
+  whHelp.addEventListener('click', onHelp);
+  whHelp.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onHelp(); }
+  });
+}
 $('accBody').addEventListener('click', async ev => {
+  // 权重格点击：展示该账号的完整计算过程（tooltip 只给结果，答不了「怎么算的」）。
+  // 放在按钮分支之前：它不是 button，会被下面的 `if (!b) return` 挡掉。
+  const wd = ev.target.closest('[data-wdetail]');
+  if (wd) { showWeightDetail(wd.dataset.wdetail); return; }
   const b = ev.target.closest('button[data-a]');
-  if (!b) return;
   const u = b.dataset.u, a = b.dataset.a;
   // 行内「备注」打开编辑器（备注 / 分组都存服务端，保存时才提交改动行）：提前返回，
   // 跳过下面的 disable 与 confirm。
@@ -1249,7 +1477,31 @@ $('btnCheckinAll').onclick = async () => {
   try { await api('checkin_all', { method: 'POST' }); toast('全部签到已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
 };
-$('btnKeepaliveAll').onclick = async () => {
+
+// toggleTokenUnit 切换用量单位（英文 k/m/b ⇄ 中文 万/亿/万亿/亿亿）。
+//
+// 两处入口共用：账号池工具栏的按钮、以及用量页「总 token」卡片本身（整卡可点）。
+// 切换后重绘所有用到格式化的地方：账号表与用量页 KPI 必须同步，否则同屏两种写法
+// 会让人以为是两个不同的数。
+function toggleTokenUnit() {
+  tokenUnitStyle = tokenUnitStyle === 'zh' ? 'english' : 'zh';
+  try { localStorage.setItem('wb2api.tokenUnit', tokenUnitStyle); } catch (_) {}
+  const btn = $('btnTokenUnit');
+  if (btn) btn.textContent = '单位：' + (tokenUnitStyle === 'zh' ? '中文' : '英文');
+  if (typeof lastAccountsList !== 'undefined' && lastAccountsList.length) renderAccounts(lastAccountsList);
+  // 用量页可能没渲染过（用户没打开过），renderUsage 内部自行判断数据是否就绪。
+  // 传当前缓存重绘（renderUsage 会把入参存回 usageData，传 undefined 会清空数据）。
+  if (typeof usageData !== undefined && usageData && usageData.totals) {
+    try { renderUsage(usageData); } catch (_) {}
+  }
+  toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');
+}
+
+const btnTokenUnit = $('btnTokenUnit');
+if (btnTokenUnit) {
+  btnTokenUnit.textContent = '单位：' + (tokenUnitStyle === 'zh' ? '中文' : '英文');
+  btnTokenUnit.addEventListener('click', toggleTokenUnit);
+}$('btnKeepaliveAll').onclick = async () => {
   try { await api('keepalive_all', { method: 'POST' }); toast('全部保活已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
 };
@@ -1309,7 +1561,16 @@ if ($('accRealmTabs')) {
     renderAccounts(lastAccountsList);
   });
 }
-if ($('accGroupFilter')) {
+
+// KPI 卡片动作（目前只有「总 token」切单位）。
+// 用事件委托绑在容器上：usStats 的 innerHTML 每轮刷新都重建，直接绑元素会失效。
+const usStatsEl = $('usStats');
+if (usStatsEl && typeof usStatsEl.addEventListener === 'function') {
+  usStatsEl.addEventListener('click', ev => {
+    const card = ev.target.closest('[data-kpi-act]');
+    if (card && card.dataset.kpiAct === 'tokenUnit') toggleTokenUnit();
+  });
+}if ($('accGroupFilter')) {
   $('accGroupFilter').onchange = () => {
     accGroupFilter = $('accGroupFilter').value;
     renderAccounts(lastAccountsList);
@@ -3636,6 +3897,16 @@ function reattachQueueView() {
 
 function fmtTok(n) {
   n = Number(n || 0);
+  // 与 formatTokenCount 共用 tokenUnitStyle：用量页的总量卡片和账号表的用量列
+  // 必须同一套单位，否则同屏出现「1.25B」和「12.5亿」会让人以为是两个数。
+  if (typeof tokenUnitStyle !== 'undefined' && tokenUnitStyle === 'zh') {
+    // 万进级：万 → 亿 → 万亿 → 亿亿。不含「百万/百亿」（组合词，非独立量级）。
+    if (n >= 1e16) return (n / 1e16).toFixed(2) + '亿亿';
+    if (n >= 1e12) return (n / 1e12).toFixed(2) + '万亿';
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
+    return String(n);
+  }
   if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
   if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
   if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
@@ -3675,8 +3946,14 @@ function usStat(v, k, cls) {
 
 /* usKpi 用量页的指标卡。比账号池的 .stat 多两样：语义色轨（cls）与副标题（sub，
    放"占比 / 均速率"这类解释性数字）；bar 是卡片内的构成条 HTML，只有需要时才传。 */
-function usKpi(v, k, cls, sub, bar) {
-  return '<div class="kpi ' + (cls || '') + '">' +
+function usKpi(v, k, cls, sub, bar, act) {
+  // act：可选动作名，非空时整张卡可点（目前只有「总 token」用它切单位）。
+  // 做成整卡可点而不是加小按钮：KPI 卡本身够大，加按钮反而挤；且用户的直觉
+  // 就是「点这个数字看看另一种写法」。
+  const actAttr = act
+    ? ' data-kpi-act="' + esc(act) + '" style="cursor:pointer" title="点击切换单位（英文 / 中文数量级）"'
+    : '';
+  return '<div class="kpi ' + (cls || '') + '"' + actAttr + '>' +
     '<div class="k">' + esc(k) + '</div>' +
     '<div class="v">' + esc(v) + '</div>' +
     (bar || '') +
@@ -3691,7 +3968,7 @@ function usMixBar(prompt, completion, total) {
   if (!t) return '';
   const pp = Math.max(0, Math.min(100, Number(prompt || 0) / t * 100));
   const pc = Math.max(0, Math.min(100, Number(completion || 0) / t * 100));
-  return '<span class="us-mix" title="prompt ' + pp.toFixed(1) + '% · completion ' + pc.toFixed(1) + '%">' +
+  return '<span class="us-mix" title="prompt（输入）' + pp.toFixed(1) + '% · completion（输出）' + pc.toFixed(1) + '%">' +
     '<i class="p" style="width:' + pp.toFixed(2) + '%"></i>' +
     '<i class="c" style="width:' + pc.toFixed(2) + '%"></i>' +
     '</span>';
@@ -3729,7 +4006,7 @@ function usRow(name, sub, a, mid, withPerf, nameHtml) {
    账号 / 模型 / 域三张表此前各自占一个 box，页面纵向拉得很长且表头结构几乎一样。
    现在合成一个 box：表头由维度定义生成，行渲染复用 usRow，切换零请求。 */
 const US_DIMS = {
-  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 11 },
+  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 12 },
   model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 8 },
   realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
 };
@@ -3749,7 +4026,7 @@ function usSortRows(rows, sort) {
 function usDimHead(dim) {
   const m = US_DIMS[dim] || US_DIMS.account;
   return '<tr><th class="mark" aria-hidden="true"></th><th>' + esc(m.title) + '</th>' +
-    (m.withRealm ? '<th>域</th>' : '') +
+    (m.withRealm ? '<th>域</th><th>套餐</th>' : '') +
     '<th class="num">请求</th><th class="num">失败</th>' +
     '<th class="num">Prompt</th><th class="num">缓存命中率</th><th class="num">Completion</th><th class="num">合计</th>' +
     (m.withPerf ? '<th class="num">均延迟</th><th class="num">均速率</th>' : '') +
@@ -3768,6 +4045,13 @@ function usTabsHtml(dims, active, counts) {
 
 const US_DIM_TABS = [['account', '按账号'], ['model', '按模型'], ['realm', '按域']];
 
+// 套餐标签（后端 pool.ClassifyPlan 的 PlanKind）：用量明细的套餐列与积分构成页共用。
+// unknown 不在表里 → 单元格显示「—」，无法判定就不猜。
+const PLAN_LABELS = { free: '免费版', trial: '体验版', activity: '活动号', standard: '标准版' };
+// usagePlans: uid → {plan, evidence}，由 warmUsagePlans（见 loadUsage）从
+// /panel/api/packages 的结果填充；用量明细「按账号」的套餐列从这里 join。
+let usagePlans = {}, usagePlansAt = 0, usagePlansBusy = false;
+
 function renderUsageDim() {
   const d = usageData || {};
   const m = US_DIMS[usDim] || US_DIMS.account;
@@ -3783,10 +4067,19 @@ function renderUsageDim() {
     const key = isAcct ? String(x.key || '').slice(0, 8) : x.key;
     // 账号行：主文本「备注 / 昵称 / uid8」三档回落，另挂 uid8 虚体保证能定位；
     // 副行只在有备注时放昵称——没备注时主文本已经是昵称，副行再写一遍是重复。
+    // 套餐列：从 /panel/api/packages 的分类结果 join（warmUsagePlans 后台填充）。
+    // 还没拿到或无法判定 → 显示「—」，不猜。
+    let planCell = '';
+    if (isAcct) {
+      const p = usagePlans[x.key];
+      const lab = p && PLAN_LABELS[p.plan] ? PLAN_LABELS[p.plan] : '';
+      planCell = '<td' + (p && p.evidence ? ' title="' + esc(p.evidence) + '"' : '') + '>' +
+        (lab ? esc(lab) : '—') + '</td>';
+    }
     return usRow(key,
       isAcct ? (remarkOf(x.key) ? (x.extra || '') : '') : '',
       x,
-      isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
+      isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' + planCell : '',
       m.withPerf,
       isAcct ? remarkNameWithUID(x.key, esc(key)) : '');
   }).join('') || '<tr><td colspan="' + m.span + '" class="empty">暂无数据</td></tr>';
@@ -3866,7 +4159,7 @@ function renderUsage(d) {
     usKpi(fmtTok(total), '总 token', 'c-accent',
       'prompt ' + usPct(pt, total) + ' · completion ' + usPct(ct, total),
       '<div class="kbar"><i style="width:' + pctW(pt) + ';background:var(--accent)"></i>' +
-      '<i style="width:' + pctW(ct) + ';background:var(--ok)"></i></div>') +
+      '<i style="width:' + pctW(ct) + ';background:var(--ok)"></i></div>', 'tokenUnit') +
     // 积分：按所选窗口累计上游 usage.credit（缺失该字段的历史不参与；样本数为 0 时
     // 明确写「无积分样本」而不是显示 0 —— 没观测到 ≠ 没消耗）。副标题要区分「这个
     // 区间根本没请求」与「有请求但上游没回 usage.credit」：只写「无样本」时用户读不出
@@ -3875,8 +4168,8 @@ function renderUsage(d) {
       creditSamples ? creditSamples + ' 条样本' : (reqs ? '有请求·上游未回积分' : '本区间无请求')) +
     usKpi(cacheRateText(chTok, cmTok), '平均缓存命中率', 'c-accent',
       (chTok + cmTok) ? '命中 ' + fmtTok(chTok) + ' · 未命中 ' + fmtTok(cmTok) : '无缓存观测样本') +
-    usKpi(fmtTok(pt), 'prompt', 'c-soft', '占比 ' + usPct(pt, total)) +
-    usKpi(fmtTok(ct), 'completion', 'c-ok', '占比 ' + usPct(ct, total)) +
+    usKpi(fmtTok(pt), 'prompt（输入）', 'c-soft', '占比 ' + usPct(pt, total)) +
+    usKpi(fmtTok(ct), 'completion（输出）', 'c-ok', '占比 ' + usPct(ct, total)) +
     usKpi(String(errs), '失败尝试', errs ? 'c-warn' : 'c-mute',
       okRate == null ? '—' : (errs ? '成功率 ' + okRate.toFixed(1) + '%' : '成功率 100%')) +
     usKpi(fmtMs(t.avg_latency_ms), '平均延迟', 'c-soft',
@@ -3914,6 +4207,8 @@ function renderUsage(d) {
   renderUsageDim();
   renderCreditDim();
   renderUsageChart(usageData.series || []);
+  renderUsageSpeedChart(usageData.series || []);
+  renderUsageTtftChart(usageData.series || []);
   renderUsageHours(usageData.series || []);
 }
 
@@ -4113,8 +4408,8 @@ function renderUsageChart(series) {
     //     把它当整图的说明，于是**所有柱子都显示最后一条数据**（issue #128 的
     //     「细节数据好像所有柱状图都相同」）。
     //   - 两个 rect（prompt/completion 堆叠）共用一个 <title>，悬停任一段都是同一份明细。
-    out += '<g><title>' + esc(p.raw) + '  ' + fmtTok(p.pt) + ' prompt / ' +
-           fmtTok(p.ct) + ' completion / ' + p.req + ' 次</title>';
+    out += '<g><title>' + esc(p.raw) + '  ' + fmtTok(p.pt) + ' prompt（输入）/ ' +
+           fmtTok(p.ct) + ' completion（输出）/ ' + p.req + ' 次</title>';
     if (hP > 0) out += '<rect class="usbar" x="' + x.toFixed(2) + '" y="' + (yBase - hP).toFixed(2) +
       '" width="' + bw.toFixed(2) + '" height="' + hP.toFixed(2) +
       '" fill="url(#usGradP)"' + (hC > 0 ? '' : ' rx="1.5"') + '/>';
@@ -4171,10 +4466,16 @@ function renderUsageChart(series) {
     prevDay = d;
   }
 
-  // 命中率曲线：右轴 0-100%，断开处不连线（见上）。
+  // 命中率曲线：右轴 50-100%，断开处不连线（见上）。
+  //
+  // 为什么轴从 50% 起而不是 0：命中率实际几乎总在 50% 以上，0-50% 那半屏永远空着，
+  // 既浪费垂直空间、又让「60%」看着只有半高（人按容器边界估计位置，会把画面中部
+  // 当成均值，从而低估实际值）。截断轴在这里是诚实的——刻度明确写着 50% 起点。
   if (hasHit) {
-    for (const pct of [0, 50, 100]) {
-      const y = PT + ih - ih * (pct / 100);
+    const RATE_MIN = 0.5;
+    const yRate = r => PT + ih - ih * ((r - RATE_MIN) / (1 - RATE_MIN));
+    for (const pct of [50, 75, 100]) {
+      const y = yRate(pct / 100);
       out += '<text class="tk" x="' + (W - PR + 4) + '" y="' + (y + 3.5).toFixed(1) + '">' + pct + '%</text>';
     }
     let seg = [];
@@ -4184,11 +4485,362 @@ function renderUsageChart(series) {
     };
     for (const p of pts) {
       if (p.rate === null) { flush(); continue; }
-      const x = xOf(p.t).toFixed(1), y = (PT + ih - ih * p.rate).toFixed(1);
-      out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="2"/>';
+      // 低于 50% 的点钳到底边，而不是冲出绘图区（截断轴的必要处理）。
+      const clamped = Math.max(RATE_MIN, p.rate);
+      const x = xOf(p.t).toFixed(1), y = yRate(clamped).toFixed(1);
+      out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="1.4"/>';
       seg.push(x + ',' + y);
     }
     flush();
+  }
+
+  out += '</svg>';
+  host.innerHTML = out;
+}
+
+
+/* ── 吐字速率时序图 ───────────────────────────────────────────────
+   两种形态：
+   - 套餐分组（默认）：usageData.tps_by_account（后端按 uid×时间桶的速率原值
+     V/VN）+ usagePlans（uid → 套餐分类）→ 每个套餐一条线。
+     组内均值 = ΣV/ΣVN（按样本数加权，不能把各账号的均值再平均）。
+   - 兜底（套餐未加载 / 后端没给 tps_by_account）：原来的全局单线 +
+     均值虚线 + 峰值。 */
+
+const SPEED_PLAN_ORDER = ['standard', 'trial', 'free', 'activity', 'unknown'];
+const SPEED_PLAN_COLORS = {
+  standard: 'var(--bh-5)',   // 付费订阅（标准版）
+  trial: 'var(--accent)',    // 体验版
+  free: 'var(--ok)',         // 免费版
+  activity: 'var(--bh-4)',   // 活动号
+  unknown: 'var(--ink-3)',   // 未分类 / 套餐未加载
+};
+
+// speedGroupOn 吐字速率图「按套餐分组」开关（按钮 #btnSpeedGroup）：true=按套餐分组，
+// false=全部账号合计（单线）。默认开；偏好存 localStorage（'1'/'0'）。
+let speedGroupOn = !(typeof localStorage !== 'undefined' && localStorage.getItem('wb2api.speedGroup') === '0');
+
+/* speedPlanGroups 把 tps_by_account 按套餐归类、按时间桶加权合并。
+   返回 [{plan, label, color, pts:[{t(ms), raw, scope, rate, vn}]}]，按套餐固定顺序排列。
+   vn=0 的点 rate=null —— 保持断线（不画成 0 tok/s，与单线形态同口径）。 */
+function speedPlanGroups() {
+  const raw = (usageData && usageData.tps_by_account) || [];
+  if (!raw.length) return [];
+  const acc = {};
+  for (const s of raw) {
+    const p = usagePlans[s.uid];
+    const plan = (p && p.plan) || 'unknown';
+    const b = acc[plan] || (acc[plan] = {});
+    for (const q of (s.points || [])) {
+      const ms = parsePointTime({ t: q.t });
+      if (ms === null) continue;
+      const e = b[q.t] || (b[q.t] = { t: ms, raw: q.t, scope: q.scope || 'hour', v: 0, vn: 0 });
+      e.v += Number(q.v || 0);
+      e.vn += Number(q.vn || 0);
+    }
+  }
+  const out = [];
+  for (const plan of SPEED_PLAN_ORDER) {
+    const b = acc[plan];
+    if (!b) continue;
+    const pts = [];
+    for (const k in b) {
+      const e = b[k];
+      pts.push({ t: e.t, raw: e.raw, scope: e.scope, vn: e.vn,
+                 rate: e.vn > 0 ? e.v / e.vn : null });
+    }
+    pts.sort((a, c) => a.t - c.t);
+    if (pts.length) out.push({ plan: plan, label: PLAN_LABELS[plan] || '未分类',
+      color: SPEED_PLAN_COLORS[plan] || 'var(--ink-3)', pts: pts });
+  }
+  return out;
+}
+
+/* drawSpeedLines 画吐字速率折线（一或多条）。
+   groups: [{label, color, pts:[{t, raw, scope, rate, vn, req}]}]；
+   grouped=true 表示按套餐分组 → 图例换成组名、不画全局均值线、峰值标所属组。 */
+function drawSpeedLines(host, note, lg, groups, grouped) {
+  const allPts = [];
+  for (const g of groups) for (const p of g.pts) allPts.push(p);
+  allPts.sort((a, b) => a.t - b.t);
+
+  let peak = null, peakGroup = null;
+  for (const g of groups) {
+    for (const p of g.pts) {
+      if (p.rate === null) continue;
+      if (!peak || p.rate > peak.rate) { peak = p; peakGroup = g; }
+    }
+  }
+  if (!peak) {
+    host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    return;
+  }
+
+  const W = 1200, H = 160, PL = 58, PR = 14, PT = 16, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t0 = allPts[0].t, t1 = allPts[allPts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+  const max = Math.max(1, peak.rate * 1.08);
+
+  const valid = allPts.filter(p => p.rate !== null);
+  const avg = valid.reduce((s, p) => s + p.rate, 0) / Math.max(1, valid.length);
+  // 分组形态：allPts 是「各组的点」并集，同一个时间桶会被多个组各算一次 ——
+  // 备注要数「去重后的时间桶数」，不能用 allPts.length。
+  const uniqT = new Set(valid.map(p => p.t));
+  if (note) {
+    note.textContent = grouped
+      ? uniqT.size + ' 个时段 · 按套餐分组 · 峰值 ' + fmtRate(peak.rate) +
+        '（' + peakGroup.label + '） @ ' + fmtTokTimeLabel(peak)
+      : valid.length + ' 个样本点 · 峰值 ' + fmtRate(peak.rate) + ' @ ' +
+        fmtTokTimeLabel(peak) + ' · 均值 ' + fmtRate(avg);
+  }
+
+  const xOf = t => PL + (t - t0) / span * iw;
+  const yOf = v => PT + ih - ih * (v / max);
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+
+  // y 轴网格 + 刻度（单位 tok/s，标在刻度值上）
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - (ih * i / 4);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+           '" text-anchor="end">' + Math.round(max * i / 4) + '</text>';
+  }
+
+  // 均值虚线（单线形态）：与 Token 图同语言（虚线 = 参考线）。
+  // 分组形态不画 —— 各组均值不同，画一条「总体均值」会把两组差异抹平。
+  if (!grouped && avg > 0 && avg < max) {
+    const y = yOf(avg);
+    out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
+           '" text-anchor="start">均值 ' + fmtRate(avg) + '</text>';
+  }
+
+  // 折线：无观测处断开（rate=null），每点小圆点带 <title> 悬停看明细。
+  // 用 smoothPath（Fritsch–Carlson 单调保形，和余额图同一套）而不是 polyline：
+  // 72 个点铺 1200px 每点 16px，折线拐角会看起来「尖」；单调保形保证极值点
+  // 切线=0 → 峰值不被削、也不出现过冲（不会把真实跳变画小或画大）。
+  for (const g of groups) {
+    let seg = [];
+    const flush = () => {
+      if (seg.length > 1) {
+        out += '<path class="speedline" d="' + smoothPath(seg) +
+               '" style="stroke:' + g.color + '"/>';
+      }
+      seg = [];
+    };
+    for (const p of g.pts) {
+      if (p.rate === null) { flush(); continue; }
+      const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
+      seg.push({ x: x, y: y });
+      let tip = esc(p.raw) + '  ' + fmtRate(p.rate);
+      if (grouped) tip = esc(g.label) + ' · ' + tip + '（' + p.vn + ' 样本）';
+      else tip += ' / ' + p.req + ' 次';
+      out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+             '" r="1.8" style="fill:' + g.color + '"><title>' + tip + '</title></circle>';
+    }
+    flush();
+  }
+
+  // 峰值标注
+  {
+    const px = xOf(peak.t), py = yOf(peak.rate);
+    const anchor = px > W - PR - 90 ? 'end' : 'middle';
+    out += '<text class="tk-peak" x="' + Math.max(PL, Math.min(W - PR, px)).toFixed(1) +
+           '" y="' + Math.max(10, py - 5).toFixed(1) + '" text-anchor="' + anchor + '">峰值 ' +
+           fmtRate(peak.rate) + (grouped ? '（' + esc(peakGroup.label) + '）' : '') + '</text>';
+  }
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
+
+  // x 轴刻度：与上图相同口径（6 个位置取最近的实际点）
+  const TICKS = Math.min(6, allPts.length);
+  const usedLabel = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < allPts.length; i++) {
+      const d = Math.abs(allPts[i].t - target);
+      if (d < best) { best = d; bi = i; }
+    }
+    if (usedLabel.has(bi)) continue;
+    usedLabel.add(bi);
+    const p = allPts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+           '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
+  }
+
+  out += '</svg>';
+  host.innerHTML = out;
+
+  // 图例：分组形态按组名列（顺序同色序），单线形态恢复静态文案。
+  if (lg) {
+    lg.innerHTML = grouped
+      ? groups.map(g => '<i class="sw" style="background:' + g.color + '"></i>' + esc(g.label)).join('')
+      : '<i class="sw sw-spd"></i>吐字速率 (tok/s)<span class="sep"></span><i class="sw sw-t"></i>均值';
+  }
+}
+
+/* renderUsageSpeedChart 吐字速率（tok/s）时序图入口。
+ * 数据：套餐分组走 usageData.tps_by_account（后端按 uid×时间桶的速率原值 V/VN）；
+ * 没有 tps_by_account（或套餐尚未加载）则退回全局 series 的 avg_tokens_per_second
+ * 单线。没观测到速率的桶 rate=null 断线 —— 0 是「很慢」，没测是「不知道」。 */
+function renderUsageSpeedChart(series) {
+  const host = $('usSpeedChart');
+  if (!host) return;
+  const note = $('usSpeedNote');
+  const lg = $('usSpeedLegend');
+
+  const groups = speedGroupOn ? speedPlanGroups() : [];
+  if (groups.length) {
+    drawSpeedLines(host, note, lg, groups, true);
+    return;
+  }
+
+  const pts = [];
+  for (const p of series) {
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const r = Number(p.avg_tokens_per_second || 0);
+    pts.push({ t: t, scope: p.scope, raw: p.t, rate: r > 0 ? r : null, req: Number(p.requests || 0) });
+  }
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    return;
+  }
+  const valid = pts.filter(p => p.rate !== null);
+  if (!valid.length) {
+    host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    return;
+  }
+  drawSpeedLines(host, note, lg, [{ label: '', color: 'var(--accent)', pts: pts }], false);
+}
+
+/* renderUsageTtftChart 首 token 等待（TTFT）时序折线图。
+ *
+ * 数据：每桶 avg_ttfb_ms（后端 usage 桶的 TtfbMs/TtfbN 平均）。只有流式请求有
+ * 首帧观测 —— 非流式没有「首个 data 帧」→ 该桶无样本 → 断线（不画成 0ms）。
+ *
+ * 越低越好：图上标「最慢」而非「峰值」。与 Token / 吐字速率图共用同一时间轴
+ * 口径；曲线同样走 smoothPath（Fritsch–Carlson 单调保形，不削峰不过冲）。 */
+function renderUsageTtftChart(series) {
+  const host = $('usTtftChart');
+  if (!host) return;
+  const note = $('usTtftNote');
+  const pts = [];
+  for (const p of series) {
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const ms = Number(p.avg_ttfb_ms || 0);
+    pts.push({ t: t, scope: p.scope, raw: p.t, ms: ms > 0 ? ms : null, req: Number(p.requests || 0) });
+  }
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+  const valid = pts.filter(p => p.ms !== null);
+  if (!valid.length) {
+    host.innerHTML = '<div class="us-empty">暂无首 token 等待样本（只有流式请求有首帧观测）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+
+  const W = 1200, H = 160, PL = 58, PR = 14, PT = 16, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+
+  let worst = valid[0];
+  let sum = 0;
+  for (const p of valid) {
+    sum += p.ms;
+    if (p.ms > worst.ms) worst = p;
+  }
+  const avg = sum / valid.length;
+  const max = Math.max(1, worst.ms * 1.08);
+  if (note) {
+    note.textContent = valid.length + ' 个样本点 · 最慢 ' + fmtMs(worst.ms) + ' @ ' +
+      fmtTokTimeLabel(worst) + ' · 均值 ' + fmtMs(avg);
+  }
+
+  const xOf = t => PL + (t - t0) / span * iw;
+  const yOf = v => PT + ih - ih * (v / max);
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+
+  // y 轴网格 + 刻度（单位 ms，标在刻度值上）
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - (ih * i / 4);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+           '" text-anchor="end">' + Math.round(max * i / 4) + '</text>';
+  }
+
+  // 均值虚线（与 Token / 吐字速率图同语言：虚线 = 参考线）
+  if (avg > 0 && avg < max) {
+    const y = yOf(avg);
+    out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
+           '" text-anchor="start">均值 ' + fmtMs(avg) + '</text>';
+  }
+
+  // 折线：无样本处断线；每点小圆点带 <title> 悬停看明细
+  let seg = [];
+  const flush = () => {
+    if (seg.length > 1) out += '<path class="ttftline" d="' + smoothPath(seg) + '"/>';
+    seg = [];
+  };
+  for (const p of pts) {
+    if (p.ms === null) { flush(); continue; }
+    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.ms).toFixed(1));
+    seg.push({ x: x, y: y });
+    out += '<circle class="ttftdot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+           '" r="1.8"><title>' + esc(p.raw) + '  ' + fmtMs(p.ms) + ' / ' + p.req + ' 次</title></circle>';
+  }
+  flush();
+
+  // 最慢标注（越低越好 → 标最大值）
+  {
+    const px = xOf(worst.t), py = yOf(worst.ms);
+    const anchor = px > W - PR - 90 ? 'end' : 'middle';
+    out += '<text class="tk-peak" x="' + Math.max(PL, Math.min(W - PR, px)).toFixed(1) +
+           '" y="' + Math.max(10, py - 5).toFixed(1) + '" text-anchor="' + anchor + '">最慢 ' +
+           fmtMs(worst.ms) + '</text>';
+  }
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
+
+  // x 轴刻度：与上面几张图相同口径（6 个位置取最近的实际点）
+  const TICKS = Math.min(6, pts.length);
+  const usedLabel = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const d = Math.abs(pts[i].t - target);
+      if (d < best) { best = d; bi = i; }
+    }
+    if (usedLabel.has(bi)) continue;
+    usedLabel.add(bi);
+    const p = pts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+           '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
   }
 
   out += '</svg>';
@@ -4236,11 +4888,18 @@ async function loadUsage() {
     await warmUsageModelRates();
     const d = await api('usage?' + q.toString());
     renderUsage(d);
+    // 套餐列增强：不 await（/panel/api/packages 逐账号查上游较慢），
+    // 数据回来后自己重绘按账号表。
+    warmUsagePlans();
   } catch (e) {
     // 失败时三块都要清干净：只改图表会留下上一次窗口的数字，看起来像"刷新成功"。
     usageData = null;
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
     $('usChartNote').textContent = '—';
+    $('usSpeedChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usSpeedNote').textContent = '—';
+    $('usTtftChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usTtftNote').textContent = '—';
     $('usStats').innerHTML = '';
     $('usCreditStats').innerHTML = '';
     $('usNote').textContent = '—';
@@ -4250,19 +4909,65 @@ async function loadUsage() {
     $('usCreditHead').innerHTML = '';
     $('usDimTabs').innerHTML = usTabsHtml(US_DIM_TABS, usDim, null);
     $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, null);
-    $('usDimBody').innerHTML = '<tr><td colspan="11" class="empty">读取用量失败</td></tr>';
+    $('usDimBody').innerHTML = '<tr><td colspan="' + (US_DIMS[usDim] || US_DIMS.account).span + '" class="empty">读取用量失败</td></tr>';
     $('usCreditBody').innerHTML = '<tr><td colspan="7" class="empty">读取用量失败</td></tr>';
     $('usHourBody').innerHTML = '<tr><td colspan="8" class="empty">读取用量失败</td></tr>';
   }
 }
 
+
+/* warmUsagePlans 拉账号套餐分类，给用量明细「按账号」的套餐列 join。
+   /panel/api/packages 是逐账号实时查上游（一次 60 个包 × N 个号，较慢），所以：
+   - 10 分钟节流（Date.now() - usagePlansAt）；并发去重（usagePlansBusy）；
+   - 不阻塞用量页渲染：表格先出，数据回来后再重绘一次按账号表；
+   - 失败静默保留旧映射 —— 套餐列是增强信息，不能因为它让用量页报错。 */
+async function warmUsagePlans() {
+  if (usagePlansBusy) return;
+  if (Date.now() - usagePlansAt < 10 * 60 * 1000) return;
+  usagePlansBusy = true;
+  try {
+    const d = await api('packages');
+    const m = {};
+    for (const a of (d.accounts || [])) {
+      if (a.uid) m[a.uid] = { plan: a.plan || '', evidence: a.plan_evidence || '' };
+    }
+    usagePlans = m;
+    if (usageData) {
+      if (usDim === 'account') renderUsageDim();
+      // 速率图也按新套餐信息重画：分组形态依赖 usagePlans。
+      renderUsageSpeedChart(usageData.series || []);
+    }
+  } catch (e) {
+    // 失败静默：保留旧映射，等下一轮节流窗口再试。
+  }
+  usagePlansBusy = false;
+  usagePlansAt = Date.now();
+}
+
 if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
+
+// 吐字速率图「按套餐」开关：切换「按账号套餐分组 / 全部账号合计」两种形态。
+// 只重绘（用缓存 usageData，不重新请求）；偏好存 localStorage。
+if ($('btnSpeedGroup')) {
+  const syncSpeedGroupBtn = () => {
+    const b = $('btnSpeedGroup');
+    if (!b) return;
+    b.setAttribute('aria-pressed', speedGroupOn ? 'true' : 'false');
+    b.textContent = speedGroupOn ? '按套餐：开' : '按套餐：关';
+    b.title = speedGroupOn ? '当前按账号套餐分组（点击切回全部账号合计）' : '当前全部账号合计（点击切换为按账号套餐分组）';
+  };
+  syncSpeedGroupBtn();
+  $('btnSpeedGroup').onclick = () => {
+    speedGroupOn = !speedGroupOn;
+    try { localStorage.setItem('wb2api.speedGroup', speedGroupOn ? '1' : '0'); } catch (_) {}
+    syncSpeedGroupBtn();
+    if (usageData) renderUsageSpeedChart(usageData.series || []);
+  };
+}
 // 时间范围控件绑定：任何改动（预设切换 / 自定义起止）都重新拉一次用量。
 if ($('usRange')) trangeBind('usRange', loadUsage);
 
 /* ── 积分构成 ─────────────────────────────────────────────────────── */
-// 套餐标签（后端 pool.ClassifyPlan 判定，unknown 不显示）：一眼看出该指望哪个号。
-const PLAN_LABELS = { free: '免费版', trial: '体验版', activity: '活动号', standard: '标准版' };
 /* 一个账号的余额是若干积分包之和。包按来源命名（「国内运营裂变包」「拉新权益包」
    「个人体验版」…），面额从 6 到 1500 不等，且**按次发放**。所以两个任务完成度
    完全一致的账号，余额可能差上千——差别只在包里。这里把逐包明细摊开，并给每个
@@ -5542,7 +6247,11 @@ function renderBalanceChart(series) {
   rows.forEach((s, si) => {
     const dead = bhIsDead(s);
     const color = bhColorOf(s.uid, dead ? 0 : liveIdx++, dead);
-    const pts = s.points.map(p => ({ x: X(Number(p.t) * 1000), y: Y(Number(p.c)), c: Number(p.c), t: Number(p.t) * 1000, g: p.d }));
+    // 先降采样再算坐标/画曲线：1434 点铺在 ~1700px 上每点仅 1.19px，
+    // 控制点比像素还密，平滑展不开。每 3px 一个点既保留形状又让曲线成形
+    // （保留桶内极值，尖峰不丢 —— 见 decimate 注释）。
+    const rawPts = decimate(s.points, Math.max(80, Math.round(iw / 3)));
+    const pts = rawPts.map(p => ({ x: X(Number(p.t) * 1000), y: Y(Number(p.c)), c: Number(p.c), t: Number(p.t) * 1000, g: p.d }));
     // 平滑 <path>（monotone，不过冲 —— 见 smoothPath 注释）+ 统一线宽/线帽。
     // 线宽按**本图系列数**取档，两处折线共用同一函数，风格不会各走各的。
     out += '<path fill="none" stroke="' + color + '" stroke-width="' + lineWidthFor(rows.length) +
@@ -6086,6 +6795,39 @@ function lineWidthFor(n) {
 
    边界：点数 <2 退回直线（无插值意义）；点数 ==2 直接给一条线段
    （两点之间任何"平滑"都是凭空造的弧度）。 */
+// decimate 按目标点数降采样，**每个桶保留首/尾/极值**。
+//
+// 为什么需要：采样是 30 分钟一点，30 天 = 1434 点；画布约 1700px，每点只占 1.19px。
+// 控制点比像素还密，贝塞尔曲线根本展不开 —— 平滑算法（Fritsch–Carlson）本身是对的，
+// 但输入密度超过显示能力，视觉上依然是锯齿。降采样后每点有 3px 以上空间，曲线才成形。
+//
+// 为什么不是「每隔 N 个取一个」：那样会**削掉尖峰**——余额突然暴涨/暴跌恰好落在被跳过
+// 的点上就看不见了。余额图的价值恰恰在「异常的跳变」，丢尖峰等于丢信息。
+// 故每桶保留首点、尾点、以及桶内最大/最小两个极值点。
+//
+// 顶点数上限 = 桶数 × 4（首尾各一 + 两极值），故实际返回 ≤ maxPts×4/2 量级；
+// 传入的 maxPts 按画布宽度/3 估，结果通常落在期望区间内。
+function decimate(pts, maxPts) {
+  if (!pts || pts.length <= maxPts || maxPts < 4) return pts;
+  const bucket = pts.length / maxPts;
+  const out = [];
+  for (let i = 0; i < pts.length; i += bucket) {
+    const seg = pts.slice(i, Math.min(pts.length, Math.ceil(i + bucket)));
+    if (!seg.length) break;
+    const first = seg[0], last = seg[seg.length - 1];
+    let mn = first, mx = first;
+    for (const p of seg) {
+      if (p.c < mn.c) mn = p;
+      if (p.c > mx.c) mx = p;
+    }
+    out.push(first);
+    // 极值点自己就是首尾时不重复 push（避免同点画两次导致切线退化）。
+    if (mn !== first && mn !== last) out.push(mn);
+    if (mx !== first && mx !== last && mx !== mn) out.push(mx);
+    if (last !== first) out.push(last);
+  }
+  return out;
+}
 function smoothPath(pts) {
   if (!pts || pts.length < 2) return '';
   if (pts.length === 2) {

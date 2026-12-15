@@ -638,6 +638,19 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 			"global": countsMapFrom(h.cfg.Pool.CountsDetailedForRealm("global")),
 		},
 		"sticky_sessions": sticky,
+		// weights 可选：?weights=1&model=<裸名> 时透出各健康候选的理论权重拆解。
+		//
+		// 为什么放在 /status 而不单开端点：权重是账号的派生态，紧挨着账号列表看最省
+		// 一次往返；且它依赖 reqModel（成本分层/延迟都按模型分档），与账号同表
+		// 才能保证「看到的就是这次选号的基准」。
+		//
+		// 默认不返回：权重对绝大多数调用方无用，且每次要遍历全池复算。
+		"weights": func() any {
+			if r.URL.Query().Get("weights") == "" {
+				return nil
+			}
+			return h.cfg.Pool.WeightSnapshot(strings.TrimSpace(r.URL.Query().Get("model")))
+		}(),
 		// credits 顶层积分汇总：把「可用量」直接摊到接口根部，外部集成（如面板/费用
 		// 插件）不必自己遍历 accounts 再求和 —— 那种做法每个消费方都要重复实现，
 		// 且极易漏掉「禁用号的 credits 已是 0、credits_raw 是快照」的语义差别。
@@ -1847,6 +1860,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		delta.HasLatencyMs = true
 		delta.LatencyMs = latencyMs
+		// 首帧等待（TTFT）：只有流式有观测（ttfb<=0 时不算样本，非流式无首帧）。
+		// 与 tokensPerSecond 同一个 ttfb；>=1ms 避免观测到 0 被当成无样本。
+		if ttfb > 0 {
+			delta.HasTTFB = true
+			delta.TTFBMs = ttfb.Milliseconds()
+			if delta.TTFBMs < 1 {
+				delta.TTFBMs = 1
+			}
+		}
 
 		// HasCompletionTokens 是「本次有没有 token 观测」的独立判断，与速率怎么算
 		// 无关，所以留在调用点；速率本身的边界（TTFB 缺失/超界）收在 tokensPerSecond。
@@ -1891,6 +1913,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				HasLatency:       delta.HasLatencyMs,
 				TokensPerSecond:  delta.TokensPerSecond,
 				HasTPS:           delta.HasTokensPerSecond,
+				TTFBMs:           delta.TTFBMs,
+				HasTTFB:          delta.HasTTFB,
 				CacheHitTokens:   delta.CacheHitTokens,
 				CacheMissTokens:  delta.CacheMissTokens,
 				HasCache:         delta.HasCacheTokens,

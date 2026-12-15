@@ -31,11 +31,14 @@ vm.createContext(ctx);
 // 切片外的依赖以桩代之：模块级状态、时区/备注/图表与两个缓存格式化函数。
 vm.runInContext(
   'let usDim="account", usCreditDim="account", usSort="total", usageData=null;' +
+  'var tokenUnitStyle="english";' +
   'function trangeLabel(){ return "近7天"; }' +
   'function remarkName(u, h){ return h; }' +
   'function remarkNameWithUID(u, h){ return h; }' +
   'function remarkOf(){ return ""; }' +
   'function renderUsageChart(){ }' +
+  'function renderUsageSpeedChart(){ }' +
+  'function renderUsageTtftChart(){ }' +
   // renderUsage 末尾还会填按小时表，那个函数在切片之外（切片止于 renderUsageChart 注释）。
   'function renderUsageHours(){ }' +
   'function fmtHit(){ return "—"; }' +
@@ -132,7 +135,12 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 	iTotal := strings.Index(stats, ">总 token<")
 	iCredit := strings.Index(stats, ">总积分<")
 	iHit := strings.Index(stats, ">平均缓存命中率<")
-	iPrompt := strings.Index(stats, ">prompt<")
+	// 标题带中文括注（prompt（输入））：纯英文对中文用户不直观，但术语本身要保留
+	// 以便与日志/API 字段（prompt_tokens）对照，所以是「英文 + 括注」而非直接汉化。
+	iPrompt := strings.Index(stats, ">prompt（输入）<")
+	if !strings.Contains(stats, ">completion（输出）<") {
+		t.Fatalf("completion 卡也应带中文括注：\n%s", stats)
+	}
 	if !(iReq >= 0 && iReq < iTotal && iTotal < iCredit && iCredit < iHit && iHit < iPrompt) {
 		t.Fatalf("卡片顺序应为 请求数 → 总 token → 积分 → 平均缓存命中率 → prompt:\n%s", stats)
 	}
