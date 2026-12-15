@@ -743,6 +743,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .uschart-hd .sw-c { background: var(--ok); }
   .uschart-hd .sw-hit { background: color-mix(in srgb, var(--accent) 45%, #8899aa); }
   .uschart-hd .sw-spd { background: var(--accent); }
+  .uschart-hd .sw-ttft { background: var(--bh-3); }
+  .uschart-hd button.xs { height: 26px; padding: 0 8px; font-size: 11.5px; }
+  .uschart-hd button.xs[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   /* 均值是虚线参考线：色块用同色虚纹，和实线的「缓存命中率」一眼可分。 */
   .uschart-hd .sw-t { background: repeating-linear-gradient(90deg, var(--warn) 0 4px, transparent 4px 6px); }
   /* 缓存命中率曲线（右轴 50-100%，截断轴）：折线 + 每个数据点一个小圆点。 */
@@ -756,6 +759,8 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   /* 吐字速率折线：独立一张图，主色实线 + 小圆点（悬停看该桶明细）。 */
   .uschart-body .speedline { fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: .9; }
   .uschart-body .speeddot { fill: var(--accent); opacity: .85; }
+  .uschart-body .ttftline { fill: none; stroke: var(--bh-3); stroke-width: 1.8; opacity: .9; }
+  .uschart-body .ttftdot { fill: var(--bh-3); opacity: .85; }
   .uschart-body { padding: 8px 10px 4px; }
   .uschart-body svg { display: block; width: 100%; height: auto; }
   .uschart-body .ax { stroke: var(--line); stroke-width: 1; }
@@ -1831,8 +1836,20 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <span class="note" id="usSpeedNote">—</span>
               <span class="grow"></span>
               <span class="legend" id="usSpeedLegend"><i class="sw sw-spd"></i>吐字速率 (tok/s)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
+              <button type="button" class="xs" id="btnSpeedGroup" aria-pressed="true" title="切换：按账号套餐分组 / 全部账号合计">按套餐：开</button>
             </div>
             <div id="usSpeedChart" class="uschart-body"></div>
+          </div>
+        </div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">首 token 等待 时序</span>
+              <span class="note" id="usTtftNote">—</span>
+              <span class="grow"></span>
+              <span class="legend"><i class="sw sw-ttft"></i>首 token 等待 (TTFT)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
+            </div>
+            <div id="usTtftChart" class="uschart-body"></div>
           </div>
         </div>
       </div>

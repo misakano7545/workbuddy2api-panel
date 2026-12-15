@@ -47,9 +47,9 @@ const (
 )
 
 // fileVersion 是 usage.json 的当前格式版本。版本 2 增加积分观测字段，版本 3
-// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计；
-// 旧版本缺失字段按零值加载，旧数据不会丢弃。
-const fileVersion = 4
+// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计，版本 5 增加首帧
+// 等待（TTFT）累计；旧版本缺失字段按零值加载，旧数据不会丢弃。
+const fileVersion = 5
 
 // bucket 一个 (时间片, realm, uid, model, rate) 的累计量。
 // JSON 字段名刻意取短，因为桶数量会随时间增长。
@@ -72,6 +72,10 @@ type bucket struct {
 	LatN  int64   `json:"ln"` // 延迟样本数
 	TPS   float64 `json:"v"`  // 吐字速率累计
 	TPSN  int64   `json:"vn"` // 速率样本数
+	// TtfbMs/TtfbN 首帧等待（TTFT）累计（ms）与样本数。仅流式请求有首帧观测；
+	// 非流式没有「首个 data 帧」→ 不计样本。无样本时均值不输出（不冒充 0ms）。
+	TtfbMs int64 `json:"fm,omitempty"`
+	TtfbN  int64 `json:"fn,omitempty"`
 	// CR 本片实测扣费积分（上游末帧 usage.credit 累计）。仅统计拿到 credit 的请求：
 	// 免费/限免请求记 0，没观测到 credit 的请求不参与，避免把"没测到"算成"没花钱"。
 	CR float64 `json:"cr"`
@@ -169,6 +173,9 @@ type Delta struct {
 	HasLatency       bool
 	TokensPerSecond  float64
 	HasTPS           bool
+	// TTFBMs 首帧等待（ms）；只有流式有首帧观测，非流式 HasTTFB=false。
+	TTFBMs  int64
+	HasTTFB bool
 	// 上游 usage 的 prompt 缓存命中/未命中 token。
 	CacheHitTokens  int64
 	CacheMissTokens int64
@@ -241,6 +248,10 @@ func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool
 		b.TPS += d.TokensPerSecond
 		b.TPSN++
 	}
+	if d.HasTTFB {
+		b.TtfbMs += d.TTFBMs
+		b.TtfbN++
+	}
 	if d.HasCache {
 		b.CH += d.CacheHitTokens
 		b.CM += d.CacheMissTokens
@@ -312,6 +323,8 @@ func (r *Recorder) Rollup(now time.Time) {
 			dst.LatN += src.LatN
 			dst.TPS += src.TPS
 			dst.TPSN += src.TPSN
+			dst.TtfbMs += src.TtfbMs
+			dst.TtfbN += src.TtfbN
 			dst.CRN += src.CRN
 			dst.CRT += src.CRT
 		}
@@ -405,6 +418,8 @@ type Agg struct {
 	CacheMissTok  int64   `json:"cache_miss_tokens"`
 	AvgLatencyMs  float64 `json:"avg_latency_ms"`
 	AvgTPS        float64 `json:"avg_tokens_per_second"`
+	// AvgTTFBMs 首帧等待（TTFT）均值（ms）；无流式样本时 0 且不输出（omitempty）。
+	AvgTTFBMs float64 `json:"avg_ttfb_ms,omitempty"`
 	// Credits 窗口内实测扣费积分合计（上游 usage.credit；未观测到的请求不计）。
 	Credits float64 `json:"credits"`
 	// CreditSamples/CreditTokens：同时拿到 credit 与 token 的样本数与 Token 合计；
@@ -420,10 +435,12 @@ type Agg struct {
 // 正确加权（不能对每桶的均值再取平均），所以样本数留在这里。
 type aggAcc struct {
 	Agg
-	latSum     int64
-	latSamples int64
-	tpsSum     float64
-	tpsSamples int64
+	latSum      int64
+	latSamples  int64
+	tpsSum      float64
+	tpsSamples  int64
+	ttfbSum     int64
+	ttfbSamples int64
 }
 
 func (g *aggAcc) add(b *bucket) {
@@ -441,6 +458,8 @@ func (g *aggAcc) add(b *bucket) {
 	g.latSamples += b.LatN
 	g.tpsSum += b.TPS
 	g.tpsSamples += b.TPSN
+	g.ttfbSum += b.TtfbMs
+	g.ttfbSamples += b.TtfbN
 }
 
 func (g *aggAcc) finish() Agg {
@@ -450,6 +469,9 @@ func (g *aggAcc) finish() Agg {
 	}
 	if g.tpsSamples > 0 {
 		a.AvgTPS = g.tpsSum / float64(g.tpsSamples)
+	}
+	if g.ttfbSamples > 0 {
+		a.AvgTTFBMs = float64(g.ttfbSum) / float64(g.ttfbSamples)
 	}
 	if g.CreditTokens > 0 {
 		a.CreditsPer1MTokens = g.Credits / float64(g.CreditTokens) * 1_000_000

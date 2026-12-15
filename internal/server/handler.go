@@ -1860,6 +1860,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		delta.HasLatencyMs = true
 		delta.LatencyMs = latencyMs
+		// 首帧等待（TTFT）：只有流式有观测（ttfb<=0 时不算样本，非流式无首帧）。
+		// 与 tokensPerSecond 同一个 ttfb；>=1ms 避免观测到 0 被当成无样本。
+		if ttfb > 0 {
+			delta.HasTTFB = true
+			delta.TTFBMs = ttfb.Milliseconds()
+			if delta.TTFBMs < 1 {
+				delta.TTFBMs = 1
+			}
+		}
 
 		// HasCompletionTokens 是「本次有没有 token 观测」的独立判断，与速率怎么算
 		// 无关，所以留在调用点；速率本身的边界（TTFB 缺失/超界）收在 tokensPerSecond。
@@ -1904,6 +1913,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				HasLatency:       delta.HasLatencyMs,
 				TokensPerSecond:  delta.TokensPerSecond,
 				HasTPS:           delta.HasTokensPerSecond,
+				TTFBMs:           delta.TTFBMs,
+				HasTTFB:          delta.HasTTFB,
 				CacheHitTokens:   delta.CacheHitTokens,
 				CacheMissTokens:  delta.CacheMissTokens,
 				HasCache:         delta.HasCacheTokens,

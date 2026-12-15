@@ -58,6 +58,9 @@ type TokenUsageDelta struct {
 	LatencyMs           int64
 	HasTokensPerSecond  bool
 	TokensPerSecond     float64
+	// HasTTFB/TTFBMs 首帧等待（ms）：只有流式请求有首帧观测，非流式 false。
+	HasTTFB bool
+	TTFBMs  int64
 	// 上游 usage 的 prompt 缓存命中/未命中 token（日志与用量视图展示用）。
 	HasCacheTokens  bool
 	CacheHitTokens  int64

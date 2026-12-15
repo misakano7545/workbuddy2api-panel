@@ -4208,6 +4208,7 @@ function renderUsage(d) {
   renderCreditDim();
   renderUsageChart(usageData.series || []);
   renderUsageSpeedChart(usageData.series || []);
+  renderUsageTtftChart(usageData.series || []);
   renderUsageHours(usageData.series || []);
 }
 
@@ -4515,6 +4516,10 @@ const SPEED_PLAN_COLORS = {
   unknown: 'var(--ink-3)',   // 未分类 / 套餐未加载
 };
 
+// speedGroupOn 吐字速率图「按套餐分组」开关（按钮 #btnSpeedGroup）：true=按套餐分组，
+// false=全部账号合计（单线）。默认开；偏好存 localStorage（'1'/'0'）。
+let speedGroupOn = !(typeof localStorage !== 'undefined' && localStorage.getItem('wb2api.speedGroup') === '0');
+
 /* speedPlanGroups 把 tps_by_account 按套餐归类、按时间桶加权合并。
    返回 [{plan, label, color, pts:[{t(ms), raw, scope, rate, vn}]}]，按套餐固定顺序排列。
    vn=0 的点 rate=null —— 保持断线（不画成 0 tok/s，与单线形态同口径）。 */
@@ -4693,7 +4698,7 @@ function renderUsageSpeedChart(series) {
   const note = $('usSpeedNote');
   const lg = $('usSpeedLegend');
 
-  const groups = speedPlanGroups();
+  const groups = speedGroupOn ? speedPlanGroups() : [];
   if (groups.length) {
     drawSpeedLines(host, note, lg, groups, true);
     return;
@@ -4720,6 +4725,126 @@ function renderUsageSpeedChart(series) {
     return;
   }
   drawSpeedLines(host, note, lg, [{ label: '', color: 'var(--accent)', pts: pts }], false);
+}
+
+/* renderUsageTtftChart 首 token 等待（TTFT）时序折线图。
+ *
+ * 数据：每桶 avg_ttfb_ms（后端 usage 桶的 TtfbMs/TtfbN 平均）。只有流式请求有
+ * 首帧观测 —— 非流式没有「首个 data 帧」→ 该桶无样本 → 断线（不画成 0ms）。
+ *
+ * 越低越好：图上标「最慢」而非「峰值」。与 Token / 吐字速率图共用同一时间轴
+ * 口径；曲线同样走 smoothPath（Fritsch–Carlson 单调保形，不削峰不过冲）。 */
+function renderUsageTtftChart(series) {
+  const host = $('usTtftChart');
+  if (!host) return;
+  const note = $('usTtftNote');
+  const pts = [];
+  for (const p of series) {
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const ms = Number(p.avg_ttfb_ms || 0);
+    pts.push({ t: t, scope: p.scope, raw: p.t, ms: ms > 0 ? ms : null, req: Number(p.requests || 0) });
+  }
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+  const valid = pts.filter(p => p.ms !== null);
+  if (!valid.length) {
+    host.innerHTML = '<div class="us-empty">暂无首 token 等待样本（只有流式请求有首帧观测）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+
+  const W = 1200, H = 160, PL = 58, PR = 14, PT = 16, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+
+  let worst = valid[0];
+  let sum = 0;
+  for (const p of valid) {
+    sum += p.ms;
+    if (p.ms > worst.ms) worst = p;
+  }
+  const avg = sum / valid.length;
+  const max = Math.max(1, worst.ms * 1.08);
+  if (note) {
+    note.textContent = valid.length + ' 个样本点 · 最慢 ' + fmtMs(worst.ms) + ' @ ' +
+      fmtTokTimeLabel(worst) + ' · 均值 ' + fmtMs(avg);
+  }
+
+  const xOf = t => PL + (t - t0) / span * iw;
+  const yOf = v => PT + ih - ih * (v / max);
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+
+  // y 轴网格 + 刻度（单位 ms，标在刻度值上）
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - (ih * i / 4);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+           '" text-anchor="end">' + Math.round(max * i / 4) + '</text>';
+  }
+
+  // 均值虚线（与 Token / 吐字速率图同语言：虚线 = 参考线）
+  if (avg > 0 && avg < max) {
+    const y = yOf(avg);
+    out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
+           '" text-anchor="start">均值 ' + fmtMs(avg) + '</text>';
+  }
+
+  // 折线：无样本处断线；每点小圆点带 <title> 悬停看明细
+  let seg = [];
+  const flush = () => {
+    if (seg.length > 1) out += '<path class="ttftline" d="' + smoothPath(seg) + '"/>';
+    seg = [];
+  };
+  for (const p of pts) {
+    if (p.ms === null) { flush(); continue; }
+    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.ms).toFixed(1));
+    seg.push({ x: x, y: y });
+    out += '<circle class="ttftdot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+           '" r="1.8"><title>' + esc(p.raw) + '  ' + fmtMs(p.ms) + ' / ' + p.req + ' 次</title></circle>';
+  }
+  flush();
+
+  // 最慢标注（越低越好 → 标最大值）
+  {
+    const px = xOf(worst.t), py = yOf(worst.ms);
+    const anchor = px > W - PR - 90 ? 'end' : 'middle';
+    out += '<text class="tk-peak" x="' + Math.max(PL, Math.min(W - PR, px)).toFixed(1) +
+           '" y="' + Math.max(10, py - 5).toFixed(1) + '" text-anchor="' + anchor + '">最慢 ' +
+           fmtMs(worst.ms) + '</text>';
+  }
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
+
+  // x 轴刻度：与上面几张图相同口径（6 个位置取最近的实际点）
+  const TICKS = Math.min(6, pts.length);
+  const usedLabel = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const d = Math.abs(pts[i].t - target);
+      if (d < best) { best = d; bi = i; }
+    }
+    if (usedLabel.has(bi)) continue;
+    usedLabel.add(bi);
+    const p = pts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+           '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
+  }
+
+  out += '</svg>';
+  host.innerHTML = out;
 }
 
 // fmtTokTip 图表 tooltip 的数值格式（与柱体标签同口径；前端测试以此为切片标记）。
@@ -4771,6 +4896,10 @@ async function loadUsage() {
     usageData = null;
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
     $('usChartNote').textContent = '—';
+    $('usSpeedChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usSpeedNote').textContent = '—';
+    $('usTtftChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usTtftNote').textContent = '—';
     $('usStats').innerHTML = '';
     $('usCreditStats').innerHTML = '';
     $('usNote').textContent = '—';
@@ -4816,6 +4945,25 @@ async function warmUsagePlans() {
 }
 
 if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
+
+// 吐字速率图「按套餐」开关：切换「按账号套餐分组 / 全部账号合计」两种形态。
+// 只重绘（用缓存 usageData，不重新请求）；偏好存 localStorage。
+if ($('btnSpeedGroup')) {
+  const syncSpeedGroupBtn = () => {
+    const b = $('btnSpeedGroup');
+    if (!b) return;
+    b.setAttribute('aria-pressed', speedGroupOn ? 'true' : 'false');
+    b.textContent = speedGroupOn ? '按套餐：开' : '按套餐：关';
+    b.title = speedGroupOn ? '当前按账号套餐分组（点击切回全部账号合计）' : '当前全部账号合计（点击切换为按账号套餐分组）';
+  };
+  syncSpeedGroupBtn();
+  $('btnSpeedGroup').onclick = () => {
+    speedGroupOn = !speedGroupOn;
+    try { localStorage.setItem('wb2api.speedGroup', speedGroupOn ? '1' : '0'); } catch (_) {}
+    syncSpeedGroupBtn();
+    if (usageData) renderUsageSpeedChart(usageData.series || []);
+  };
+}
 // 时间范围控件绑定：任何改动（预设切换 / 自定义起止）都重新拉一次用量。
 if ($('usRange')) trangeBind('usRange', loadUsage);
 
