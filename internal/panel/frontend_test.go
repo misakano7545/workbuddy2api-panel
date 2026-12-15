@@ -1419,6 +1419,8 @@ const stubs = {
   formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
   accountProxyHTML: () => '',
   $: el,
+  wCell: () => '<td></td>',
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>',
   setHTML: (node, html) => { node.innerHTML = html; },
 };
 vm.createContext(stubs);
