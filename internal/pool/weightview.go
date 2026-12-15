@@ -56,7 +56,7 @@ func (p *Pool) WeightSnapshot(reqModel string) map[string]WeightView {
 
 	cands := make([]*entry, 0, len(p.byUID))
 	for _, e := range p.byUID {
-		if !p.selectable(e, now, reqModel) {
+		if !p.selectable(e, now, reqModel, false) {
 			continue
 		}
 		cands = append(cands, e)

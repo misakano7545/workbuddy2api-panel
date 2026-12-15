@@ -115,7 +115,7 @@ func (p *Pool) joinedCandidatesLocked(rules []RealmJoinRule, tried map[string]bo
 		if !from[e.a.Realm()] {
 			continue
 		}
-		if !p.selectable(e, now, reqModel) {
+		if !p.selectable(e, now, reqModel, false) {
 			continue
 		}
 		// 借调号也必须过保底：它自己的额度更少，触底了就别再借出去。
