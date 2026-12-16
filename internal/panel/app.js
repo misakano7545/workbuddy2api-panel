@@ -6405,9 +6405,11 @@ function renderEventTable() {
   const modelFilter = ($('eventFilterModel') && $('eventFilterModel').value) || '';
   const acctFilter = ($('eventFilterAccount') && $('eventFilterAccount').value) || '';
   const statusFilter = ($('eventFilterStatus') && $('eventFilterStatus').value) || '';
+  const effortFilter = ($('eventFilterEffort') && $('eventFilterEffort').value) || '';
 
   let filtered = rawEventsData.filter(e => {
     if (modelFilter && e.model !== modelFilter) return false;
+    if (effortFilter && eventEffortOff(e) !== (effortFilter === 'off')) return false;
     if (acctFilter && e.account !== acctFilter) return false;
     if (statusFilter === 'success' && !(e.ok || (e.status >= 200 && e.status < 300))) return false;
     if (statusFilter === '429' && e.status !== 429) return false;
@@ -6509,10 +6511,22 @@ function renderEventTable() {
 // effort=max->high / effort=- ->max 同一口径）。
 //   - 一致：max；不一致（改写/降级）：high→max；客户端没发（网关补默认档）：-→max；都没有：-
 //   - hasReq=false 是升级前的老归档行（没有这个键），按旧口径只显示生效值，不臆测。
+// 客户端显式关思考的表述：off/none/disabled（与 upstream effortValueOff 同口径）。
+function eventEffortOffReq(v) {
+  const s = String(v || '').trim().toLowerCase();
+  return s === 'off' || s === 'none' || s === 'disabled';
+}
+
+// 这一行显示/请求的档位是否「关闭思考」：有生效档看生效档，否则看客户端原始请求。
+function eventEffortOff(e) {
+  return eventEffortOffReq(e.reasoning_effort || e.reasoning_effort_requested);
+}
+
 function eventEffortPill(eff, req, hasReq) {
   if (!hasReq) return '<span class="pill-effort">' + esc(eff || '-') + '</span>';
   if (!eff && !req) return '<span class="pill-effort">-</span>';
   if (!req) return '<span class="pill-effort" title="客户端未携带思考档位，这是网关补的默认档">-→' + esc(eff) + '</span>';
+  if (!eff && eventEffortOffReq(req)) return '<span class="pill-effort" title="客户端显式关闭思考（off），网关原样透传。标题生成、上下文摘要、压缩、Timeline 报告等辅助请求常这么发——它们的前缀与主对话不同，缓存命中率天然偏低，不是网关改的">' + esc(req) + '</span>';
   if (!eff) return '<span class="pill-effort" title="客户端要求关闭思考，或该档位模型不支持">' + esc(req) + '</span>';
   if (req === eff) return '<span class="pill-effort">' + esc(eff) + '</span>';
   return '<span class="pill-effort" title="左：客户端请求；右：网关实际发送">' + esc(req) + '→' + esc(eff) + '</span>';
@@ -6575,6 +6589,7 @@ if ($('eventFilterLimit')) {
   const saved = prefGet('eventLimit');
   if (saved) $('eventFilterLimit').value = saved;
 }
+if ($('eventFilterEffort')) $('eventFilterEffort').onchange = renderEventTable;
 if ($('eventFilterModel')) $('eventFilterModel').onchange = renderEventTable;
 if ($('eventFilterAccount')) $('eventFilterAccount').onchange = renderEventTable;
 if ($('eventFilterStatus')) $('eventFilterStatus').onchange = () => {
@@ -6602,6 +6617,7 @@ if ($('btnEventClearFilters')) $('btnEventClearFilters').onclick = () => {
   if ($('eventFilterModel')) $('eventFilterModel').value = '';
   if ($('eventFilterAccount')) $('eventFilterAccount').value = '';
   if ($('eventFilterStatus')) $('eventFilterStatus').value = '';
+  if ($('eventFilterEffort')) $('eventFilterEffort').value = '';
   if ($('reqQ')) $('reqQ').value = '';
   if (typeof reqFilter !== 'undefined') reqFilter.q = '';
   // 记住的状态也是「筛选条件」的一部分（issue #160 引入的偏好）：只清下拉不清偏好，

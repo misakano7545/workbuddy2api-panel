@@ -98,6 +98,26 @@ async function run() {
   out.gwEffort = html.indexOf('-→max') >= 0;                // 客户端没发，网关补的默认档
   out.rwEffort = html.indexOf('max→high') >= 0;             // 客户端 max，实际发 high
   out.realmTag = html.indexOf('realm-tag">国际版') >= 0;    // 落域可见（issue #320）
+
+  // 客户端显式 off（issue #393）：必须说清是客户端关的、辅助请求缓存低是常态；并可只筛/排除 off。
+  const d = makeCtx(async () => ({ entries: [
+    { time: '2026-10-26T10:00:00Z', path: '/v1/chat/completions', model: 'wb-lite',
+      status: 200, ok: true, duration_ms: 100, mode: 'stream',
+      reasoning_effort: '', reasoning_effort_requested: 'off' },
+    { time: '2026-10-26T10:01:00Z', path: '/v1/chat/completions', model: 'wb-lite',
+      status: 200, ok: true, duration_ms: 100, mode: 'stream',
+      reasoning_effort: 'high', reasoning_effort_requested: 'high' }
+  ] }));
+  await d.ctx.load();
+  out.offHint = d.el('eventTableBody').innerHTML.indexOf('客户端显式关闭思考') >= 0;
+  d.el('eventFilterEffort').value = 'on';
+  d.ctx.render();
+  out.onRows = (d.el('eventTableBody').innerHTML.match(/<tr[\s>]/g) || []).length;
+  d.el('eventFilterEffort').value = 'off';
+  d.ctx.render();
+  const offHtml = d.el('eventTableBody').innerHTML;
+  out.offRows = (offHtml.match(/<tr[\s>]/g) || []).length;
+  out.offOnlyOff = offHtml.indexOf('pill-effort') >= 0 && offHtml.indexOf('>high<') < 0;
   process.stdout.write(JSON.stringify(out));
 }
 run().catch(e => { console.error(e); process.exit(1); });`
@@ -128,6 +148,10 @@ run().catch(e => { console.error(e); process.exit(1); });`
 		GwEffort       bool    `json:"gwEffort"`
 		RwEffort       bool    `json:"rwEffort"`
 		RealmTag       bool    `json:"realmTag"`
+		OffHint        bool    `json:"offHint"`
+		OnRows         int     `json:"onRows"`
+		OffRows        int     `json:"offRows"`
+		OffOnlyOff     bool    `json:"offOnlyOff"`
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("bad json: %v\n%s", err, out)
@@ -169,6 +193,12 @@ run().catch(e => { console.error(e); process.exit(1); });`
 	}
 	if !got.RealmTag {
 		t.Error("事件行要标出请求落在哪个域（issue #320：让用户看 realm 列，表里却没有）")
+	}
+	if !got.OffHint {
+		t.Error("客户端显式 off 的行要说清是客户端关的、辅助请求缓存低属常态（issue #393）")
+	}
+	if got.OnRows != 1 || got.OffRows != 1 || !got.OffOnlyOff {
+		t.Errorf("推理筛选：开启 1 行 / 关闭 1 行且只剩 off，实际 on=%d off=%d onlyOff=%v", got.OnRows, got.OffRows, got.OffOnlyOff)
 	}
 }
 
