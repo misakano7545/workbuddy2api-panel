@@ -51,14 +51,14 @@ process.stdout.write(ctx.accStateCsvText(rows).replace(/\uFEFF/g, '<BOM>'));`
 	}
 }
 
-// TestAppJSAccountStateFilterWiring 钉住「筛选与 tag 都取 auth_state」：前端另立判据就会
-// 重新出现「/healthz 说 6 个、面板数不出 6 个」的分叉（issue #338）。
+// TestAppJSAccountStateFilterWiring 钉住「筛选走 accStateOf 归类、行内 tag 仍取服务端 auth_state」：
+// 前端另立判据就会重新出现「/healthz 说 6 个、面板数不出 6 个」的分叉（issue #338）。
 func TestAppJSAccountStateFilterWiring(t *testing.T) {
 	js := readPanelFile(t, "app.js")
 	html := readPanelFile(t, "index.html")
 	for _, want := range []string{
 		`id="accStateFilter"`, `id="btnAccStateCsv"`,
-		`(s.auth_state || '') === accStateFilter`,
+		`accStateOf(s) === accStateFilter`,
 		`s.auth_state === 'session_dead'`,
 		`accStateCsvText(lastVisibleAccounts)`,
 	} {
@@ -81,7 +81,8 @@ func readPanelFile(t *testing.T, name string) string {
 	return string(b)
 }
 
-// TestAccountsStateFilterRenders 真跑 renderAccounts：状态筛选只留该状态的行，tag 文案随 auth_state 变。
+// TestAccountsStateFilterRenders 真跑 renderAccounts + 真实 accStateOf 归类：状态筛选只留该档的行，
+// 行内 tag 文案仍随服务端 auth_state 变。
 //
 // 为什么必须跑真实渲染：这两处坏掉都不报错——筛选写错等于下拉形同虚设，tag 退回旧判据
 // 就等于 /healthz 说 6 个、面板数不出来（issue #338 的原始症状）。
@@ -92,16 +93,18 @@ func TestAccountsStateFilterRenders(t *testing.T) {
 	}
 	script := `const fs = require('fs'), vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const s = src.indexOf('function renderAccounts(list) {');
+// 从 accStateOf 起切：下拉计数与筛选都要用真实归类，不能在测试里另抄一份判据。
+const s = src.indexOf('/* accStateOf 状态下拉的归类');
 const e = src.indexOf('// renderModelLocks');
-if (s < 0 || e < 0) throw new Error('renderAccounts block not found');
+if (s < 0 || e < 0) throw new Error('accounts block not found');
 const stubs = {
   document: { activeElement: null },
   lastAccountsList: [], accRealmFilter: 'all',
-  accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {},
-  syncStateFilter: () => {}, accStateFilter: '',
+  accGroupFilter: '', lastVisibleAccounts: [],
+  accStateFilter: '',
   ACC_STATES: [['reauth', '待重登'], ['restricted', '上游封禁'], ['renew_dead', '续期失效'],
-    ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['ok', '正常']],
+    ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['paused', '已暂停选号'], ['ok', '正常']],
+  prefGet: () => '', prefSet: () => {},
   esc: x => String(x == null ? '' : x),
   remarkName: (uid, name) => name,
   rateLimitRowsHtml: () => '',
@@ -114,8 +117,8 @@ const stubs = {
 const el = k => (stubs.els[k] = stubs.els[k] || { textContent: '', value: '', innerHTML: '', querySelectorAll: () => [] });
 Object.assign(stubs, { $: el, setHTML: (node, html) => { node.innerHTML = html; } });
 vm.createContext(stubs);
-vm.runInContext('let lastAccountsList = []; let accRealmFilter = "all";\n' + src.slice(s, e) +
-  '\nthis.render = renderAccounts;', stubs);
+vm.runInContext('let lastAccountsList = []; let accRealmFilter = "all"; let accGroupFilter = ""; let lastVisibleAccounts = [];\n' +
+  src.slice(s, e) + '\nthis.render = renderAccounts;', stubs);
 const acct = (uid, extra) => Object.assign({
   uid, nickname: uid, realm: 'cn', credits: 100, credits_total: 200,
   success_count: 1, err_total: 0, in_flight: 0,
@@ -126,20 +129,29 @@ const pool = [
   acct('u3', { disabled: true, auth_state: 'restricted', reason: '11140 banned' }),
   acct('u4', { auth_state: 'session_dead', session_dead_fails: 2 }),
   acct('u5', { auth_state: 'ok' }),
+  acct('u6', { auth_state: 'ok', paused: true }),
 ];
+const ids = ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'];
 const html = () => el('accBody').innerHTML;
 const has = (uid) => html().indexOf(uid) >= 0;
 const out = {};
 stubs.render(pool);
-out.all = ['u1', 'u2', 'u3', 'u4', 'u5'].filter(has);
+out.all = ids.filter(has);
 out.reauthTag = html().split('u3')[0].indexOf('待重登') >= 0;
 out.restrictedTag = html().indexOf('上游封禁') >= 0;
-stubs.accStateFilter = 'reauth';
+out.stateOpts = el('accStateFilter').innerHTML;
+stubs.accStateFilter = 'disabled';
 stubs.render(pool);
-out.reauthRows = ['u1', 'u2', 'u3', 'u4', 'u5'].filter(has);
+out.disabledRows = ids.filter(has);
+stubs.accStateFilter = 'paused';
+stubs.render(pool);
+out.pausedRows = ids.filter(has);
 stubs.accStateFilter = 'ok';
 stubs.render(pool);
-out.okRows = ['u1', 'u2', 'u3', 'u4', 'u5'].filter(has);
+out.okRows = ids.filter(has);
+stubs.accStateFilter = 'session_dead';
+stubs.render(pool);
+out.sessionDeadRows = ids.filter(has);
 process.stdout.write(JSON.stringify(out));`
 	f, err := os.CreateTemp(t.TempDir(), "accstate-*.cjs")
 	if err != nil {
@@ -154,17 +166,20 @@ process.stdout.write(JSON.stringify(out));`
 		t.Fatalf("node failed: %v\n%s", err, out)
 	}
 	var got struct {
-		All           []string `json:"all"`
-		ReauthRows    []string `json:"reauthRows"`
-		OkRows        []string `json:"okRows"`
-		ReauthTag     bool     `json:"reauthTag"`
-		RestrictedTag bool     `json:"restrictedTag"`
+		All            []string `json:"all"`
+		DisabledRows   []string `json:"disabledRows"`
+		PausedRows     []string `json:"pausedRows"`
+		OkRows         []string `json:"okRows"`
+		SessionDeadRow []string `json:"sessionDeadRows"`
+		StateOpts      string   `json:"stateOpts"`
+		ReauthTag      bool     `json:"reauthTag"`
+		RestrictedTag  bool     `json:"restrictedTag"`
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("bad json: %v\n%s", err, out)
 	}
-	if len(got.All) != 5 {
-		t.Errorf("不筛选时应渲染 5 行，实际 %v", got.All)
+	if len(got.All) != 6 {
+		t.Errorf("不筛选时应渲染 6 行，实际 %v", got.All)
 	}
 	if !got.ReauthTag {
 		t.Error("已禁用的 reauth 号 tag 必须是「待重登」——否则与 /healthz 的 reauth_required 分叉")
@@ -172,10 +187,25 @@ process.stdout.write(JSON.stringify(out));`
 	if !got.RestrictedTag {
 		t.Error("restricted 号 tag 应为「上游封禁」")
 	}
-	if len(got.ReauthRows) != 2 || got.ReauthRows[0] != "u1" || got.ReauthRows[1] != "u2" {
-		t.Errorf("筛 reauth 应只剩 u1/u2，实际 %v", got.ReauthRows)
+	// 已禁用一律归「其它禁用」（不按服务端原因拆），暂停单列，「正常」只剩真正在选号池里的号。
+	for _, want := range []string{"其它禁用 (3)", "已暂停选号 (1)", "正常 (1)", "疑似登录失效 (1)"} {
+		if !strings.Contains(got.StateOpts, want) {
+			t.Errorf("状态下拉缺少 %q：%s", want, got.StateOpts)
+		}
+	}
+	if strings.Contains(got.StateOpts, "待重登") || strings.Contains(got.StateOpts, "上游封禁") {
+		t.Errorf("禁用号按原因拆回下拉了，应一律归「其它禁用」：%s", got.StateOpts)
+	}
+	if len(got.DisabledRows) != 3 || got.DisabledRows[0] != "u1" || got.DisabledRows[2] != "u3" {
+		t.Errorf("筛「其它禁用」应只剩 u1/u2/u3，实际 %v", got.DisabledRows)
+	}
+	if len(got.PausedRows) != 1 || got.PausedRows[0] != "u6" {
+		t.Errorf("筛「已暂停选号」应只剩 u6，实际 %v", got.PausedRows)
 	}
 	if len(got.OkRows) != 1 || got.OkRows[0] != "u5" {
-		t.Errorf("筛 ok 应只剩 u5，实际 %v", got.OkRows)
+		t.Errorf("筛「正常」应只剩 u5（暂停号不算），实际 %v", got.OkRows)
+	}
+	if len(got.SessionDeadRow) != 1 || got.SessionDeadRow[0] != "u4" {
+		t.Errorf("筛「疑似登录失效」应只剩 u4，实际 %v", got.SessionDeadRow)
 	}
 }
