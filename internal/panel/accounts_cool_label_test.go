@@ -29,6 +29,7 @@ const stubs = {
   document: { activeElement: null },
   lastAccountsList: [], accRealmFilter: 'all',
   accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {}, syncStateFilter: () => {}, ACC_STATES: [], accStateFilter: '',
+  accSel: new Set(), syncAccSelBar: () => {},
   esc: x => String(x == null ? '' : x),
   remarkName: (uid, name) => name,
   rateLimitRowsHtml: () => '',

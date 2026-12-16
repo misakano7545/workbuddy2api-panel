@@ -539,6 +539,29 @@ let lastAccountsList = [];
 let accGroupFilter = '';
 let lastVisibleAccounts = [];
 
+/* 多选（批量暂停 / 恢复选号）：选中集合按 uid 存，跨筛选与 5s 轮询都保留——
+   renderAccounts 每轮重建 tbody，勾选态只能由集合重画，不能存在 DOM 上。
+   只服务暂停 / 恢复选号：禁用、签到等仍走行内单号按钮与「组内批量」（#159）。 */
+const accSel = new Set();
+
+// syncAccSelBar 按当前集合刷新选择条与表头全选框（数量、当前视图内数量、checked / indeterminate）。
+// 集合跨筛选保留，所以要同时报「已选 N · 当前视图 M」，免得对看不见的行误操作。
+function syncAccSelBar() {
+  const bar = $('accSelBar');
+  if (bar) bar.hidden = !accSel.size;
+  const vis = lastVisibleAccounts.length;
+  const picked = lastVisibleAccounts.filter(s => accSel.has(String(s.uid))).length;
+  const cnt = $('accSelCnt');
+  if (cnt) {
+    cnt.textContent = '已选 ' + accSel.size + ' 个' + (picked !== accSel.size ? ' · 当前视图 ' + picked : '');
+  }
+  const all = $('accSelAll');
+  if (all) {
+    all.checked = vis > 0 && picked === vis;
+    all.indeterminate = picked > 0 && picked < vis;
+  }
+}
+
 /* 鉴权状态筛选（issue #338）：下拉按 accStateOf 的归类取值，服务端 auth_state 原样保留
    （行内标签与「导出状态清单」仍读它，处置原因不丢）。
    顺序即下拉顺序：先把要动手的排前面，正常号最后。
@@ -602,6 +625,13 @@ function syncGroupFilter() {
 
 function renderAccounts(list) {
   lastAccountsList = Array.isArray(list) ? list : [];
+  // 账号被移除后清掉它的勾选：集合里只留当前池里还在的 uid（放在 proxy 下拉的 early return 之前）。
+  // 空池守卫：renderAccounts 会被 5s 轮询用 d.accounts || [] 调用，一次空快照不等于「账号都没了」，
+  // 不能把刚勾的一批清掉（与 syncStateFilter / #381 同款）。
+  if (accSel.size && lastAccountsList.length) {
+    const alive = new Set(lastAccountsList.map(s => String(s.uid)));
+    for (const u of [...accSel]) if (!alive.has(u)) accSel.delete(u);
+  }
   if (document.activeElement?.matches?.('[data-proxy-uid]')) return;
   const tb = $('accBody');
   const total = lastAccountsList.length;
@@ -638,18 +668,20 @@ function renderAccounts(list) {
   // 组内批量只在「筛到某一组」时才露出来：全部分组下这几个按钮等于第二个「全部签到」，
   // 白占位还容易点错作用域。
   if ($('accGroupActions')) $('accGroupActions').hidden = !accGroupFilter;
+  // 选择条与表头全选框由集合推导，空表 / 切筛选后也要刷新（勾选跨筛选保留）。
+  syncAccSelBar();
 
   if (!filtered.length) {
     if (!total) {
-      setHTML(tb, '<tr><td colspan="9"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>');
     } else if (accGroupFilter) {
-      setHTML(tb, '<tr><td colspan="9"><div class="empty"><div class="big">分组「' + esc(accGroupFilter) + '」下没有账号</div>在「备注」里给账号填上分组后就会出现在这里</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">分组「' + esc(accGroupFilter) + '」下没有账号</div>在「备注」里给账号填上分组后就会出现在这里</div></td></tr>');
     } else if (accStateFilter) {
-      setHTML(tb, '<tr><td colspan="9"><div class="empty"><div class="big">当前筛选下没有该鉴权状态的账号</div>换个状态或点「全部状态」看看</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">当前筛选下没有该鉴权状态的账号</div>换个状态或点「全部状态」看看</div></td></tr>');
     } else if (accRealmFilter === 'cn') {
-      setHTML(tb, '<tr><td colspan="9"><div class="empty"><div class="big">暂无国内版账号</div>当前账号池内均为国际版账号（共 ' + globalCnt + ' 个）</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">暂无国内版账号</div>当前账号池内均为国际版账号（共 ' + globalCnt + ' 个）</div></td></tr>');
     } else if (accRealmFilter === 'global') {
-      setHTML(tb, '<tr><td colspan="9"><div class="empty"><div class="big">暂无国际版账号</div>当前账号池内均为国内版账号（共 ' + cnCnt + ' 个）</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">暂无国际版账号</div>当前账号池内均为国内版账号（共 ' + cnCnt + ' 个）</div></td></tr>');
     }
     return;
   }
@@ -767,7 +799,11 @@ function renderAccounts(list) {
     const tags = (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') +
       (s.enterprise ? ' <span class="realm-tag">企业版</span>' : '') +
       (s.api_key ? ' <span class="realm-tag">API Key</span>' : '');
-    return '<tr class="' + cls + '" title="uid: ' + esc(s.uid) + '">' +
+    const picked = accSel.has(String(s.uid));
+    return '<tr class="' + cls + (picked ? ' sel-on' : '') + '" title="uid: ' + esc(s.uid) + '">' +
+      '<td class="sel"><input type="checkbox" data-acc-sel="' + esc(s.uid) + '"' +
+        (picked ? ' checked' : '') + ' aria-label="选择 ' +
+        esc(s.nickname || String(s.uid || '').slice(0, 8)) + '"></td>' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
@@ -1204,6 +1240,13 @@ function renderRealmCreditTile(valId, metaId, expId, info) {
 }
 
 $('accBody').addEventListener('click', async ev => {
+  // 勾选只翻转集合，不发请求；重画一遍让行高亮、表头全选态与选择条都跟着集合走。
+  const box = ev.target.closest('input[data-acc-sel]');
+  if (box) {
+    if (box.checked) accSel.add(box.dataset.accSel); else accSel.delete(box.dataset.accSel);
+    renderAccounts(lastAccountsList);
+    return;
+  }
   const b = ev.target.closest('button[data-a]');
   if (!b) return;
   const u = b.dataset.u, a = b.dataset.a;
@@ -1377,6 +1420,79 @@ if ($('accGroupActions')) {
       : '组内' + act.verb + '：成功 ' + ok + ' 个' + tail,
       bad.length ? 'warn' : 'ok');
     loadOverview(true);
+  });
+}
+
+/* 选中批量（只做暂停 / 恢复选号）：逐号打已有的单号接口，不新增批量端点（与 #159 的
+   组内批量同思路）。顺序执行、失败逐个记名；两种动作都影响在线请求，先确认再动手。
+   作用域 = accSel（跨筛选保留的勾选集合），与「组内批量」按当前视图取目标不同。 */
+const SEL_ACT = {
+  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled },
+  resume: { verb: '恢复选号', ok: s => s.paused && !s.disabled },
+};
+
+async function runSelBatch(actKey, targets, question) {
+  if (!targets.length) { toast('没有需要「' + SEL_ACT[actKey].verb + '」的账号', 'warn'); return; }
+  if (!confirm(question)) return;
+  let ok = 0;
+  const bad = [];
+  for (const s of targets) {
+    const name = remarkText(s.uid, s.nickname || String(s.uid).slice(0, 8));
+    try {
+      await api('accounts/' + encodeURIComponent(s.uid) + '/' + actKey, { method: 'POST' });
+      ok++;
+    } catch (e) { bad.push(name + '：' + e.message); }
+  }
+  toast('批量' + SEL_ACT[actKey].verb + '：成功 ' + ok + ' 个' +
+    (bad.length ? '，失败 ' + bad.length + ' 个（' + bad[0] + '）' : ''), bad.length ? 'warn' : 'ok');
+  loadOverview(true);
+}
+
+if ($('accSelBar')) {
+  $('accSelBar').addEventListener('click', async ev => {
+    const b = ev.target.closest('button[data-sact]');
+    if (!b) return;
+    const act = b.dataset.sact;
+    if (act === 'clear') { accSel.clear(); renderAccounts(lastAccountsList); return; }
+    if (!accSel.size) { toast('先勾选账号', 'warn'); return; }
+    const selected = lastAccountsList.filter(s => accSel.has(String(s.uid)));
+    const visSet = new Set(lastVisibleAccounts.map(s => String(s.uid)));
+    const outOfView = selected.filter(s => !visSet.has(String(s.uid))).length;
+    const tail = outOfView ? '（其中 ' + outOfView + ' 个不在当前视图）' : '';
+    if (act === 'pause' || act === 'resume') {
+      const targets = selected.filter(SEL_ACT[act].ok);
+      const skipped = selected.length - targets.length;
+      await runSelBatch(act, targets,
+        '对已选 ' + selected.length + ' 个账号执行「' + SEL_ACT[act].verb + '」' + tail + '？' +
+        (skipped ? '\n其中 ' + skipped + ' 个已是目标状态或已禁用，会跳过。' : ''));
+      return;
+    }
+    if (act === 'keep') {
+      // 只留已选：把整池里其余「可选」的号全部暂停——按整池算，不看当前视图
+      //（筛选只影响看得见的行，漏掉看不见的号就等于没「只留」）。
+      const targets = lastAccountsList.filter(s => !accSel.has(String(s.uid)) && SEL_ACT.pause.ok(s));
+      const keepLive = selected.filter(s => !s.paused && !s.disabled).length;
+      if (!keepLive) {
+        toast('已选账号全部处于暂停或禁用状态：再暂停其余账号，整池就没有可选账号，所有请求都会 503', 'err');
+        return;
+      }
+      const tOut = targets.filter(s => !visSet.has(String(s.uid))).length;
+      await runSelBatch('pause', targets,
+        '将暂停其余 ' + targets.length + ' 个账号' + (tOut ? '（其中 ' + tOut + ' 个不在当前视图）' : '') +
+        '，池内只剩 ' + keepLive + ' 个账号参与选号。' +
+        '\n被暂停的号仍照常签到 / 保活 / 刷新余额，随时可勾选后点「恢复选号」撤销。确认？');
+    }
+  });
+}
+
+// 表头全选只管当前视图里的行：看不见的行不动（勾选集合本身跨筛选保留）。
+if ($('accSelAll')) {
+  $('accSelAll').addEventListener('change', ev => {
+    const on = ev.target.checked;
+    lastVisibleAccounts.forEach(s => {
+      if (on) accSel.add(String(s.uid)); else accSel.delete(String(s.uid));
+    });
+    renderAccounts(lastAccountsList);
   });
 }
 

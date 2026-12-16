@@ -127,6 +127,8 @@ const ctx = {
   // 分组筛选是 renderAccounts 里新增的模块级状态（同上，抽取范围外）：按真实初值注入。
   accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {},
   syncStateFilter: () => {}, ACC_STATES: [], accStateFilter: '',
+  // 多选与归类同样是模块级状态（抽取范围外）：按真实初值注入。
+  accSel: new Set(), syncAccSelBar: () => {},
   rateLimitRowsHtml: () => '', formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
   // 禁用原因分类与时长：定义在 renderAccounts 之前（抽取范围外），此处按真实实现注入，
   // 否则 renderAccounts 一进禁用分支就 ReferenceError。
