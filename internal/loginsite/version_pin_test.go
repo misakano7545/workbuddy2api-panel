@@ -13,12 +13,12 @@ import "testing"
 //     `workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0`
 //   - 真机 /v2/report / JSON 里 ideVersion=5.12.4、extVersion=5.12.4
 //
-// 国内侧 2026-12-12 按 5.12.3 分发包重采：5.12.3 / CLI 2.181.0。
+// 国内侧 2026-12-16 按 5.13.1 分发包重采：5.13.1 / CLI 2.185.0。
 func TestVersionConstantsPinShippedDistro(t *testing.T) {
 	cases := []struct{ name, got, want string }{
-		{"ClientVersionWorkBuddyCN", ClientVersionWorkBuddyCN, "5.12.3"},
+		{"ClientVersionWorkBuddyCN", ClientVersionWorkBuddyCN, "5.13.1"},
 		{"ClientVersionWorkBuddyGL", ClientVersionWorkBuddyGL, "5.12.4"},
-		{"ClientVersionBuiltinCLICN", ClientVersionBuiltinCLICN, "2.181.0"},
+		{"ClientVersionBuiltinCLICN", ClientVersionBuiltinCLICN, "2.185.0"},
 		{"ClientVersionBuiltinCLIGL", ClientVersionBuiltinCLIGL, "2.181.0"},
 	}
 	for _, c := range cases {
@@ -31,7 +31,7 @@ func TestVersionConstantsPinShippedDistro(t *testing.T) {
 // TestSiteUserAgentLiteral 三条端点 UA 的最终串，同样用字面量钉住。
 func TestSiteUserAgentLiteral(t *testing.T) {
 	const (
-		cnUA = "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0"
+		cnUA = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
 		glUA = "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"
 	)
 	for _, c := range []struct {
@@ -55,7 +55,7 @@ func TestAuthURLVersionLiteral(t *testing.T) {
 		site Site
 		want string
 	}{
-		{For(SiteCN), "5.12.3"},
+		{For(SiteCN), "5.13.1"},
 		{For(SiteIntl), "5.12.4"},
 		{For(SiteWorkBuddy), "5.12.4"},
 	} {

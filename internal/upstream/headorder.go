@@ -9,7 +9,7 @@
 //	testdata/official_chat_head.txt        46 头，chat 链
 //	testdata/official_report_cn_head.txt   14 头，/v2/report（CN 5.11.3 含 X-Client-*）
 //	testdata/official_chat_busy_head.txt   11 头，/v2/chat/busy
-//	testdata/official_v3config_head.txt    10 头，/v3/config
+//	testdata/official_v3config_head.txt    13 头，/v3/config（CN 5.13.1 含 X-Requested-With）
 //
 // 顺序表按**路径**分族：官方不同链路由不同代码构造头对象，顺序本就不通用，
 // 拿 chat 的顺序套 report 反而更假。表里没有的路径保持 Go 原生排序——不做
@@ -111,16 +111,17 @@ var officialHeadOrder = map[string][]string{
 	},
 	"/v3/config": {
 		"Accept",
+		"Authorization",
+		"X-Product",
+		"X-Requested-With",
 		"Connection",
+		"X-Request-ID",
 		"X-Client-Version",
 		"X-Client-Platform",
 		"X-Client-Product",
-		"Authorization",
+		"User-Agent",
 		"X-User-Id",
 		"X-Domain",
-		"X-Product",
-		"User-Agent",
-		"X-Request-ID",
 		"Host",
 	},
 }

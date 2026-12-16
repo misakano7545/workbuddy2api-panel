@@ -129,7 +129,7 @@ func TestCodeSemantics(t *testing.T) {
 // TestDecorateAuthURL 覆盖授权链接参数补齐（对齐官方 appendHostLoginJourneyParams /
 // appendAuthUrlParams）：
 //
-//   - version：所有已复核站点都补（CN 5.12.3 / GL 5.12.4）——真机两侧链接都带它；
+//   - version：所有已复核站点都补（CN 5.13.1 / GL 5.12.4）——真机两侧链接都带它；
 //     CN 授权页还会把它转给 console/auth/risk-context。
 //   - loginSessionId：与 nonce 同一道闸，只对 platform=workbuddy（CN）补；真机国际版
 //     链接（platform=workbuddy-ai）没有这个参数。

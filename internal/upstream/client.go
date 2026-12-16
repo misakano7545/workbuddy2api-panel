@@ -1053,10 +1053,10 @@ type Client struct {
 	UserAgent string
 
 	// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` + X-IDE-Version）。
-	// 空 = 内置默认（对齐官方 CN 5.12.3 / GL 5.11.7 分发包）。
+	// 空 = 内置默认（对齐官方 CN 5.13.1 / GL 5.12.4 分发包）。
 	ClientVersion string
 
-	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（CN 分发包内置 CLI 2.181.0，GL 为 2.176.0）。
+	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（CN 分发包内置 CLI 2.185.0，GL 为 2.181.0）。
 	CliVersion string
 
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
@@ -2817,9 +2817,12 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 		return nil, nil, err
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	// X-Requested-With：**不发**。/v3/config 由 RPC 层（node fetch）打，2026-10-30 双版本
-	// 抓包里该路径主流样本（CLI UA 族）恒无此头；只有渲染器侧另一条链的镜像请求带，
-	// 那是另一族形态，不是我们必须对齐的那条。
+	// X-Requested-With：2026-12-16 CN 5.13.1 动态抓包实测 /v3/config 带
+	// `X-Requested-With: XMLHttpRequest`（此前 5.9.3/5.12 样本没有）。global 未重抓，
+	// 保持不发以免发出未经证实的形态。
+	if a == nil || !a.IsGlobal() {
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	}
 	// AccessToken 加锁快照（同 fetchEnterpriseModels）。
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	if a != nil && a.UID != "" {

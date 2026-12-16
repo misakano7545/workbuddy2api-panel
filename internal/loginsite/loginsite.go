@@ -27,7 +27,7 @@ const ClientVersion = "2.176.0"
 
 // ClientUA 设备授权链路的 User-Agent（CodeBuddy CLI 家族形态）。
 //
-// 仅作**未复核站点**的兜底：WorkBuddy 桌面端（5.12.3 国内 / 5.12.4 国际）的设备码
+// 仅作**未复核站点**的兜底：WorkBuddy 桌面端（5.13.1 国内 / 5.12.4 国际）的设备码
 // 三端点实测发的是桌面端 RPC 族 UA，见 Site.UserAgent。
 const ClientUA = "CLI/" + ClientVersion + " CodeBuddy/" + ClientVersion
 
@@ -37,8 +37,8 @@ const ClientUA = "CLI/" + ClientVersion + " CodeBuddy/" + ClientVersion
 // + resources/install-manifest.json appVersion 三处一致。
 // CLI 段 = 该包 cli/package.json 的 @genie/agent-cli，**随包走**。
 //
-// 国内侧 2026-12-12 按本机 5.12.3 分发包重采：install-manifest appVersion
-// = 5.12.3，cli/product.json genieVersion = 5.12.3，内置 CLI 升到 2.181.0
+// 国内侧 2026-12-16 按本机 5.13.1 分发包重采：install-manifest appVersion
+// = 5.13.1，cli/product.json genieVersion = 5.13.1，内置 CLI 升到 2.185.0
 // （cli/package.json @genie/agent-cli version，客户端 resolveBundledCliUserAgent()
 // 原样拼成 `CLI/<ver>`）。
 //
@@ -49,9 +49,9 @@ const ClientUA = "CLI/" + ClientVersion + " CodeBuddy/" + ClientVersion
 // （`workbuddy-ai/<ver> workbuddy-ai/<ver> CLI/<cli>`），版本段按当前包走。
 // 旧值 5.9.4 / 2.165.0 来自 2026-10-30 的旧分发包，已过期。
 const (
-	ClientVersionWorkBuddyCN  = "5.12.3"
+	ClientVersionWorkBuddyCN  = "5.13.1"
 	ClientVersionWorkBuddyGL  = "5.12.4"
-	ClientVersionBuiltinCLICN = "2.181.0"
+	ClientVersionBuiltinCLICN = "2.185.0"
 	ClientVersionBuiltinCLIGL = "2.181.0"
 )
 
@@ -82,7 +82,7 @@ type Site struct {
 	// 2026-10-30 真机实测：这三条走的是桌面端 **RPC 族** UA，与业务链路同源，
 	// 不是 `CLI/<ver> CodeBuddy/<ver>`：
 	//
-	//	CN 5.12.3  WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0
+	//	CN 5.13.1  WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
 	//	GL 5.12.4  workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0
 	//
 	// 形态结论来自 10-30 那轮（当时代码装的是 GL 5.9.4），版本段按当前分发包走：
@@ -118,7 +118,7 @@ type Site struct {
 // authentication.attributes.platform（**不是** 顶层 platform 字段，那个是 "CLI"）。
 // 2026-10-30 真机实测：
 //
-//	CN 5.12.3  POST /v2/plugin/auth/state?platform=workbuddy
+//	CN 5.13.1  POST /v2/plugin/auth/state?platform=workbuddy
 //	GL 5.12.4  POST /v2/plugin/auth/state?platform=workbuddy-ai
 //
 // 旧实现一律发 platform=CLI —— 取了顶层字段，两个真机形态都不符。
@@ -386,7 +386,7 @@ func CodeFatal(code int) bool {
 // DecorateAuthURL 按真机实测补齐授权链接参数（对应官方的 appendHostLoginJourneyParams /
 // appendAuthUrlParams / appendLoginPageHintParams）：
 //
-//	version=<site.Version>      官方写自己的包版本（CN 5.12.3 / GL 5.12.4，与 UA 同源）；
+//	version=<site.Version>      官方写自己的包版本（CN 5.13.1 / GL 5.12.4，与 UA 同源）；
 //	                            CN 授权页会把它转给 console/auth/risk-context 并编进回调
 //	loginSessionId=<id>         官方客户端本地生成的登录会话标识；只对 platform=workbuddy
 //	                            （CN）追加，授权页读它并原样带进 signin-callback
@@ -394,7 +394,7 @@ func CodeFatal(code int) bool {
 //
 // 2026-11-14 两侧真机链接原文（脱敏）：
 //
-//	CN : /login?platform=workbuddy&state=…&version=5.12.3&loginSessionId=<uuid>
+//	CN : /login?platform=workbuddy&state=…&version=5.13.1&loginSessionId=<uuid>
 //	          &traceparent=00-…&login_owner_id=<uuid>&ww_device_nonce=<nonce>
 // GL : /login/?platform=workbuddy-ai&state=…&version=<GL 包版本>
 //      （2026-11-14 那轮原文是 version=5.9.4，库里装的就是 5.9.4）
