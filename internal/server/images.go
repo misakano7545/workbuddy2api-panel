@@ -73,6 +73,11 @@ func (h *Handler) firstAllowedGenerationImage() (string, string, bool) {
 // imageAttempts 失败换号上限（与 chat 路径同量级：图像按次人工触发，3 次足够绕开坏号）。
 const imageAttempts = 3
 
+// imageCostEstimate 出图派发前的积分预估上界（只用于「付得起吗」闸门，不用于报价）。
+// 本仓实测最贵 cn:hunyuan-image-alpha = 5.71/张（global:hy-image-3.5 = 0.27/张），
+// 统一向上取 6，宁可多留一点也不把保留线打穿。
+const imageCostEstimate = 6.0
+
 // imagesGenerations / imagesEdits 共用实现；edit 决定上游路径与入参校验。
 func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
 	start := time.Now()
@@ -133,7 +138,7 @@ func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
 	tried := map[string]bool{}
 	var lastErr error
 	for attempt := 0; attempt < imageAttempts; attempt++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, bare, realm)
+		a := h.cfg.Pool.PickExcludingForRealmCost(tried, bare, realm, imageCostEstimate)
 		if a == nil {
 			break
 		}
@@ -265,7 +270,7 @@ func (h *Handler) imageGenerate(ctx context.Context, req map[string]any) ([]byte
 			lastErr = err
 			break
 		}
-		a := h.cfg.Pool.PickExcludingForRealm(tried, bare, realm)
+		a := h.cfg.Pool.PickExcludingForRealmCost(tried, bare, realm, imageCostEstimate)
 		if a == nil {
 			break
 		}

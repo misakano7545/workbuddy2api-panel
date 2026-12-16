@@ -87,6 +87,9 @@
       "deepseek-v4-flash": 600
     },
     "idle_timeout_seconds": 300,
+    "model_idle_timeout_seconds": {
+      "deepseek-v4.1-flash|high": 600
+    },
     "_comment_connpool": "出站连接池按账号凭据隔离：同一上游主机下两个账号绝不共用一条 TCP/TLS（连接层身份隔离，不是性能调优）。关掉即回落单池。",
     "conn_pool_per_credential": true,
     "conn_pool_max_identities": 512,

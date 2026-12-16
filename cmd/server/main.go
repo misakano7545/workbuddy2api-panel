@@ -276,6 +276,8 @@ func main() {
 	}
 	// 聊天 SSE 流中空闲上限（S3 空闲监控读取）。
 	up.IdleTimeout = time.Duration(cfg.Upstream.IdleTimeoutSeconds) * time.Second
+	// 按模型/档位覆盖空闲上限（键 "model" 或 "model|effort"）。
+	up.SetModelIdleTimeouts(cfg.ModelIdleTimeoutDurations())
 	// 连接池按凭据隔离：默认开（nil = 开）。关掉即回落单池，见 upstream.connPool。
 	connPoolOn := cfg.Upstream.ConnPoolPerCredential == nil || *cfg.Upstream.ConnPoolPerCredential
 	up.ConfigureConnPool(connPoolOn, cfg.Upstream.ConnPoolMaxIdentities, cfg.Upstream.ConnPoolIdleSeconds)
@@ -1315,6 +1317,7 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("upstream.timeout_seconds", current.Upstream.TimeoutSeconds, next.Upstream.TimeoutSeconds)
 	changed("upstream.header_timeout_seconds", current.Upstream.HeaderTimeoutSeconds, next.Upstream.HeaderTimeoutSeconds)
 	changed("upstream.idle_timeout_seconds", current.Upstream.IdleTimeoutSeconds, next.Upstream.IdleTimeoutSeconds)
+	changed("upstream.model_idle_timeout_seconds", current.Upstream.ModelIdleTimeoutSeconds, next.Upstream.ModelIdleTimeoutSeconds)
 	changed("upstream.user_agent", current.Upstream.UserAgent, next.Upstream.UserAgent)
 	changed("upstream.client_version", current.Upstream.ClientVersion, next.Upstream.ClientVersion)
 	changed("upstream.cli_version", current.Upstream.CliVersion, next.Upstream.CliVersion)

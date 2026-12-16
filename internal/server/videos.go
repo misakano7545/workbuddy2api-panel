@@ -483,7 +483,7 @@ func (h *Handler) videos(w http.ResponseWriter, r *http.Request) {
 	tried := map[string]bool{}
 	var lastErr error
 	for attempt := 0; attempt < videoAttempts; attempt++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, bare, realm)
+		a := h.cfg.Pool.PickExcludingForRealmCost(tried, bare, realm, videoCostEstimate(req))
 		if a == nil {
 			break
 		}
@@ -737,6 +737,24 @@ func aspectFromSize(s string) string {
 		return "16:9"
 	}
 	return "9:16"
+}
+
+// videoCostEstimate 派发前的积分预估上界（只用于「付得起吗」闸门，不用于报价）：
+// 实测 kling 请求 4s 实际扣 102.86（25.71/s），向上取 26/s；缺省 4s。
+// shortcut: 固定 26/s 上界，上游调价或出现更贵模型时改这里；按秒线性外推不保证等于真实计费档。
+func videoCostEstimate(req map[string]any) float64 {
+	sec := 4
+	switch v := req["seconds"].(type) {
+	case float64:
+		if n := int(v); n > 0 {
+			sec = n
+		}
+	case string:
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			sec = n
+		}
+	}
+	return 26 * float64(sec)
 }
 
 // videoWait 解析网关自己的等待开关：

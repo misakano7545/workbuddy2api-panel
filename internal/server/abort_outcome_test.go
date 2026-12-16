@@ -10,7 +10,7 @@ import (
 )
 
 func TestStreamFinishAbortIsNotSuccess(t *testing.T) {
-	for _, finish := range []string{"abort", "aborted", "stop", "length"} {
+	for _, finish := range []string{"abort", "aborted", "error", "network_error", "stop", "length"} {
 		t.Run(finish, func(t *testing.T) {
 			sse := `data: {"id":"demo","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"partial"}}]}` + "\n\n" +
 				`data: {"id":"demo","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"` + finish + `"}],"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13}}` + "\n\ndata: [DONE]\n\n"
@@ -22,7 +22,7 @@ func TestStreamFinishAbortIsNotSuccess(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
 				strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"synthetic"}]}`)))
-			isAbort := finish == "abort" || finish == "aborted"
+			isAbort := abnormalFinishReason(finish)
 			if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), "data: [DONE]") != 1 ||
 				!strings.Contains(rec.Body.String(), `"finish_reason":"`+finish+`"`) || (finish != "length" && calls != 1) {
 				t.Fatalf("wire status=%d calls=%d body=%s", rec.Code, calls, rec.Body)

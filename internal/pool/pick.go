@@ -40,10 +40,23 @@ func (p *Pool) PickExcludingForRealm(tried map[string]bool, reqModel, realm stri
 	return p.pick(tried, reqModel, realm)
 }
 
+// PickExcludingForRealmCost 媒体派发选号：同 PickExcludingForRealm，但候选还须满足
+// 「余额 − 本次预估 cost ≥ 该号保留线」（免费档 / 余额未知 / 保留线 0 不拦）。
+// 上游 hub 96085081f：账户级 reserveBlocked 只比「当前余额」，一条 103 积分的视频
+// 能把余额 150、保留线 100 的号一次打到 47。
+func (p *Pool) PickExcludingForRealmCost(tried map[string]bool, reqModel, realm string, cost float64) *auth.Auth {
+	return p.pickCost(tried, reqModel, realm, cost)
+}
+
 // pick 在 healthy 候选集中按权重加权随机选出账号，并记录 lastUsed（防并发撞号）。
 // reqModel 非空时把健康口径换成 healthyForModel（6004 模型豁免生效）。
 // realm 非空时候选过滤叠加 Realm()==realm 谓词（分池选号域）。
 func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
+	return p.pickCost(tried, reqModel, realm, 0)
+}
+
+// pickCost 是 pick 的实现；cost > 0 时叠加「扣完本次预估不跌破保留线」的候选过滤。
+func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost float64) *auth.Auth {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
@@ -75,6 +88,9 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 			exclusiveHeld = append(exclusiveHeld, e)
 			continue // 模型免费号调不通：已知免费的号不接这一单
 		}
+		if p.mediaReserveBlocked(e, reqModel, cost) {
+			continue // 本次扣完会跌破保留线：媒体派发前的硬下限
+		}
 		cands = append(cands, e)
 	}
 	// 池里只剩「已知免费」的号：放行。宁可撞一次 11158（随后进模型级负缓存），
@@ -85,7 +101,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 	if len(cands) == 0 {
 		// 全冷却兜底：无 healthy 候选时，从冷却账号里选 until 最早到期的一个
 		// （熔断/冷却共用 expiry 口径，取较早截止者）。禁用的账号永不参与兜底。
-		return p.pickEarliestExpiryLocked(tried, now, realm, reqModel)
+		return p.pickEarliestExpiryLocked(tried, now, realm, reqModel, cost)
 	}
 	// 账号优先级（issue #62）：配了优先级的号构成「先烧层」，层内有号可用时其余号一律
 	// 不接单——「优先消耗某个账号的余额」是一条硬语义，加权排序做不到（排序只改抽签
@@ -371,7 +387,7 @@ func (p *Pool) exclusiveBlockedForRealmModel(e *entry, model, realm string) bool
 // 这里，若兜底不看保底，触底号会被「捞回来」继续接收费模型——表现为同一条
 // floor WARN 反复刷同一个号（实测：credits=1 < floor=150 仍持续中选）。
 // 兜底是**最后一道**选号路径，保底在它之前挡不住就等于没挡。
-func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, realm, model string) *auth.Auth {
+func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, realm, model string, cost float64) *auth.Auth {
 	var best *entry
 	for uid, e := range p.byUID {
 		if tried != nil && tried[uid] {
@@ -401,6 +417,9 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		// 上游目录倍率 == 0），保证余额见底的号最后一点额度仍能服务于免费模型。
 		if p.reserveBlocked(e, p.modelFreeOf(e, model), false) {
 			continue
+		}
+		if p.mediaReserveBlocked(e, model, cost) {
+			continue // 媒体派发前的硬下限：落完本次预估会跌破保留线的号，兜底也不捞
 		}
 		if p.dailyCapped(e, now) {
 			continue // 当日预算用完：兜底是最后一道选号路径，同 reserve/floor 口径不能把它捞回来

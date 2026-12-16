@@ -138,6 +138,10 @@ func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][
 	// 先剥 realm 前缀：后续 injectCatalogMaxTokens / clampGPTMinMaxTokens /
 	// injectThinking / normalizeReasoningEffort 都按裸模型名查表，晚一步就会查空。
 	normalizeModelName(obj)
+	// 客户端侧提示字段（OpenAI SDK 常在 chat 请求里带）：上游不认这两个键，
+	// 纯兼容清理，原样透传只会让上游读到未知字段（hub 4b38c0b55 / 1ac984749）。
+	delete(obj, "store")
+	delete(obj, "prompt_cache_retention")
 	obj["stream"] = true
 	// max_completion_tokens → max_tokens 翻译（吸收上游 PR #116，Closes #117）：
 	// OpenAI 规范里 max_tokens 已 deprecated、max_completion_tokens 是新字段；

@@ -311,6 +311,10 @@ type Config struct {
 		ModelHeaderTimeoutSeconds map[string]int `json:"model_header_timeout_seconds"`
 		// IdleTimeoutSeconds 聊天 SSE 流中空闲上限（活跃吐数据续命不掐）；<=0 回落默认 300。
 		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
+		// ModelIdleTimeoutSeconds 按模型/档位覆盖流中空闲上限（秒，1..3600）。键写
+		// "模型" 或 "模型|档位"（如 "deepseek-v4.1-flash|high"），可带 realm: 前缀；
+		// 命中优先于 idle_timeout_seconds。用途：慢思考模型给 600s，快思考压到 120s。
+		ModelIdleTimeoutSeconds map[string]int `json:"model_idle_timeout_seconds"`
 		// ConnPoolPerCredential 按账号凭据隔离出站连接池（默认 true）。
 		// 上游在一条 TCP/TLS 连接上先后看到两个 Authorization 就是跨账号关联线索，
 		// 与「每账号一台设备」的指纹口径冲突。关掉即回落单池（改动前行为）。
@@ -1892,6 +1896,17 @@ func (c *Config) normalize() error {
 	if c.Upstream.IdleTimeoutSeconds <= 0 {
 		c.Upstream.IdleTimeoutSeconds = 300
 	}
+	if len(c.Upstream.ModelIdleTimeoutSeconds) > 0 {
+		clean := make(map[string]int, len(c.Upstream.ModelIdleTimeoutSeconds))
+		for k, v := range c.Upstream.ModelIdleTimeoutSeconds {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "" || v <= 0 || v > 3600 {
+				return fmt.Errorf("upstream.model_idle_timeout_seconds[%q]: 须为 1..3600 秒", k)
+			}
+			clean[key] = v
+		}
+		c.Upstream.ModelIdleTimeoutSeconds = clean
+	}
 	if !strings.HasPrefix(c.Listen, ":") && !strings.Contains(c.Listen, ":") {
 		c.Listen = ":" + c.Listen
 	}
@@ -2023,6 +2038,20 @@ func (c *Config) ModelHeaderTimeoutDurations() map[string]time.Duration {
 	}
 	out := make(map[string]time.Duration, len(c.Upstream.ModelHeaderTimeoutSeconds))
 	for k, v := range c.Upstream.ModelHeaderTimeoutSeconds {
+		if v > 0 {
+			out[k] = time.Duration(v) * time.Second
+		}
+	}
+	return out
+}
+
+// ModelIdleTimeoutDurations 把按模型/档位的空闲秒表转成 duration 表。
+func (c *Config) ModelIdleTimeoutDurations() map[string]time.Duration {
+	if len(c.Upstream.ModelIdleTimeoutSeconds) == 0 {
+		return nil
+	}
+	out := make(map[string]time.Duration, len(c.Upstream.ModelIdleTimeoutSeconds))
+	for k, v := range c.Upstream.ModelIdleTimeoutSeconds {
 		if v > 0 {
 			out[k] = time.Duration(v) * time.Second
 		}
