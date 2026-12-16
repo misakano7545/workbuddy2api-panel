@@ -930,6 +930,9 @@ func (h *Handler) modelList() []map[string]any {
 		if h.hiddenModel("cn", mi.ID) {
 			continue
 		}
+		if h.cfg.Upstream != nil && h.cfg.Upstream.ModelGone("cn", mi.ID) {
+			continue
+		}
 		entry := map[string]any{
 			"id":       "cn:" + mi.ID,
 			"object":   "model",
@@ -990,6 +993,9 @@ func (h *Handler) modelList() []map[string]any {
 				continue
 			}
 			if h.hiddenModel("global", id) {
+				continue
+			}
+			if h.cfg.Upstream != nil && h.cfg.Upstream.ModelGone("global", id) {
 				continue
 			}
 			entry := map[string]any{

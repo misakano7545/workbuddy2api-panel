@@ -165,6 +165,9 @@ func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
 				// 该模型在本域没有路由。换号必然同样失败——实测 14401 会打满全池账号，
 				// 白烧上游调用；客户端还会把 502 当瞬时故障反复重试。立即透传原文回 400。
 				if requestLevelFailFastKind(ue.Kind) {
+					if ue.Kind == upstream.ErrModelMissing && h.cfg.Upstream != nil {
+						h.cfg.Upstream.MarkModelGone(realm, bare)
+					}
 					status := ue.Status
 					if status < 400 {
 						status = http.StatusBadRequest
@@ -286,6 +289,9 @@ func (h *Handler) imageGenerate(ctx context.Context, req map[string]any) ([]byte
 			if errors.As(ierr, &ue) {
 				h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, bare, ue)
 				if requestLevelFailFastKind(ue.Kind) {
+					if ue.Kind == upstream.ErrModelMissing && h.cfg.Upstream != nil {
+						h.cfg.Upstream.MarkModelGone(realm, bare)
+					}
 					// 与账号无关的错误：换号必然同样失败
 					st.status, st.outcome = max(ue.Status, http.StatusBadRequest), "http_error"
 					return nil, ierr

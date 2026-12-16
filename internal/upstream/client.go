@@ -998,6 +998,11 @@ type Client struct {
 	imageChargeMu sync.Mutex
 	imageCharges  map[string]ImageChargeAgg
 
+	// modelGoneMu/modelGone 实测「本域无此路由」的模型（14401/11102，见 MarkModelGone）：
+	// TTL 内不再从模型列表/媒体单列露出。内存态，重启清零。
+	modelGoneMu sync.Mutex
+	modelGone   map[string]time.Time
+
 	// ChatHTTP 聊天 SSE 专用 client：无总时长上限（Timeout=0），首字节由
 	// Transport.ResponseHeaderTimeout 约束，流中空闲由 IdleTimeout 约束。
 	// 与 HTTP 共享同一个基座 *http.Transport；按凭据派生的池见 connPools。

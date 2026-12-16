@@ -511,6 +511,9 @@ func (h *Handler) videos(w http.ResponseWriter, r *http.Request) {
 					h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, bare, ue)
 				}
 				if rejected || requestLevelFailFastKind(ue.Kind) {
+					if ue.Kind == upstream.ErrModelMissing && h.cfg.Upstream != nil {
+						h.cfg.Upstream.MarkModelGone(realm, bare)
+					}
 					status := ue.Status
 					if status < 400 {
 						status = http.StatusBadRequest
