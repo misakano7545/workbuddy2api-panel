@@ -570,13 +570,15 @@ function syncStateFilter() {
 }
 
 /* syncGroupFilter 按当前账号列表重建分组下拉（组是自由标签，没有独立的组表可查）。
-   选中值不在新列表里就退回「全部分组」——否则筛到一个已清空的组会看到永远空表。 */
+   选中值不在新列表里就退回「全部分组」——否则筛到一个已清空的组会看到永远空表。
+   与 syncStateFilter 同款空池守卫：renderAccounts 会被 5s 轮询用 d.accounts || []
+   调用，一次空快照不能把选中值清掉（分组没有持久化，清了就得重选）。 */
 function syncGroupFilter() {
   const sel = $('accGroupFilter');
   if (!sel) return;
   const groups = [...new Set(lastAccountsList.map(s => s.group).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, 'zh'));
-  if (accGroupFilter && !groups.includes(accGroupFilter)) accGroupFilter = '';
+  if (lastAccountsList.length && accGroupFilter && !groups.includes(accGroupFilter)) accGroupFilter = '';
   setHTML(sel, '<option value="">全部分组</option>' + groups.map(g =>
     '<option value="' + esc(g) + '">' + esc(g) + ' (' +
     lastAccountsList.filter(s => s.group === g).length + ')</option>').join(''));
