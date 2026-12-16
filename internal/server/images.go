@@ -74,9 +74,9 @@ func (h *Handler) firstAllowedGenerationImage() (string, string, bool) {
 const imageAttempts = 3
 
 // imageCostEstimate 出图派发前的积分预估上界（只用于「付得起吗」闸门，不用于报价）。
-// 本仓实测最贵 cn:hunyuan-image-alpha = 5.71/张（global:hy-image-3.5 = 0.27/张），
-// 统一向上取 6，宁可多留一点也不把保留线打穿。
-const imageCostEstimate = 6.0
+// 本仓实测 cn:hunyuan-image-alpha 5.71~7.26/张（按输出 token 浮动，global:hy-image-3.5 = 0.27/张），
+// 统一向上取 7.3，宁可多留一点也不把保留线打穿。
+const imageCostEstimate = 7.3
 
 // imagesGenerations / imagesEdits 共用实现；edit 决定上游路径与入参校验。
 func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
