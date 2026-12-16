@@ -811,10 +811,10 @@ function renderAccounts(list) {
       (s.api_key ? ' <span class="realm-tag">API Key</span>' : '');
     const picked = accSel.has(String(s.uid));
     return '<tr class="' + cls + (picked ? ' sel-on' : '') + '" title="uid: ' + esc(s.uid) + '">' +
+      '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="sel"><input type="checkbox" data-acc-sel="' + esc(s.uid) + '"' +
         (picked ? ' checked' : '') + ' aria-label="选择 ' +
         esc(s.nickname || String(s.uid || '').slice(0, 8)) + '"></td>' +
-      '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
