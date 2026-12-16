@@ -2,10 +2,15 @@ package panel
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +19,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/lionsoul2014/ip2region/binding/golang/xdb"
@@ -288,6 +294,63 @@ func TestFormatRequestIPLocation(t *testing.T) {
 		if got := formatRequestIPLocation(tt.raw); got != tt.want {
 			t.Errorf("format(%q) = %q, want %q", tt.raw, got, tt.want)
 		}
+	}
+}
+
+func TestRequestGeoDownloadTimeouts(t *testing.T) {
+	client := newRequestGeoStore("").client
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr.DialContext == nil {
+		t.Fatal("下载必须使用带地址校验的拨号器")
+	}
+	if tr.TLSHandshakeTimeout != 10*time.Second || tr.ResponseHeaderTimeout != 30*time.Second || client.Timeout != 3*time.Minute {
+		t.Fatalf("下载超时不符：TLS=%v 响应头=%v 总计=%v", tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout, client.Timeout)
+	}
+}
+
+func TestRequestGeoDownloadDiagnostics(t *testing.T) {
+	p := New(Config{APIKey: "k", RequestGeoFile: filepath.Join(t.TempDir(), "ip.xdb")})
+	const source = "https://mirror.example/db?sig=secret-signature"
+	private := checkGeoAddress("tcp", "127.0.0.1:443", nil)
+	failure := errors.New("secret-detail")
+	response := func(code int, n int64, body io.Reader) *http.Response {
+		return &http.Response{StatusCode: code, ContentLength: n, Body: io.NopCloser(body)}
+	}
+	for _, tc := range []struct {
+		want string
+		err  error
+		resp *http.Response
+	}{
+		{"公网地址", &net.OpError{Op: "dial", Err: private}, nil},
+		{"DNS", &net.DNSError{Err: "secret-detail", Name: "mirror.example"}, nil},
+		{"证书", &tls.CertificateVerificationError{Err: failure}, nil},
+		{"超时", context.DeadlineExceeded, nil},
+		{"网络连接", failure, nil},
+		{"HTTP 403", nil, response(403, -1, strings.NewReader("secret-body"))},
+		{"超过 64 MiB", nil, response(200, requestGeoMax+1, http.NoBody)},
+		{"读取中断", nil, response(200, -1, iotest.ErrReader(failure))},
+		{"超时", nil, response(200, -1, iotest.ErrReader(context.DeadlineExceeded))},
+		{"XDB 校验失败", nil, response(200, -1, strings.NewReader("secret-body"))},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			p.geo.client.Transport = fakeRoundTripper(func(*http.Request) (*http.Response, error) {
+				return tc.resp, tc.err
+			})
+			var logs bytes.Buffer
+			body := func() string {
+				defer log.SetOutput(log.Writer())
+				log.SetOutput(&logs)
+				return geoCall(t, p, "POST", source, 502)
+			}()
+			for _, got := range []string{body, logs.String()} {
+				if !strings.Contains(got, tc.want) || strings.Contains(got, "secret-") || strings.Contains(got, "mirror.example") {
+					t.Errorf("期望脱敏分类 %q，得到 %q", tc.want, got)
+				}
+			}
+			if tc.resp != nil && !strings.Contains(logs.String(), fmt.Sprintf("status=%d content_length=%d", tc.resp.StatusCode, tc.resp.ContentLength)) {
+				t.Errorf("缺少下载响应状态或长度：%s", logs.String())
+			}
+		})
 	}
 }
 

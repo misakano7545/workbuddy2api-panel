@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,12 @@ const (
 	requestGeoMax = 64 << 20
 )
 
+var (
+	errGeoNonPublic = errors.New("下载源必须指向公网地址")
+	errGeoTooLarge  = errors.New("IP 库超过 64 MiB")
+	errGeoRead      = errors.New("读取 IP 库失败")
+)
+
 type requestGeoStore struct {
 	path    string
 	client  *http.Client
@@ -33,10 +41,15 @@ type requestGeoStore struct {
 }
 
 func newRequestGeoStore(path string) *requestGeoStore {
-	dialer := &net.Dialer{Control: checkGeoAddress}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: checkGeoAddress}
 	g := &requestGeoStore{path: path, client: &http.Client{
-		Timeout:       3 * time.Minute,
-		Transport:     &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true},
+		Timeout: 3 * time.Minute,
+		Transport: &http.Transport{
+			DialContext:           dialer.DialContext,
+			DisableKeepAlives:     true,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	if path == "" {
@@ -64,12 +77,11 @@ func checkGeoAddress(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	ip := dst.Addr().Unmap()
-	denied := errors.New("下载源必须指向公网地址")
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" {
-		return denied
+		return errGeoNonPublic
 	}
 	if ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip) {
-		return denied
+		return errGeoNonPublic
 	}
 	for _, block := range []string{
 		"0.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32", "192.0.0.0/24",
@@ -78,7 +90,7 @@ func checkGeoAddress(_, address string, _ syscall.RawConn) error {
 		"2002::/16", "3fff::/20",
 	} {
 		if netip.MustParsePrefix(block).Contains(ip) {
-			return denied
+			return errGeoNonPublic
 		}
 	}
 	return nil
@@ -87,10 +99,10 @@ func checkGeoAddress(_, address string, _ syscall.RawConn) error {
 func readRequestGeo(r io.Reader) ([]byte, *requestGeoResolver, error) {
 	data, err := io.ReadAll(io.LimitReader(r, requestGeoMax+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("读取 IP 库失败：%w", err)
+		return nil, nil, fmt.Errorf("%w：%w", errGeoRead, err)
 	}
 	if len(data) > requestGeoMax {
-		return nil, nil, errors.New("IP 库超过 64 MiB")
+		return nil, nil, errGeoTooLarge
 	}
 	resolver, err := newRequestGeoResolver(data)
 	return data, resolver, err
@@ -129,6 +141,41 @@ func (g *requestGeoStore) change(w http.ResponseWriter, r *http.Request) {
 	g.status(w, r)
 }
 
+// 原始错误即使解包也可能含签名链接或上游响应头，只输出固定分类和数字。
+func rejectGeoDownload(w http.ResponseWriter, resp *http.Response, err error) bool {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var netErr net.Error
+	var reason string
+	switch {
+	case errors.Is(err, errGeoNonPublic):
+		reason = errGeoNonPublic.Error()
+	case errors.As(err, &dns):
+		reason = "下载源 DNS 解析失败，请检查域名"
+	case errors.As(err, &cert):
+		reason = "下载源 TLS 证书校验失败"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		reason = "下载超时，请稍后重试或更换下载源"
+	case resp == nil:
+		reason = "无法连接下载源，请检查网络连接"
+	case resp.StatusCode != http.StatusOK:
+		reason = fmt.Sprintf("下载源返回 HTTP %d，请使用直接返回 200 的 XDB 链接", resp.StatusCode)
+	case resp.ContentLength > requestGeoMax || errors.Is(err, errGeoTooLarge):
+		reason = errGeoTooLarge.Error()
+	case errors.Is(err, errGeoRead):
+		reason = "下载内容读取中断，请重试"
+	default:
+		reason = "XDB 校验失败，请检查是否为完整的 ip2region IPv4 数据库"
+	}
+	if resp == nil {
+		log.Printf("离线 IP 库下载失败：%s", reason)
+	} else {
+		log.Printf("离线 IP 库下载失败：%s status=%d content_length=%d", reason, resp.StatusCode, resp.ContentLength)
+	}
+	writeErr(w, http.StatusBadGateway, reason)
+	return false
+}
+
 func (g *requestGeoStore) install(w http.ResponseWriter, r *http.Request) bool {
 	var in struct {
 		URL *string `json:"url"`
@@ -149,19 +196,15 @@ func (g *requestGeoStore) install(w http.ResponseWriter, r *http.Request) bool {
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
-		// url.Error 含完整地址，签名链接不能进入日志或响应。
-		writeErr(w, http.StatusBadGateway, "下载失败，请检查公网地址、证书和网络连接")
-		return false
+		return rejectGeoDownload(w, nil, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > requestGeoMax {
-		writeErr(w, http.StatusBadGateway, "需要直接返回 200 的 XDB 文件，最大 64 MiB，不支持跳转")
-		return false
+		return rejectGeoDownload(w, resp, nil)
 	}
 	data, resolver, err := readRequestGeo(resp.Body)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "下载内容无效，请检查文件是否为完整的 ip2region IPv4 XDB（最大 64 MiB）")
-		return false
+		return rejectGeoDownload(w, resp, err)
 	}
 	if err = os.MkdirAll(filepath.Dir(g.path), 0o700); err == nil {
 		err = safefile.Write(g.path, data, 0o600)
