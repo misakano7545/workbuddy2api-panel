@@ -2504,6 +2504,9 @@ const CFG_MAP = {
   keep_recent_rounds: ['prompt', 'keep_recent_rounds'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   sanitize_brand_scope: ['features', 'sanitize_brand_scope'],
+  redact_enabled: ['features', 'redact_enabled'],
+  redact_words: ['features', 'redact_words'],
+  redact_allow: ['features', 'redact_allow'],
   embeddings_enabled: ['features', 'embeddings_enabled'],
   three_d_enabled: ['features', 'three_d_enabled'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
@@ -2631,6 +2634,8 @@ function collectConfig() {
       else if (name === 'quota_scan_models') v = raw.split(/[,，\s]+/).filter(Boolean);
       // 入站 IP 黑名单（issue #244）：同上，空串 = 发空数组（清空黑名单，不是「没改」）。
       else if (name === 'ip_blacklist') v = raw.split(/[,，\s]+/).filter(Boolean);
+      // 出站双向脱敏词表（issue #378）：逗号/中文逗号/换行分隔，空串 = 显式清空。
+      else if (name === 'redact_words' || name === 'redact_allow') v = raw.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
       // 模型映射（issue #30）："客户端名=真实名" 条目数组，同列表语义；空数组照发 = 清空。
       else if (name === 'models_aliases') v = raw.split(/[,，]+/).map(s => s.trim()).filter(Boolean);
       // 覆盖型字段空串照发（见 CLEARABLE_CFG）；其余空 = 不下发。

@@ -291,6 +291,7 @@ func main() {
 	up.ProxyPool = proxies
 	up.SanitizeFingerprints.Store(cfg.Features.SanitizeBlacklistFingerprints)
 	up.SanitizeBrandScope.Store(cfg.Features.SanitizeBrandScope)
+	upstream.SetRedact(cfg.Features.RedactEnabled, cfg.Features.RedactWords, cfg.Features.RedactAllow)
 	up.KeepRecentRounds.Store(int64(cfg.Prompt.KeepRecentRounds))
 	// 思考档位策略（thinking 节）：启动装载，面板保存配置时经 saveConfig 热更新。
 	up.SetEffortPolicy(effortPolicyOf(cfg))
@@ -312,6 +313,9 @@ func main() {
 		} else {
 			log.Printf("指纹脱敏已启用；品牌词规则作用于所有消息角色（features.sanitize_brand_scope=all）")
 		}
+	}
+	if cfg.Features.RedactEnabled {
+		log.Printf("出站 prompt 双向脱敏已启用（features.redact_enabled）：自定义脱敏词 %d 个（原值只在内存中）", len(cfg.Features.RedactWords))
 	}
 	// 出站 UA 与归属头（issue #42 + 上游同步）：
 	// UserAgent 非空则完全覆盖；ClientVersion/CliVersion 缺省对齐官方形态；
@@ -1200,6 +1204,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		up.ProxyPool.SetExitLookup(newCfg.Features.ProxyExitLookup)
 	}
 	up.SanitizeBrandScope.Store(newCfg.Features.SanitizeBrandScope)
+	upstream.SetRedact(newCfg.Features.RedactEnabled, newCfg.Features.RedactWords, newCfg.Features.RedactAllow)
 	up.KeepRecentRounds.Store(int64(newCfg.Prompt.KeepRecentRounds))
 	// 3D 临时凭证热生效：面板保存后整体替换手工凭证表（内容不进日志）。
 	// 自动签发开关（three_d_auto_token）只在启动时装配，面板改了它要重启才生效。

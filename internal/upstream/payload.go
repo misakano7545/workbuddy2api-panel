@@ -242,6 +242,9 @@ func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][
 			obj["prompt_cache_key"] = key
 		}
 	}
+	// 出站双向脱敏（issue #378）：messages 里的敏感值换成占位符（回复侧再由
+	// StreamHint / Aggregate 换回原值）；未开启时零改写。
+	maskOutboundMessages(obj)
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return src, requested, effort

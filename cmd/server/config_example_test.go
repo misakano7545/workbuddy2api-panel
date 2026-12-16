@@ -34,6 +34,11 @@ func TestConfigExampleIsValid(t *testing.T) {
 	if !c.Features.SanitizeBlacklistFingerprints {
 		t.Error("features.sanitize_blacklist_fingerprints 示例值应为 true")
 	}
+	// features.redact_enabled（issue #378）：默认关闭，示例必须可见（键缺失时无法与零值区分）。
+	if c.Features.RedactEnabled || !strings.Contains(string(raw), `"redact_enabled"`) ||
+		!strings.Contains(string(raw), `"redact_words"`) || !strings.Contains(string(raw), `"redact_allow"`) {
+		t.Error("features.redact_enabled / redact_words / redact_allow 示例应存在且默认关闭")
+	}
 	if c.Pool.ModelFallback == nil {
 		t.Error("pool.model_fallback 示例应存在（空对象即可），否则用户不知道有这张表")
 	}

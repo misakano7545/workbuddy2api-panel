@@ -349,6 +349,8 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 			message["tool_calls"] = calls
 		}
 	}
+	// 出站脱敏的占位符在回复侧换回原值（issue #378）
+	restoreAggregateMessage(message)
 	resp := map[string]any{
 		"id":      id,
 		"object":  "chat.completion",
@@ -944,6 +946,11 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 	//   - toolFinishSent：是否已发出过 finish_reason: tool_calls（供流尾兜底）；
 	//   - finishSeen：本流是否已向客户端写出过任一终态帧（finish_reason 非空）。
 	repair := o.markup
+	// 出站脱敏的占位符还原（issue #378）：进程内从未开启过脱敏时 rst 为 nil，零开销
+	var rst *streamRestore
+	if redactActiveFlag.Load() {
+		rst = newStreamRestore()
+	}
 	synthIdx := 0
 	maxToolIdx := -1
 	toolFinishSent := false
@@ -966,6 +973,9 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 	// 已用过的最大 tool_call index（供标记修复接续编号）。
 	// fallback 是规范化失败时的兜底原文（与修复前「marshal 失败即原样透传」一致）。
 	writeChunk := func(obj map[string]any, fallback string) error {
+		if rst != nil {
+			rst.apply(obj)
+		}
 		// 模型名回显覆写（issue #30）：别名请求时把帧的 model 换回客户端原发名，
 		// 严格校验「响应 model == 请求 model」的客户端不会当场报错。echoModel 空 =
 		// 零改动（未映射请求的常态路径）。
@@ -1375,6 +1385,14 @@ readLoop:
 			return &HeadVetoError{}
 		}
 		_ = writeRaw(`{"error":{"message":"empty upstream stream","type":"upstream_error","code":"upstream_parse"}}`)
+	}
+	// 占位符碎片兜底：流结束时仍没凑成完整占位符的尾巴也要吐出去（绝不吞字节）
+	if rst != nil {
+		for _, frame := range rst.drain() {
+			if werr := writeChunk(frame, ""); werr != nil {
+				return werr
+			}
+		}
 	}
 	// 保证恰好写一个 [DONE]（上游漏发时兜底补上）。
 	if _, err := io.WriteString(w, "data: [DONE]\n\n"); err != nil {
