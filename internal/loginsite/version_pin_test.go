@@ -6,18 +6,18 @@ import "testing"
 // 不引用常量自身（TestEndpointHeaders 的 wantUA 是从常量拼的，常量写错它也跟着错，
 // 抓不出漂移）。
 //
-// 依据 2026-12-02 本机国际版 5.12.4 分发包与真机抓包：
-//   - resources/install-manifest.json  appVersion = 5.12.4
-//   - resources/app.asar.unpacked/cli/product.json genieVersion = 5.12.4
+// 依据 2026-12-16 本机国际版 5.12.5 分发包与动态抓包：
+//   - resources/install-manifest.json  appVersion = 5.12.5
+//   - resources/app.asar.unpacked/cli/product.json genieVersion = 5.12.5
 //   - 真机 /v2/plugin/auth/token/refresh RPC UA =
-//     `workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0`
-//   - 真机 /v2/report / JSON 里 ideVersion=5.12.4、extVersion=5.12.4
+//     `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`
+//   - 真机 /v2/report / JSON 里 ideVersion=5.12.5、extVersion=5.12.5
 //
 // 国内侧 2026-12-16 按 5.13.1 分发包重采：5.13.1 / CLI 2.185.0。
 func TestVersionConstantsPinShippedDistro(t *testing.T) {
 	cases := []struct{ name, got, want string }{
 		{"ClientVersionWorkBuddyCN", ClientVersionWorkBuddyCN, "5.13.1"},
-		{"ClientVersionWorkBuddyGL", ClientVersionWorkBuddyGL, "5.12.4"},
+		{"ClientVersionWorkBuddyGL", ClientVersionWorkBuddyGL, "5.12.5"},
 		{"ClientVersionBuiltinCLICN", ClientVersionBuiltinCLICN, "2.185.0"},
 		{"ClientVersionBuiltinCLIGL", ClientVersionBuiltinCLIGL, "2.181.0"},
 	}
@@ -32,7 +32,7 @@ func TestVersionConstantsPinShippedDistro(t *testing.T) {
 func TestSiteUserAgentLiteral(t *testing.T) {
 	const (
 		cnUA = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
-		glUA = "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"
+		glUA = "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"
 	)
 	for _, c := range []struct {
 		site Site
@@ -56,8 +56,8 @@ func TestAuthURLVersionLiteral(t *testing.T) {
 		want string
 	}{
 		{For(SiteCN), "5.13.1"},
-		{For(SiteIntl), "5.12.4"},
-		{For(SiteWorkBuddy), "5.12.4"},
+		{For(SiteIntl), "5.12.5"},
+		{For(SiteWorkBuddy), "5.12.5"},
 	} {
 		got := DecorateAuthURL(base, c.site, "", "")
 		if !containsParam(t, got, "version", c.want) {

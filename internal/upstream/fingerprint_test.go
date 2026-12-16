@@ -33,7 +33,7 @@ const v3ProbeUACNForTest = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
 // 2026-10-30 双版本真机抓包（chat 链 /v2/chat/completions）：
 //
 //	CN 5.13.1    → WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
-//	global 5.12.4 → WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0
+//	global 5.12.5 → WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0
 //
 // 关键：首段永远是驼峰 `WorkBuddy`——官方 chat 走 OpenAI SDK 的 buildUserAgent，
 // 首段取 productName 原样，第二段才是打包期改写的 slug。曾把 global 首段也写成
@@ -45,7 +45,7 @@ func TestUARealmBrand(t *testing.T) {
 	if got, want := c.userAgent(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
 		t.Errorf("CN UA=%q want %q", got, want)
 	}
-	if got, want := c.userAgent(globalAuth()), "WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"; got != want {
+	if got, want := c.userAgent(globalAuth()), "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
 		t.Errorf("global UA=%q want %q", got, want)
 	}
 	// 显式配置仍然赢（用户自定义品牌/版本）。
@@ -58,10 +58,10 @@ func TestUARealmBrand(t *testing.T) {
 
 // TestV3ProbeUAOfficial 目录探测 UA 必须是官方真实形态，不能是 CodeBuddy 家族。
 //
-// 2026-12-16 CN 5.13.1 动态抓包：/v3/config 已是三段 RPC UA；global 5.12.4 仍两段：
+// 2026-12-16 CN 5.13.1 与 GL 5.12.5 动态抓包：/v3/config 均为三段 RPC UA：
 //
 //	CN 5.13.1    → WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
-//	global 5.12.4 → WorkBuddy/5.12.4 CLI/2.181.0
+//	global 5.12.5 → workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0
 //
 // 更早的 `CodeBuddyIDE/4.12.0 CodeBuddy/4.12.0` /
 // `CLI/2.63.2 CodeBuddy/2.63.2` 两个串在 WorkBuddy 分发包里根本不存在。
@@ -72,7 +72,7 @@ func TestV3ProbeUAOfficial(t *testing.T) {
 	if got, want := c.v3ProbeUA(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
 		t.Errorf("CN v3ProbeUA=%q want %q", got, want)
 	}
-	if got, want := c.v3ProbeUA(globalAuth()), "WorkBuddy/5.12.4 CLI/2.181.0"; got != want {
+	if got, want := c.v3ProbeUA(globalAuth()), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
 		t.Errorf("global v3ProbeUA=%q want %q", got, want)
 	}
 	// 第二路与主路同串（真机只有这一种形态；双路只为沿用 global 的并集调用链）。
@@ -258,7 +258,7 @@ func TestDesktopReportFingerprintPerRealm(t *testing.T) {
 		{"CN", &auth.Auth{UID: "u-c", AccessToken: "at", Nickname: "cn"},
 			"5.13.1", "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b", 1796898248490, true},
 		{"global", globalAuth(),
-			"5.12.4", "59e2205b2b3942b3578cea867a676a1032508380", 1796726880106, false},
+			"5.12.5", "fa32a818e8923b79bf4e17240ef9391f9ed128cb", 1797266420316, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,11 +296,11 @@ func TestDesktopUAPerRealm(t *testing.T) {
 	if got, want := desktopUAFor(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
 		t.Errorf("CN desktop UA=%q want %q", got, want)
 	}
-	if got, want := desktopUAFor(globalAuth()), "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"; got != want {
+	if got, want := desktopUAFor(globalAuth()), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
 		t.Errorf("global desktop UA=%q want %q", got, want)
 	}
 	// RPC 层 UA 与 desktop 同形（首段即品牌 slug），chat 层则由 userAgent 覆盖。
-	if got, want := (&Client{}).rpcUAFor(globalAuth()), "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"; got != want {
+	if got, want := (&Client{}).rpcUAFor(globalAuth()), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
 		t.Errorf("global rpc UA=%q want %q", got, want)
 	}
 	if got, want := (&Client{}).rpcUAFor(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {

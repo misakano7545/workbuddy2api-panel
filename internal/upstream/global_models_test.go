@@ -96,8 +96,8 @@ func TestGlobalCatalogProbesDesktopUA(t *testing.T) {
 		seen = append(seen, ua)
 	}
 	seenMu.Unlock()
-	if len(seen) != 2 {
-		t.Errorf("v3/config 应探 2 种官方 UA 形态，实际 %d 种: %v", len(seen), seen)
+	if len(seen) != 3 {
+		t.Errorf("v3/config 应探 3 种官方 UA 形态（RPC / 旧两段 CLI / 桌面，2026-12-16 GL 5.12.5 后），实际 %d 种: %v", len(seen), seen)
 	}
 }
 

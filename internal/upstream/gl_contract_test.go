@@ -12,9 +12,8 @@
 // 抓包环境：WorkBuddy AI 5.9.4（CLI 2.165.0），个人号，www.workbuddy.ai。
 // 取每条路径全部样本的交集；连接层/传输层头与 CN 侧同规则剔除。
 //
-// 版本段头集口径在 2026-12-02 按本机 5.12.4 分发包重采（UAs / X-IDE-Version /
-// X-Client-* 三项），头**集合**仍沿用上面那轮交集——5.12.4 实测只在这三项上
-// 变值，没多也没少头（339 条首方 flow 逐头比对）。
+// 版本段头集口径在 2026-12-16 按本机 5.12.5 动态抓包重采：版本段 5.12.5；/v3/config
+// 改为三段 RPC UA 并带 X-Requested-With（旧 5.12.4 为两段且无该头）。
 package upstream
 
 import (
@@ -59,12 +58,12 @@ var glGoldenCases = []cnGolden{
 		},
 		values: map[string]string{
 			"accept":              "application/json",
-			"user-agent":          "WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0",
+			"user-agent":          "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
 			"x-private-data":      "true",
 			"x-domain":            "www.workbuddy.ai",
 			"x-ide-name":          "WorkBuddy",
 			"x-ide-type":          "WorkBuddy",
-			"x-ide-version":       "5.12.4",
+			"x-ide-version":       "5.12.5",
 			"x-product":           "SaaS",
 			"x-agent-intent":      "craft",
 			"x-agent-purpose":     "conversation",
@@ -72,7 +71,7 @@ var glGoldenCases = []cnGolden{
 			"x-agent-type":        "main",
 			"x-requested-with":    "XMLHttpRequest",
 			"x-codebuddy-request": "1",
-			"x-client-version":    "5.12.4",
+			"x-client-version":    "5.12.5",
 			"x-client-platform":   "windows",
 			"x-client-product":    "workbuddy-ai",
 		},
@@ -89,9 +88,9 @@ var glGoldenCases = []cnGolden{
 		},
 		values: map[string]string{
 			"accept":            "application/json, text/plain, */*",
-			"user-agent":        "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0",
+			"user-agent":        "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.12.4",
+			"x-client-version":  "5.12.5",
 			"x-client-platform": "windows",
 			"x-client-product":  "workbuddy-ai",
 		},
@@ -109,31 +108,32 @@ var glGoldenCases = []cnGolden{
 			"x-client-platform", "x-client-product", "x-client-version",
 		},
 		values: map[string]string{
-			"user-agent":        "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0",
+			"user-agent":        "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.12.4",
+			"x-client-version":  "5.12.5",
 			"x-client-platform": "windows",
 			"x-client-product":  "workbuddy-ai",
 		},
 		absent: []string{"origin", "referer", "x-codebuddy-request", "x-requested-with"},
 	},
 	{
-		// 真机 /v3/config：两段单品牌，恒不带 x-codebuddy-request。
-		// XRW：RPC 层不打此头（见 headers.go CommonHeaders 注释）。
+		// 真机 /v3/config（2026-12-16 GL 5.12.5 动态抓包）：三段 RPC UA，带 X-Requested-With。
 		path: "/v3/config",
 		headers: []string{
 			"accept", "authorization", "user-agent", "x-domain",
 			"x-product", "x-request-id", "x-user-id",
 			"x-client-platform", "x-client-product", "x-client-version",
+			"x-requested-with",
 		},
 		values: map[string]string{
 			"accept":            "application/json, text/plain, */*",
-			"user-agent":        "WorkBuddy/5.12.4 CLI/2.181.0",
+			"user-agent":        "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
 			"x-domain":          "www.workbuddy.ai",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.12.4",
+			"x-client-version":  "5.12.5",
 			"x-client-platform": "windows",
 			"x-client-product":  "workbuddy-ai",
+			"x-requested-with":  "XMLHttpRequest",
 		},
 		absent: []string{"origin", "referer", "accept-language", "x-codebuddy-request"},
 	},

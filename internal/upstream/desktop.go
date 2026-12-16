@@ -50,7 +50,7 @@ const (
 	// 且 commit/releaseDate 是打包期常量、无法从版本号推导：
 	//
 	//	CN 5.13.1    ideVersion 5.13.1 commit 61cd03a9… releaseDate 1796898248490
-	//	global 5.12.4 ideVersion 5.12.4 commit 59e2205b… releaseDate 1796726880106
+	//	global 5.12.5 ideVersion 5.12.5 commit fa32a818… releaseDate 1797266420316
 	//
 	// CN 三元组 2026-12-16 按本机 5.13.1 分发包与 /v2/report 真机 body 双证：
 	//   genieVersion = 5.13.1
@@ -65,16 +65,14 @@ const (
 	desktopVersionCN         = "5.13.1"
 	desktopCommitCN          = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
 	desktopReleaseDateCN     = int64(1796898248490)
-	// global 三元组 2026-12-12 按本机国际版 5.12.4 分发包**静态**重采
-	// （来源同 CN：cli/product.json 的 genieVersion / commit / date）：
-	//   ideVersion  = 5.12.4
-	//   commit      = 59e2205b2b3942b3578cea867a676a1032508380
-	//   releaseDate = 2026-12-08T10:48:00.106Z → 1796726880106
-	// 上一组（5.12.4 之前的 5.11.7：525fde10… / 1795618165629）来自 2026-12-02 真机
-	// /v2/report body 实采；新值只有静态证据，尚未抓到 5.12.4 自己的包上报。
-	desktopVersionGlobal     = "5.12.4"
-	desktopCommitGlobal      = "59e2205b2b3942b3578cea867a676a1032508380"
-	desktopReleaseDateGlobal = int64(1796726880106)
+	// global 三元组 2026-12-16 按本机国际版 5.12.5 分发包与 /v2/report 真机 body 双证：
+	//   ideVersion  = 5.12.5
+	//   commit      = fa32a818e8923b79bf4e17240ef9391f9ed128cb
+	//   releaseDate = 2026-12-14T16:40:20.316Z → 1797266420316
+	// 动态抓包上报体里 ideVersion/extVersion=5.12.5、commit/releaseDate 即上值。
+	desktopVersionGlobal     = "5.12.5"
+	desktopCommitGlobal      = "fa32a818e8923b79bf4e17240ef9391f9ed128cb"
+	desktopReleaseDateGlobal = int64(1797266420316)
 )
 
 // desktopBase 桌面端 /v2/report 与 user-asset 走 chatBase（copilot.tencent.com）。
@@ -82,9 +80,8 @@ func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
 
 // desktopUAFor 桌面端 UA：两段品牌一致（与业务链路同源，都是 SDK 的 buildUserAgent）。
 // CN 5.13.1 → `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`；
-// global 5.12.4 → `workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0`
-// （global 版本段 2026-12-12 按本机 5.12.4 分发包静态重采；形态仍沿 2026-12-02
-// 真机 /v2/report 与 /v2/plugin/auth/token/refresh 实测的两段同品牌）。
+// global 5.12.5 → `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`
+// （global 版本段 2026-12-16 按本机 5.12.5 分发包静态重采，/v2/report 真机 body 双证）。
 func desktopUAFor(a *auth.Auth) string {
 	ver, _, _ := desktopTriple(a)
 	brand := uaBrandFor(a)

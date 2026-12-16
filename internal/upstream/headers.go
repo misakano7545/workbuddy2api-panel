@@ -22,23 +22,26 @@ const (
 	// （genieVersion）+ cli/package.json（内置 @genie/agent-cli 版本，即 UA 的 CLI 段）。
 	//
 	//	国内版 WorkBuddy      5.13.1 / CLI 2.185.0（endpoint www.workbuddy.cn）
-	//	国际版 WorkBuddy AI   5.12.4 / CLI 2.181.0（endpoint www.workbuddy.ai）
+	//	国际版 WorkBuddy AI   5.12.5 / CLI 2.181.0（endpoint www.workbuddy.ai）
 	//
 	// 国内版 5.13.1 证据（2026-12-16 拆本机 C:/Program Files/WorkBuddy/versions/5.13.1）：
 	//   install-manifest appVersion = 5.13.1；cli/product.json genieVersion = 5.13.1
 	//   （commit 61cd03a9…、date 2026-12-10T10:24:08.490Z）；cli/package.json
 	//   @genie/agent-cli = 2.185.0；动态抓包实测 UA 为 `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`。
 	//
-	// 国际版 5.12.4 静态证据（2026-12-12 拆本机 D:/software/WorkBuddyAI/versions/5.12.4）：
-	//   install-manifest appVersion = 5.12.4；cli/product.json genieVersion = 5.12.4
-	//   （commit 59e2205b…、date 2026-12-08T10:48:00.106Z、applicationName workbuddy-ai、
+	// 国际版 5.12.5 静态证据（2026-12-16 拆本机 D:/software/WorkBuddyAI/versions/5.12.5）：
+	//   install-manifest appVersion = 5.12.5；cli/product.json genieVersion = 5.12.5
+	//   （commit fa32a818…、date 2026-12-14T16:40:20.316Z、applicationName workbuddy-ai、
 	//   endpoint www.workbuddy.ai）；cli/package.json @genie/agent-cli = 2.181.0；
-	//   WorkBuddyAI-app.exe 的 FileVersion/ProductVersion 同为 5.12.4。
-	// 下面这组**形态**（谁带 CLI 段、哪段用 slug）来自 2026-12-02 真机 5.11.7 抓包，
-	// 本次只换版本号，形态不变：
+	//   WorkBuddyAI-app.exe 的 FileVersion/ProductVersion 同为 5.12.5。
+	//   动态抓包（2026-12-16，GL 5.12.5）：/v3/config 也发三段 RPC UA
+	//   `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0` 并带 X-Requested-With；
+	//   签到族 UA 为浏览器全串 `... WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/...`。
+	// 形态（谁带 CLI 段、哪段用 slug）：2026-12-02 真机 5.11.7 抓包定下 chat/RPC，
+	// 2026-12-16 GL 5.12.5 动态抓包确认 /v3/config 也改走 RPC 三段式（并带 XRW）：
 	//   - chat UA     = `WorkBuddy/<ver> workbuddy-ai/<ver> CLI/<cli>`
 	//   - RPC UA      = `workbuddy-ai/<ver> workbuddy-ai/<ver> CLI/<cli>`
-	//   - /v3/config  = `WorkBuddy/<ver> CLI/<cli>`
+	//   - /v3/config  = RPC UA（同上）
 	//   - X-IDE-Version / X-Client-Version / X-Client-Product = <ver> / <ver> / workbuddy-ai
 	// 依据：X-Client-* 的 product 段在客户端取 product config 的 applicationName
 	// （setClientIdentitySource 的 getProduct），X-Client-Version 取 electron app version。
@@ -53,9 +56,9 @@ const (
 	// 能产，网关没有等价来源，账号配了 device_token 时才由 injectDeviceToken 带上。
 	// 抓包证据与结论见 docs/issue-257-client-identity.md。
 	defaultClientVersionCN     = "5.13.1"
-	defaultClientVersionGlobal = "5.12.4"
+	defaultClientVersionGlobal = "5.12.5"
 	// defaultCliVersion* 出站 UA 中 `CLI/<ver>` 段版本 = 各分发包内置的 @genie/agent-cli，
-	// **随包走、不是一个全局值**：CN 5.13.1 带 2.185.0，GL 5.12.4 带 2.181.0。
+	// **随包走、不是一个全局值**：CN 5.13.1 带 2.185.0，GL 5.12.5 带 2.181.0。
 	// config upstream.cli_version 可覆盖。
 	defaultCliVersionCN     = "2.185.0"
 	defaultCliVersionGlobal = "2.181.0"
@@ -91,7 +94,7 @@ func originRefererFor(a *auth.Auth) string {
 }
 
 // clientVersion 生效的 WorkBuddy 客户端版本：Client.ClientVersion 非空则取之，
-// 否则按 realm 取内置默认（CN 5.13.1 / global 5.12.4）。
+// 否则按 realm 取内置默认（CN 5.13.1 / global 5.12.5）。
 func (c *Client) clientVersion(a *auth.Auth) string {
 	if c != nil && c.ClientVersion != "" {
 		return c.ClientVersion
@@ -125,8 +128,8 @@ func (c *Client) cliVersion(a *auth.Auth) string {
 //
 // 旧口径是「国际版不发这三头」，理由是「国际版停在 5.9.4，app.asar 里没有
 // proxy-env2 的 registerOutboundHeaderProvider」。那条理由建立在**版本**上而不是
-// realm 上，国际版升到 5.12.4 后前提消失。2026-12-02 本机国际版 5.12.4 真机抓包
-// （339 条首方 flow）实测：280 条带 X-Client-*，取值恒为 `5.12.4 / windows /
+// realm 上，国际版升到 5.12.5 后前提消失。2026-12-02 本机国际版抓包（当时 5.12.4）
+// （339 条首方 flow）实测：280 条带 X-Client-*，取值恒为 `<ver> / windows /
 // workbuddy-ai`，覆盖 chat、/v3/config、/v2/report、refresh、billing、portal 等
 // 全部 origin——与国内版 5.11.3 的「按 origin 注入」行为一致。
 //
@@ -229,21 +232,20 @@ func (c *Client) defaultWorkBuddyUA() string {
 
 // v3ProbeUA /v3/config 目录探测的官方 UA（真机实测形态）。
 //
-// 2026-12-16 CN 5.13.1 动态抓包：/v3/config 改为 RPC 层三段式
-// `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`（同时带 X-Requested-With），
-// 与此前的两段式不同。global 5.12.4 未重抓，仍沿两段（v3ProbeUALite）。
+// 2026-12-16 CN 5.13.1 与 GL 5.12.5 动态抓包：/v3/config 均改为 RPC 层三段式
+// （CN `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`；
+//  GL `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`），并带 X-Requested-With。
 //
 // 历史反例（保留警示）：更早的 `CodeBuddyIDE/4.12.0 CodeBuddy/4.12.0` 与
 // `CLI/2.63.2 CodeBuddy/2.63.2` 是从旧版 IDE 客户端抄的，WorkBuddy 分发包里
 // 根本不存在这两个串，属于最显眼的非官方指纹。
 func (c *Client) v3ProbeUA(a *auth.Auth) string {
-	if a == nil || !a.IsGlobal() {
-		return c.defaultWorkBuddyUAFor(a)
-	}
-	return c.v3ProbeUALite(a)
+	ver := c.clientVersion(a)
+	brand := uaBrandFor(a)
+	return brand + "/" + ver + " " + brand + "/" + ver + " CLI/" + c.cliVersion(a)
 }
 
-// v3ProbeUALite /v3/config 第二路探测 UA：单品牌两段式（global 现状）。
+// v3ProbeUALite /v3/config 第二路探测 UA：单品牌两段式（旧形态，保留作多路探测）。
 //
 // 保留双路探测只是为了让 global 的既有「取并集」调用链零改动（两路同串时并集
 // 退化为重复请求，无害）。**不要**据此认为存在「按 UA 分族的第三族模型」：
@@ -313,17 +315,21 @@ func isCheckinPath(p string) bool {
 //
 // 5.12.0 起客户端只给这两条路径换 UA：`resolveCheckinClientUserAgent` 按版本门限
 // （≥5.12.0）取 `app.userAgentFallback`（Chromium + WorkBuddy/<ver> + Chrome/Electron），
-// 其余 billing 调用仍是 axios 实例。2026-12-16 CN 5.13.1 动态抓包实测（checkin-activity-status）：
+// 其余 billing 调用仍是 axios 实例。2026-12-16 动态抓包实测（checkin-activity-status）：
 //
-//	Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.13.1 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36
-//
-// 只动 CN：global 签到没有该分发包的实测支撑。
+//	CN: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.13.1 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36
+//	GL: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36
 func (c *Client) checkinUA(a *auth.Auth) string {
-	if c == nil || c.globalOn(a) || c.attributionClientName() == "SaaS" {
+	if c == nil || c.attributionClientName() == "SaaS" {
 		return ""
 	}
-	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/" +
-		c.clientVersion(a) + " Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
+	ver := c.clientVersion(a)
+	const suffix = " Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
+	const head = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+	if c.globalOn(a) {
+		return head + "WorkBuddyAI/" + ver + " workbuddy-ai/" + ver + suffix
+	}
+	return head + "WorkBuddy/" + ver + suffix
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
@@ -351,7 +357,7 @@ func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 
 // sessionTraceID 按「账号 + 网关粘性会话键」派生 32 hex 的链路 trace。
 //
-// 真机的 X-Trace-ID / X-B3-TraceId 是**会话级常量**（2026-12-02 国际版 5.12.4 抓包，
+// 真机的 X-Trace-ID / X-B3-TraceId 是**会话级常量**（2026-12-02 国际版抓包，
 // 11 条 chat flow 跨 2 个会话：同会话内 trace 与 parent span 恒定、span 逐次变化），
 // 而不是每请求一换。网关此前每次出站都新造 trace，同一条用户链路在上游被拆成 N 条
 // 互不相干的链路——这是比格式更明显的自造痕迹。
@@ -787,7 +793,7 @@ func (c *Client) injectConversationHeaders(req *http.Request, uid string, meta C
 	// 的 32 hex，而 X-Conversation-Request-ID 是另一条时间有序 ID（01a160b2…），
 	// 二者从无相等。入站透传值仍优先（客户端自己给了就尊重）。
 	//
-	// 2026-12-02 国际版 5.12.4 抓包（11 条 chat flow，跨 2 个会话）修正了「每请求随机」：
+	// 2026-12-02 国际版抓包（11 条 chat flow，跨 2 个会话）修正了「每请求随机」：
 	// **trace 与 parent span 都是会话级常量，只有 span 每次调用新值**——
 	//	会话 A（acp 01a235f1…）3 条：trace 792fb0e4… parent 1ec956eb… span 各不相同
 	//	会话 B（acp 01a235fa…）8 条：trace 2cf4824d… parent 88cdb0bc… span 各不相同
@@ -1042,8 +1048,18 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 	// X-Request-ID：5.9.3 真机 billing 族必带（checkin 23 条、resource-summary 等全部有）。
 	// 值为纯随机 32 hex（无时间前缀）。
 	req.Header.Set("X-Request-ID", session.NewTraceID())
-	// X-CodeBuddy-Request / Accept-Language：客户端 billing 族**都不发**，故不注入。
-	//（旧实现两个都发，是多出来的形态。）
+	// X-CodeBuddy-Request：billing 族**不发**。Accept-Language 只在
+	// get-user-resource-{summary,paid-packages,free-packages} 三条上出现（2026-12-16
+	// CN/GL 5.13.1/5.12.5 动态抓包：CN zh、GL en）；其余 billing 路径不发。
+	if p := req.URL.Path; strings.HasSuffix(p, "/billing/meter/get-user-resource-summary") ||
+		strings.HasSuffix(p, "/billing/meter/get-user-resource-paid-packages") ||
+		strings.HasSuffix(p, "/billing/meter/get-user-resource-free-packages") {
+		lang := "zh"
+		if c != nil && c.globalOn(a) {
+			lang = "en"
+		}
+		req.Header.Set("Accept-Language", lang)
+	}
 	if c != nil && c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	} else if ua := c.checkinUA(a); ua != "" && isCheckinPath(req.URL.Path) {
