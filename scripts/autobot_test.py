@@ -38,6 +38,7 @@ def main():
     print("OK: 预算用尽后停止开仓，已有报告照常交付")
     test_shard_lands_its_own_reports()
     test_apply_patch_multifile()
+    test_withdrawn_task_gate()
 
 
 def test_shard_lands_its_own_reports():
@@ -95,6 +96,18 @@ def test_apply_patch_multifile():
     for name in ("a.go", "b.go"):
         assert f"{name[0].upper()}Two" in open(os.path.join(d, name), encoding="utf-8").read()
     print("OK: 多文件补丁直接打上（--recount 不再抢先吞掉下一个文件头）")
+
+
+def test_withdrawn_task_gate():
+    """上游实测已下架的任务码（96a33f134 删过）只拦 diff 新增行。
+
+    上下文行本来就带这些字（autotask.go 注释「同时覆盖 Buddy_App 与 Buddy_App_QQ」），
+    扫全文会把正常改动误杀。
+    """
+    assert autobot.withdrawn_hit('+\tcode := "black_cat"\n') == "black_cat"
+    assert autobot.withdrawn_hit(' context Buddy_App_QQ\n') == ""
+    assert autobot.withdrawn_hit('--- a/x.go\n+++ b/x.go\n+// ok\n') == ""
+    print("OK: 已下架任务码只在 diff 新增行命中，上下文行不误杀")
 
 
 if __name__ == "__main__":

@@ -188,6 +188,39 @@ def policy_hit(files, text, pol):
     return ""
 
 
+# 上游 WorkBuddy 实测已下架、本仓整条删掉的任务码（96a33f134，2026-10-30：官方
+# /v2/activity/growth/tasks 在 29 个账号 × 两份口径共 1018 行实测，这四个码不在任何
+# 账号的列表里）。旧参考仓还留着（jiangwanying/wb2api-panel-plus 停在 10-28），
+# AutoBot 把它当「本仓缺」抄了回来（PR #357）。
+WITHDRAWN_TASK_CODES = ("black_cat", "Model_chat_GLM5.2", "create_canvas", "Buddy_App_QQ")
+
+
+def withdrawn_hit(diff):
+    """diff 新增行里出现已下架任务码 → 返回命中码，否则 ""。
+
+    只扫 `+` 行（不含 `+++` 文件头）：上下文行本来就带这些字
+    （autotask.go 注释里写着「同时覆盖 Buddy_App 与 Buddy_App_QQ」），扫全文会误杀。
+    """
+    added = [l for l in (diff or "").splitlines()
+             if l.startswith("+") and not l.startswith("+++")]
+    blob = "\n".join(added)
+    for code in WITHDRAWN_TASK_CODES:
+        if code in blob:
+            return code
+    return ""
+
+
+def withdrawn_brief():
+    """本仓「实测下架」历史喂给分析 agent：参考仓的旧代码不等于 WorkBuddy 官方还提供。"""
+    log = run("git", "log", "--oneline", "-80", "--grep=下架", "--no-merges", check=False)[1]
+    if not log.strip():
+        return ""
+    return ("\n## 本仓已实测下架、整条删掉的功能（不许从旧参考仓抄回来）\n"
+            "下列提交都是本仓对 WorkBuddy 官方实测后删掉的死能力（含任务码）。"
+            "参考仓可能停在官方下架之前（过期 fork）：它代码里还有，不代表官方还提供。"
+            "命中这里的对照项值得度一律 0，不得写进「适配」。\n" + log + "\n")
+
+
 def ban_brief(pol):
     """把 policy 的两张表变成提示词里的几句话。
 
@@ -202,6 +235,8 @@ def ban_brief(pol):
     if rules:
         out.append("本仓明确不做的能力（值得度一律 0，也不要写进「适配」）：\n"
                    + "\n".join(f"- {r.get('name')}：{r.get('why', '')}" for r in rules))
+    out.append("上游实测已下架的任务码不要写进代码（" + "、".join(WITHDRAWN_TASK_CODES)
+               + "）：本仓删过（96a33f134），落地前会扫 diff 新增行驳回；报告里命中一律值得度 0。")
     return "\n".join(out) + "\n" if out else ""
 
 
@@ -232,6 +267,7 @@ def analyze(src, lines, pol, hist, left=None):
             f.write("\n## README 摘要\n" + readme + "\n")
         f.write(upstream_activity(src))
         f.write("\n## 本仓 Go 文件清单（写「差异」时对照）\n" + "\n".join(own_brief()) + "\n")
+        f.write(withdrawn_brief())
         f.write(hist_brief(hist))
     ban = ban_brief(pol)
     task = (
@@ -243,6 +279,9 @@ def analyze(src, lines, pol, hist, left=None):
         "CLOSED / MERGED 是他们已经处理掉的，先判断本仓缺不缺，"
         "值得借的用 `gh pr diff <号> --repo` 看具体改法（只读，最多看 2 个）。\n"
         "上游自己说「环境问题 / 不打算修 / 用户误用」的，不算缺口，值得度 0。\n"
+        "参考仓可能是过期 fork：先读材料里「本仓已实测下架的功能」，命中的对照项值得度 0、"
+        "不得写进「适配」；涉及官方活动 / 任务码 / 接口的，没有本仓实测依据只能写「未核实」，"
+        "不许拿参考仓代码当官方仍有效的证据。\n"
         "20 分钟内写出报告，只读，不要修改本仓任何文件。\n"
         f"报告写进 {rp}，结构固定，不要写散文：\n"
         "第 1 行：值得度: 0-3（本轮最高分；0=无可借鉴，3=本仓明确缺这个能力）\n"
@@ -450,10 +489,13 @@ def finish(src, pol):
     # 先 add 再按 --cached 取 diff：新增文件不在 git diff HEAD 里，而 PR #141 那种
     # 「整包加一张密钥表」正是新增文件，只看工作区 diff 会漏掉一半改动。
     run("git", "add", "-A", check=False)
-    hit = policy_hit([l[3:] for l in status.splitlines()],
-                     run("git", "diff", "--cached", check=False)[1], pol)
+    diff_text = run("git", "diff", "--cached", check=False)[1]
+    hit = policy_hit([l[3:] for l in status.splitlines()], diff_text, pol)
     if hit:
         return False, f"闸门拦下 —— {hit}"
+    dead = withdrawn_hit(diff_text)
+    if dead:
+        return False, f"闸门拦下 —— 上游实测已下架的任务码 {dead}（96a33f134 删过，别抄回）"
     for cmd in (["go", "build", "./..."], ["go", "vet", "./..."], ["go", "test", "./..."]):
         code, out = run(*cmd, check=False)
         if code != 0:
