@@ -1329,22 +1329,13 @@ func (p *Panel) accountRemark(w http.ResponseWriter, r *http.Request) {
 }
 
 // accountCheckin 单号签到：DailyCheckin + 余额查询解冻（已签到等业务错误不阻塞余额刷新），
-// 与 scheduler.RunCheckinNow 的单号语义一致。
+// 与 scheduler.RunCheckinNow 的单号语义一致。国际版（global）2026-12-16 起活动已开放
+// （每日 25 积分 + 3/7/14 天累计里程碑），不再按 realm 跳过。
 func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	a := p.cfg.Pool.AuthByUID(uid)
 	if a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
-		return
-	}
-	if a.IsGlobal() {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":           true,
-			"realm":        "global",
-			"skipped":      true,
-			"skip_reason":  "国际区账号不适用国内区签到",
-			"checkin_done": false,
-		})
 		return
 	}
 	checkinMsg := ""
@@ -1383,8 +1374,8 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 			checkinCredit, checkinCreditKnown = receipt.Credit, true
 		}
 	}
-	// realm 取账号真值，不写字面量：上面 global 分支一旦被改（提前返回挪走、门控放宽），
-	// 这里硬写的 "cn" 会让国际号拿到错误回显。
+	// realm 取账号真值，不写字面量：CN 与国际号走同一条签到链，硬写 "cn" 会让国际号拿到错误回显。
+	// （历史：曾有 global 提前返回分支，判据曾依赖它；现已移除。）
 	resp := map[string]any{"ok": checkinDone, "realm": a.Realm(), "checkin_done": checkinDone, "checkin_state": checkinState}
 	if checkinCreditKnown {
 		resp["checkin_credit"] = checkinCredit

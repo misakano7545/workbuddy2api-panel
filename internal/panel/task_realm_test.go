@@ -136,11 +136,19 @@ func TestGlobalTaskWriteEndpointsDoNotCallUpstream(t *testing.T) {
 	}
 }
 
-func TestGlobalCheckinIsSkippedWithoutUpstreamRequest(t *testing.T) {
+// TestGlobalCheckinUsesUpstream 国际版签到活动 2026-12-16 已开放（每日 25 积分）：
+// 单号签到必须真的走上游 daily-checkin，不再按 realm 返回 skipped（issue #391）。
+func TestGlobalCheckinUsesUpstream(t *testing.T) {
 	useRealmForTest(t)
 	var requests atomic.Int32
+	var checkinHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/daily-checkin") {
+			checkinHits.Add(1)
+			_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"credit":25,"daily_credit":25,"streak_days":3}}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"code":0,"message":"OK","data":{}}`))
 	}))
 	defer srv.Close()
@@ -154,19 +162,21 @@ func TestGlobalCheckinIsSkippedWithoutUpstreamRequest(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var response struct {
-		Skipped    bool   `json:"skipped"`
-		Realm      string `json:"realm"`
-		Done       bool   `json:"checkin_done"`
-		SkipReason string `json:"skip_reason"`
+		Skipped bool   `json:"skipped"`
+		Realm   string `json:"realm"`
+		Done    bool   `json:"checkin_done"`
+		State   string `json:"checkin_state"`
+		Credit  int    `json:"checkin_credit"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if !response.Skipped || response.Realm != "global" || response.Done || response.SkipReason == "" {
-		t.Fatalf("response=%+v", response)
+	if response.Skipped || response.Realm != "global" || !response.Done ||
+		response.State != "checked" || response.Credit != 25 {
+		t.Fatalf("response=%+v body=%s", response, rec.Body.String())
 	}
-	if got := requests.Load(); got != 0 {
-		t.Fatalf("global check-in made %d upstream requests, want 0", got)
+	if checkinHits.Load() == 0 || requests.Load() == 0 {
+		t.Fatalf("global check-in did not reach daily-checkin (checkinHits=%d requests=%d)", checkinHits.Load(), requests.Load())
 	}
 }
 
