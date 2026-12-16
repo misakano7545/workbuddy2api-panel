@@ -145,6 +145,13 @@ func (c *Client) globalUserResource(a *auth.Auth, soon time.Duration) (remain, t
 	if uerr := json.Unmarshal(raw, &sum); uerr != nil {
 		return 0, 0, 0, time.Time{}, 0, nil, fmt.Errorf("billing summary parse: %w", uerr)
 	}
+	credits := sum.Packages[:0]
+	for _, p := range sum.Packages {
+		if isCreditUnit(p.CapacityUnit) {
+			credits = append(credits, p)
+		}
+	}
+	sum.Packages = credits
 	// 顺手记下这个号是不是付费号：选号对 exclusive 模型（免费号调不通）据此跳过它。
 	// 零额外请求——这个字段本来就在 summary 里，此前只解析不用。
 	if a != nil && sum.IsPaidUser != nil {
