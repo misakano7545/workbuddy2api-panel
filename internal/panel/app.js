@@ -553,15 +553,14 @@ const ACC_STATES = [
 let accStateFilter = prefGet('accState');
 
 /* accStateOf 状态下拉的归类（只在前端多一层，不改服务端 auth_state）：
-   - 已禁用 → 一律「其它禁用」（服务端按原因给的是 reauth / restricted / disabled，这里不拆）；
-   - 未禁用但 RT 已死 / 疑似登录失效 → 保持原枚举（债务优先：别把要处理的号藏进「已暂停」）；
-   - 未禁用且暂停选号 → 「已暂停」（新增伪状态：暂停只是临时让位，与禁用不是一回事）；
+   - 服务端 auth_state 非 ok 就原样用（待重登 / 上游封禁 / 其它禁用 / 续期失效 / 疑似登录失效）
+     —— #338 就是按这些原因筛的，合并成「其它禁用」会让待重登/封禁号筛不出来；
+   - ok 且暂停选号 → 「已暂停」伪状态（暂停只是临时让位，与禁用不是一回事）；
    - 其余 → 服务端 auth_state（正常）。
    这样「正常」= 真正在选号池里的号，暂停号不再混在里面数。 */
 function accStateOf(s) {
-  if (s.disabled) return 'disabled';
   const st = s.auth_state || '';
-  if (st === 'renew_dead' || st === 'session_dead') return st;
+  if (st && st !== 'ok') return st;
   if (s.paused) return 'paused';
   return st;
 }

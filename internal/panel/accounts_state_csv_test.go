@@ -130,8 +130,9 @@ const pool = [
   acct('u4', { auth_state: 'session_dead', session_dead_fails: 2 }),
   acct('u5', { auth_state: 'ok' }),
   acct('u6', { auth_state: 'ok', paused: true }),
+  acct('u7', { disabled: true, auth_state: 'disabled', reason: '人工停用' }),
 ];
-const ids = ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'];
+const ids = ['u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7'];
 const html = () => el('accBody').innerHTML;
 const has = (uid) => html().indexOf(uid) >= 0;
 const out = {};
@@ -140,6 +141,9 @@ out.all = ids.filter(has);
 out.reauthTag = html().split('u3')[0].indexOf('待重登') >= 0;
 out.restrictedTag = html().indexOf('上游封禁') >= 0;
 out.stateOpts = el('accStateFilter').innerHTML;
+stubs.accStateFilter = 'reauth';
+stubs.render(pool);
+out.reauthRows = ids.filter(has);
 stubs.accStateFilter = 'disabled';
 stubs.render(pool);
 out.disabledRows = ids.filter(has);
@@ -167,6 +171,7 @@ process.stdout.write(JSON.stringify(out));`
 	}
 	var got struct {
 		All            []string `json:"all"`
+		ReauthRows     []string `json:"reauthRows"`
 		DisabledRows   []string `json:"disabledRows"`
 		PausedRows     []string `json:"pausedRows"`
 		OkRows         []string `json:"okRows"`
@@ -178,7 +183,7 @@ process.stdout.write(JSON.stringify(out));`
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("bad json: %v\n%s", err, out)
 	}
-	if len(got.All) != 6 {
+	if len(got.All) != 7 {
 		t.Errorf("不筛选时应渲染 6 行，实际 %v", got.All)
 	}
 	if !got.ReauthTag {
@@ -187,17 +192,18 @@ process.stdout.write(JSON.stringify(out));`
 	if !got.RestrictedTag {
 		t.Error("restricted 号 tag 应为「上游封禁」")
 	}
-	// 已禁用一律归「其它禁用」（不按服务端原因拆），暂停单列，「正常」只剩真正在选号池里的号。
-	for _, want := range []string{"其它禁用 (3)", "已暂停选号 (1)", "正常 (1)", "疑似登录失效 (1)"} {
+	// 服务端非 ok 的 auth_state 按原因分档（#338 要筛的就是待重登/封禁号），暂停单列，
+	// 「正常」只剩真正在选号池里的号。
+	for _, want := range []string{"待重登 (2)", "上游封禁 (1)", "其它禁用 (1)", "已暂停选号 (1)", "正常 (1)", "疑似登录失效 (1)"} {
 		if !strings.Contains(got.StateOpts, want) {
 			t.Errorf("状态下拉缺少 %q：%s", want, got.StateOpts)
 		}
 	}
-	if strings.Contains(got.StateOpts, "待重登") || strings.Contains(got.StateOpts, "上游封禁") {
-		t.Errorf("禁用号按原因拆回下拉了，应一律归「其它禁用」：%s", got.StateOpts)
+	if len(got.ReauthRows) != 2 || got.ReauthRows[0] != "u1" || got.ReauthRows[1] != "u2" {
+		t.Errorf("筛待重登应只剩 u1/u2，实际 %v", got.ReauthRows)
 	}
-	if len(got.DisabledRows) != 3 || got.DisabledRows[0] != "u1" || got.DisabledRows[2] != "u3" {
-		t.Errorf("筛「其它禁用」应只剩 u1/u2/u3，实际 %v", got.DisabledRows)
+	if len(got.DisabledRows) != 1 || got.DisabledRows[0] != "u7" {
+		t.Errorf("筛「其它禁用」应只剩 u7，实际 %v", got.DisabledRows)
 	}
 	if len(got.PausedRows) != 1 || got.PausedRows[0] != "u6" {
 		t.Errorf("筛「已暂停选号」应只剩 u6，实际 %v", got.PausedRows)

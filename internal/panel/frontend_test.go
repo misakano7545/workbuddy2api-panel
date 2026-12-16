@@ -2746,9 +2746,9 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// TestAppJSAccStateOf 状态下拉的归类：已禁用一律「其它禁用」（不按服务端原因拆），
-// 未禁用的鉴权债务（续期失效 / 疑似登录失效）优先于「已暂停」，暂停选号单列「已暂停」，
-// 其余才是「正常」。行内标签与 CSV 仍读服务端 auth_state，不受影响。
+// TestAppJSAccStateOf 状态下拉的归类：服务端非 ok 的 auth_state 原样用（待重登 / 上游封禁 /
+// 其它禁用 / 续期失效 / 疑似登录失效，不合并——合并后 #338 要筛的待重登/封禁号就筛不出来了），
+// ok 且暂停选号 → 「已暂停」，其余才是「正常」。
 func TestAppJSAccStateOf(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -2788,7 +2788,7 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("acc state of node test failed: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
-	want := `"map":"ok=ok paused=paused off=disabled reauthOff=disabled restrictedOff=disabled ` +
+	want := `"map":"ok=ok paused=paused off=disabled reauthOff=reauth restrictedOff=restricted ` +
 		`renew=renew_dead renewPaused=renew_dead sdead=session_dead"`
 	if !strings.Contains(got, want) {
 		t.Fatalf("acc state of 输出不对: %s", got)
