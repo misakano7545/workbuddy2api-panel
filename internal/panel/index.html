@@ -2354,6 +2354,16 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <input type="checkbox" name="request_client_info"></div>
             <div class="hint">开启后，「运行日志」页的请求记录会显示每次调用来自哪个 IP、用什么客户端；
               关闭则归档与面板都不再出现来源信息。改动即时生效，无需重启。</div>
+            <div class="hr"></div>
+            <label class="fld" for="geoSource"><span class="lb">离线 IP 归属地 · IPv4</span>
+              <input id="geoSource" inputmode="url" autocomplete="off" spellcheck="false" placeholder="留空使用 ip2region 官方源，或填写自定义 HTTPS 直链">
+              <span class="hint">仅本次下载使用。需公网 XDB 直链，不支持跳转，最大 64 MiB。查询在本机完成，不上传日志中的 IP。</span></label>
+            <div class="inline">
+              <button type="button" class="primary" id="btnGeoInstall">下载并启用</button>
+              <button type="button" id="btnGeoRemove" hidden>移除</button>
+            </div>
+            <div class="hint" id="geoStatus" role="status">正在读取安装状态…</div>
+            <div class="hr"></div>
             <div class="switch" style="margin-top:10px"><span class="lb">记录请求上下文（system / messages 原文）</span>
               <input type="checkbox" name="request_archive_context"></div>
             <div class="hint">开启后，「请求事件日志」点任意一行可展开当轮发出去的提示词与消息。这是<strong>用户数据</strong>：

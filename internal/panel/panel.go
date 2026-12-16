@@ -98,6 +98,8 @@ type Config struct {
 	Usage *usage.Recorder
 	// RequestLog 请求指标与归档（nil = 对应接口返回 501）。
 	RequestLog *reqlog.Recorder
+	// RequestGeoFile 是用户手动安装的 IPv4 库，不随归档清理。
+	RequestGeoFile string
 	// CreditHistory 积分变动账本（nil = 积分历史接口返回 501）。只读展示：
 	// 留痕由余额查询路径（upstream.Client 的余额观察者）写入。
 	CreditHistory *credithist.Ledger
@@ -127,6 +129,7 @@ type Panel struct {
 	mux            *http.ServeMux
 	started        time.Time
 	logs           *Ring
+	geo            *requestGeoStore
 
 	// 账号目录热重载（issue #199，见 reload.go）。
 	//   - reloadMu 同时保护下面几个字段与「一次重载的全程」：两次重载不并发，
@@ -280,6 +283,7 @@ func New(cfg Config) *Panel {
 		mux:     http.NewServeMux(),
 		started: time.Now(),
 		logs:    NewRing(500),
+		geo:     newRequestGeoStore(cfg.RequestGeoFile),
 		logins:  map[string]loginSession{},
 		// 热重载（issue #199）：默认 2 次连续缺席才删；间隔由 main 按 config 注入。
 		reloadDeleteConfirm: 2,
@@ -306,6 +310,10 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/error_summary", p.errorSummary)
 	p.mux.HandleFunc("GET /panel/api/request_metrics", p.requestMetrics)
 	p.mux.HandleFunc("GET /panel/api/request_logs", p.requestLogs)
+	p.mux.HandleFunc("GET /panel/api/request_geo", p.geo.status)
+	changeGeo := http.NewCrossOriginProtection().Handler(http.HandlerFunc(p.geo.change))
+	p.mux.Handle("POST /panel/api/request_geo", changeGeo)
+	p.mux.Handle("DELETE /panel/api/request_geo", changeGeo)
 	// 清空请求事件归档（issue #160）：日志留存归运营自己管，别只能等定期 prune。
 	p.mux.HandleFunc("POST /panel/api/request_logs/clear", p.requestLogsClear)
 	p.mux.HandleFunc("GET /panel/api/credit_history", p.creditHistory)
@@ -691,7 +699,8 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	// 空结果回 []（而不是 JSON null）：前端把 null 与"归档关闭"混在一起会走错分支，
 	// 显示成不满足筛选条件的最近请求。
-	writeJSON(w, http.StatusOK, map[string]any{"entries": enrichRequestLogLocations(rows), "limit": limit})
+	entries := enrichRequestLogLocations(rows, p.geo.current.Load())
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "limit": limit})
 }
 
 // requestLogsClear 清空归档目录里的请求事件文件（面板「清空归档」）。

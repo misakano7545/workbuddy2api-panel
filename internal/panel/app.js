@@ -2289,6 +2289,37 @@ try {
   if (localStorage.getItem('wb2api.errHideRead') === '1') $('btnErrHideRead').textContent = '隐藏已读：开';
 } catch (e) { /* 隐私模式 */ }
 
+/* ── 离线 IP 归属地：独立操作，不提交或回填整页表单。 */
+let geoBusy = false;
+async function manageRequestGeo(method = 'GET') {
+  if (geoBusy) return;
+  if (method === 'DELETE' && !confirm('移除离线 IP 库？请求记录将只显示原始 IP，历史日志不会被删除。')) return;
+  const source = $('geoSource'), status = $('geoStatus');
+  const install = $('btnGeoInstall'), remove = $('btnGeoRemove');
+  const previous = status.textContent;
+  geoBusy = source.disabled = install.disabled = remove.disabled = true;
+  status.textContent = method === 'POST' ? '正在下载并校验…' : method === 'DELETE' ? '正在移除…' : '正在读取安装状态…';
+  try {
+    const opts = method === 'POST' ? { method, body: JSON.stringify({ url: source.value.trim() }) } : { method };
+    const d = await api('request_geo', opts);
+    status.textContent = d.installed ? '已安装 · ' + fmtBytes(d.size_bytes) + ' · 请求记录已启用离线归属地' : '未安装 · 请求记录仅显示原始 IP';
+    install.textContent = d.installed ? '更新离线库' : '下载并启用';
+    remove.hidden = !d.installed;
+    if (method !== 'GET') {
+      source.value = '';
+      toast(d.installed ? '离线 IP 库已生效' : '离线 IP 库已移除', 'ok');
+    }
+  } catch (e) {
+    status.textContent = method === 'GET' ? '读取安装状态失败' : previous;
+    toast('离线 IP 库：' + e.message, 'err');
+  } finally {
+    geoBusy = source.disabled = install.disabled = remove.disabled = false;
+  }
+}
+$('btnGeoInstall').onclick = () => manageRequestGeo('POST');
+$('btnGeoRemove').onclick = () => manageRequestGeo('DELETE');
+$('geoSource').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+
 /* ── 配置 ─────────────────────────────────────────────────────────── */
 const CFG_MAP = {
   listen: ['listen'], api_key: ['api_key'],
@@ -2373,6 +2404,7 @@ function put(obj, path, val) {
 }
 
 async function loadConfig() {
+  manageRequestGeo();
   try {
     const d = await api('config');
     cfgLoaded = d.config;
