@@ -65,6 +65,10 @@ func TestConfigExampleIsValid(t *testing.T) {
 	if !c.Features.NarrationEnabled {
 		t.Error("features.narration_enabled 示例值应为 true（默认开启）")
 	}
+	// 托管 web_search（issue #396）：默认开，示例里必须看得见这个开关。
+	if !c.Features.HostedWebSearchEnabled {
+		t.Error("features.hosted_web_search_enabled 示例值应为 true（默认开启）")
+	}
 	// 加号绑定号池出口默认开：示例里必须看得见，否则用户不知道登录本身也走代理池。
 	if !c.Features.LoginBindProxy {
 		t.Error("features.login_bind_proxy 示例值应为 true（默认开启）")

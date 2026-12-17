@@ -26,6 +26,9 @@ type Snapshot struct {
 	// NarrationOff 预告式收尾救援是否被关闭（features.narration_enabled 取反）。
 	// 取反是为了让零值 = 开启：没接 livecfg 的裸用/测试路径不必初始化就保持既有行为。
 	NarrationOff bool
+	// WebSearchOff 托管 web_search（客户端声明的服务端工具：网关探测→检索→注入）是否
+	// 被关闭（features.hosted_web_search_enabled 取反）。零值 = 开启，同上。
+	WebSearchOff bool
 	// LoginBindOff 加号（OAuth 登录）是否**不**绑定号池出口（features.login_bind_proxy
 	// 取反）。取反是为了让零值 = 绑定：没接 livecfg 的裸用/测试路径不必初始化就保持
 	// 默认行为（登录经号池出口，落盘后钉成该号的固定绑定）。
