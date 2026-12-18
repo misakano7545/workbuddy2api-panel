@@ -2,7 +2,7 @@
 //
 // 资源经 go:embed 打进二进制（随服务部署，无外部构建步骤）：
 //   - index.html  页面骨架
-//   - theme.js    首屏主题预热（<head> 同步加载，早于样式表）
+//   - theme.js    首屏预热（主题 + 桌面侧栏收起；<head> 同步加载，早于样式表）
 //   - app.js      全部前端逻辑（独立文件而非内联，为了启用无需 unsafe-inline 的严格 CSP）
 //
 // 安全头对"面板页面与全部 /panel/api/* 响应"统一生效：CSP 限制脚本只能来自本服务，
@@ -90,10 +90,11 @@ func (p *Panel) index(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(indexHTML)
 }
 
-// themeScript 输出首屏主题预热脚本。
+// themeScript 输出首屏预热脚本（主题 + 侧栏收起状态）。
 //
 // 它必须被 <head> 以同步外链方式加载（CSP 禁内联）：晚于样式表就回到「刷新先闪深色」，
-// 因为用户的明暗偏好只存在浏览器 localStorage 里，服务端无从得知。
+// 因为用户的明暗偏好只存在浏览器 localStorage 里，服务端无从得知；侧栏状态同理，
+// 晚一帧就会先按展开画一帧再收成图标栏。
 func (p *Panel) themeScript(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
