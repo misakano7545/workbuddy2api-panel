@@ -1,6 +1,16 @@
 package pool
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+)
+
+func mkRealm(uid, realm string) *auth.Auth {
+	a := &auth.Auth{UID: uid}
+	auth.BackfillRealmFor(a, realm)
+	return a
+}
 
 // Status 透出在途上限的用例。
 //
