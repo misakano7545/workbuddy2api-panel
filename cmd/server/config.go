@@ -424,6 +424,11 @@ type Config struct {
 		// 翻倍、客户端首字被探测轮整段拖住（issue #396）。关掉后不探测不检索不注入，
 		// 直接按普通对话跑，模型靠自身知识回答。热生效（livecfg 快照，取反成 WebSearchOff）。
 		HostedWebSearchEnabled bool `json:"hosted_web_search_enabled"`
+		// ToolOnlyEnabled 安全续写救援（模型刚看完工具结果只写一句就 stop 时，补发一次
+		// 只采纳 tool_calls 的续写）的总开关，缺省 true，面板/配置保存后经 livecfg 热生效。
+		// 关后行为回到「模型说停就停」；声明了 SendToUser 这类显式外发工具的 Agent 会话
+		// 即使开启也会自动豁免（见 server.bodyDeclaresUserDeliveryTool）。
+		ToolOnlyEnabled bool `json:"toolonly_enabled"`
 
 		// BusyRetry 6020/6021 渠道排队时，先在网关内按上游 retry_after 等一轮再试一次，
 		// 避免把「等 40 秒就好」的排队当成不可重试错误甩给客户端（默认 true）。
@@ -1044,6 +1049,7 @@ func Default() *Config {
 	c.Features.NarrationEnabled = true
 	// 托管 web_search 缺省开启（Claude Code / Codex 的联网能力靠它）；嫌探测轮太贵的可关（#396）。
 	c.Features.HostedWebSearchEnabled = true
+	c.Features.ToolOnlyEnabled = true
 	// 加号绑定号池出口缺省开启：登录也走代理，落盘后钉成该号的固定绑定。
 	// 显式 false 回到「登录直连」，供出口不支持登录域名的部署（如只放行 workbuddy.cn
 	// 的线路登录 codebuddy.ai 站点会 503）按需关掉。

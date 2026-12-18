@@ -70,7 +70,8 @@ func (h *Handler) responses(w http.ResponseWriter, r *http.Request) {
 		Stream bool `json:"stream"`
 	}
 	_ = json.Unmarshal(chat, &peek)
-	rw := &responsesWriter{ResponseWriter: w, stream: peek.Stream, meta: meta, state: st, store: h.respStore}
+	rw := &responsesWriter{ResponseWriter: w, stream: peek.Stream, meta: meta, state: st, store: h.respStore,
+		allowReasoningOnly: bodyDeclaresUserDeliveryTool(chat)}
 	defer rw.finish()
 	ctx := r.Context()
 	// 有状态请求先登记在途档案：cancel 要在上游第一个 chunk 到达前就生效（此时还没有
@@ -1311,14 +1312,15 @@ func respID(chatID string) string {
 
 type responsesWriter struct {
 	http.ResponseWriter
-	stream  bool
-	status  int
-	hdrSent bool
-	rest    []byte
-	body    []byte
-	x       streamState
-	meta    *responsesMeta
-	aborted bool // 客户端已走：finish 什么都不写（否则流式会补一条 200 + response.failed，被记成成功）
+	stream             bool
+	status             int
+	hdrSent            bool
+	rest               []byte
+	body               []byte
+	x                  streamState
+	meta               *responsesMeta
+	allowReasoningOnly bool // 声明 SendToUser 等显式外发工具的 Agent 允许合法静默思考收尾
+	aborted            bool // 客户端已走：finish 什么都不写（否则流式会补一条 200 + response.failed，被记成成功）
 	// state / store 有状态请求的解析结果与档案表；state 为 nil 或 enabled=false 时
 	// 所有存档动作都是 no-op，行为与旧版一致。
 	state *responsesState
@@ -1499,7 +1501,7 @@ func (w *responsesWriter) flushJSON() {
 	// 非流式同一条判据：只有思考、没有正文与工具调用 → 502 让客户端重试，不再回
 	// 一个「成功但内容为空」的 Responses 对象（客户端会把空 output 当模型没话说的
 	// 正常收尾）。流式侧见 emitCompleted 的同名判定。
-	if responsesReasoningOnly(raw) {
+	if !w.allowReasoningOnly && responsesReasoningOnly(raw) {
 		log.Printf("WARN: [responses] 非流式：上游只返回思考、正文与工具调用皆空 → 502 empty_reasoning_only（交客户端重试）")
 		w.discardRecord()
 		writeOpenAIError(w.ResponseWriter, http.StatusBadGateway, "empty_reasoning_only",
@@ -2160,6 +2162,9 @@ func (w *responsesWriter) emitCompleted() error {
 // 托管工具（preItems 里的 image_generation_call）在对话开始前就交付、也已经扣费，模型随后
 // 只想不说是正常收尾；判成 failed 会让客户端重试、把已扣费的图再出一遍。
 func (w *responsesWriter) reasoningOnlyNoOutput() bool {
+	if w.allowReasoningOnly {
+		return false
+	}
 	if w.x.status == "incomplete" {
 		return false
 	}
