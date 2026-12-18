@@ -739,6 +739,11 @@ type Config struct {
 		ForTicks            int    `json:"for_ticks"`
 		ClearTicks          int    `json:"clear_ticks"`
 		SendResolve         bool   `json:"send_resolve"`
+		// PoolPctThreshold 额度池使用率告警阈值（issue #400，model_limits 的
+		// pool.pct）；<= 0 = 关闭（默认关：pct 是推算额度，可能长时间 > 1）。
+		PoolPctThreshold float64 `json:"pool_pct_threshold"`
+		// PoolPctModels 逗号分隔模型全名（如 cn:deepseek-v4.1-flash）；空 = 全部行。
+		PoolPctModels string `json:"pool_pct_models"`
 	} `json:"alerting"`
 
 	// Watchdog 上游目录改版监控：定期对 /v1/models 结果取指纹，变了经告警 webhook 通知。
@@ -1430,6 +1435,14 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_ALERTING_WEBHOOK_URL"); v != "" {
 		c.Alerting.WebhookURL = v
 	}
+	if v := os.Getenv("WB2A_ALERTING_POOL_PCT_THRESHOLD"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			c.Alerting.PoolPctThreshold = f
+		}
+	}
+	if v := os.Getenv("WB2A_ALERTING_POOL_PCT_MODELS"); v != "" {
+		c.Alerting.PoolPctModels = v
+	}
 	if v := os.Getenv("WB2A_PREFER_EXPIRING"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Pool.PreferExpiring = b
@@ -1470,6 +1483,8 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_METRICS_ENABLED", "metrics.enabled", "bool"},
 		{"WB2A_BUDGET_DAILY_CREDIT_LIMIT", "budget.daily_credit_limit", "float"},
 		{"WB2A_ALERTING_ENABLED", "alerting.enabled", "bool"}, {"WB2A_ALERTING_WEBHOOK_URL", "alerting.webhook_url", ""},
+		{"WB2A_ALERTING_POOL_PCT_THRESHOLD", "alerting.pool_pct_threshold", "float"},
+		{"WB2A_ALERTING_POOL_PCT_MODELS", "alerting.pool_pct_models", ""},
 	}
 	var out []string
 	for _, field := range fields {
@@ -2174,7 +2189,7 @@ func (c *Config) normalizeAlerting() error {
 	a := &c.Alerting
 	if a.IntervalSeconds < 0 || a.TimeoutSeconds < 0 || a.StartupGraceSeconds < 0 ||
 		a.MinHealthyCN < 0 || a.MinHealthyGlobal < 0 || a.RecoverHealthy < 0 ||
-		a.BreakerThreshold < 0 || a.ForTicks < 0 || a.ClearTicks < 0 {
+		a.BreakerThreshold < 0 || a.ForTicks < 0 || a.ClearTicks < 0 || a.PoolPctThreshold < 0 {
 		return fmt.Errorf("alerting: 数值不得为负")
 	}
 	if a.IntervalSeconds == 0 {

@@ -198,10 +198,13 @@
   "metrics": { "enabled": false },
   "budget": { "daily_credit_limit": 0, "burst_credit_limit": 0, "cache_low_rate": 0 },
   "alerting": {
+    "_comment": "pool_pct_threshold：额度池使用率告警阈值（model_limits 页 pool.pct，0.9 = 90%），0 = 关闭（pct 是推算额度，可能长时间 > 1，开前先看文案里的受限账号数）；pool_pct_models：逗号分隔模型全名（如 cn:deepseek-v4.1-flash），空 = 全部。飞书 / Lark 群机器人 webhook 自动转 text 消息格式。",
     "enabled": false,
     "webhook_url": "",
     "min_healthy_cn": 1,
-    "min_healthy_global": 0
+    "min_healthy_global": 0,
+    "pool_pct_threshold": 0,
+    "pool_pct_models": ""
   },
   "watchdog": {
     "_comment": "上游目录改版监控：定期对 /v1/models 结果取指纹，模型新增/下线或能力字段变动时经 alerting.webhook_url 通知。默认关闭——只在想第一时间知道上游改了目录时开。",

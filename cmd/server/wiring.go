@@ -37,6 +37,8 @@ func realmAwareAvailableForModel(p *pool.Pool) func(model string) []string {
 type alertSource struct {
 	pool *pool.Pool
 	h    *server.Handler
+	// modelLimits 给 pool_pct_high 规则供数（model_limits 页同源快照；nil = 无行）。
+	modelLimits *ratelimit.Tracker
 }
 
 func (s alertSource) Health(realm string) alert.Health {
@@ -48,6 +50,24 @@ func (s alertSource) Health(realm string) alert.Health {
 }
 
 func (s alertSource) WAFActive() bool { return s.h.WAFActive() }
+
+// PoolPctRows 实现 alert.PoolPctSource：每模型一行的 pool.pct（推算额度）。
+func (s alertSource) PoolPctRows() []alert.PoolPctRow {
+	rows := s.modelLimits.View().Rows
+	out := make([]alert.PoolPctRow, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, alert.PoolPctRow{
+			Model:           r.FullName,
+			Pct:             r.Pool.Pct,
+			UsedTokens:      r.Pool.UsedTokens,
+			QuotaTokens:     r.Pool.QuotaTokens,
+			WindowSec:       r.WindowSec,
+			LimitedAccounts: r.LimitedAccounts,
+			ResetAt:         r.QuotaResetAt,
+		})
+	}
+	return out
+}
 
 // newModelLimitsTracker 装配模型限流映射 tracker（internal/ratelimit 的唯一实例）。
 //

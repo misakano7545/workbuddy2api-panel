@@ -111,4 +111,9 @@ func TestConfigExampleIsValid(t *testing.T) {
 		t.Errorf("pool.quota_scan_* 示例应为 360 / 4 / 3: %d / %d / %d",
 			c.Pool.QuotaScanIntervalMinutes, c.Pool.QuotaScanBatch, c.Pool.QuotaScanMaxFails)
 	}
+	// 额度池使用率告警（issue #400）：默认关闭，两个键必须在示例里看得见。
+	if c.Alerting.PoolPctThreshold != 0 || !strings.Contains(string(raw), `"pool_pct_threshold"`) ||
+		!strings.Contains(string(raw), `"pool_pct_models"`) {
+		t.Error("alerting.pool_pct_threshold / pool_pct_models 示例应存在且阈值默认 0（关闭）")
+	}
 }
