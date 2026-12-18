@@ -2073,10 +2073,10 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <div class="grid2" style="margin-top:8px">
               <label class="fld"><span class="lb">更新代理</span>
                 <input name="update_proxy" placeholder="socks5://127.0.0.1:1080">
-                <span class="hint">空 = 不显式设置。支持 http / https / socks5。</span></label>
+                <span class="hint">空 = 不显式设置。支持 http / https / socks5。留空保存即清掉。</span></label>
               <label class="fld"><span class="lb">资产下载镜像前缀</span>
                 <input name="update_mirror" placeholder="https://ghfast.top/">
-                <span class="hint">只代理资产下载；版本元数据与 sha256 校验仍直连 GitHub。</span></label>
+                <span class="hint">只代理资产下载；版本元数据与 sha256 校验仍直连 GitHub。留空保存即清掉。</span></label>
             </div>
             <label class="switch" style="margin-top:2px"><span class="lb">沿用环境变量代理</span>
               <input type="checkbox" name="update_proxy_from_env"></label>
