@@ -429,6 +429,25 @@ function rateLimitRowsHtml(rows, now, realm) {
   }).join('') + '</div>';
 }
 
+// 用量单位制：english（k/m/b，默认，与原行为一致）或 zh（万/亿/万亿/亿亿）。
+// 从 localStorage 恢复单位设置（刷新后保持用户选择；隐私模式读不到时回退 english）。
+let tokenUnitStyle = (() => {
+  try {
+    return (typeof localStorage !== 'undefined' && localStorage.getItem('wb2api.tokenUnit') === 'zh') ? 'zh' : 'english';
+  } catch (_) {
+    return 'english';
+  }
+})();
+
+// zhTokenUnits 中文数量级：万 → 亿 → 万亿 → 亿亿（万进）。
+// 刻意不含「百万 / 百亿」：中文里它们是组合词而非独立量级，万进制更自然。
+const zhTokenUnits = [
+  { suffix: '亿亿', base: 1e16 },
+  { suffix: '万亿', base: 1e12 },
+  { suffix: '亿', base: 1e8 },
+  { suffix: '万', base: 1e4 },
+];
+
 function formatTokenCount(tokens) {
   if (tokens == null || tokens === '') return '—';
   const n = Number(tokens);
@@ -1376,7 +1395,7 @@ function toggleTokenUnit() {
   if (typeof lastAccountsList !== 'undefined' && lastAccountsList.length) renderAccounts(lastAccountsList);
   // 用量页可能没渲染过（用户没打开过），renderUsage 内部自行判断数据是否就绪。
   // 传当前缓存重绘（renderUsage 会把入参存回 usageData，传 undefined 会清空数据）。
-  if (typeof usageData !== undefined && usageData && usageData.totals) {
+  if (typeof usageData !== 'undefined' && usageData && usageData.totals) {
     try { renderUsage(usageData); } catch (_) {}
   }
   toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');
