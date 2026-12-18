@@ -114,7 +114,7 @@ body {
   padding: 1px 7px; border-radius: 999px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
-.brand-version { display: flex; align-items: center; gap: 6px; min-height: 22px; min-width: 0; padding-left: 38px; }
+.brand-version { display: flex; align-items: center; gap: 6px; min-height: 22px; min-width: 0; padding-left: 38px; white-space: nowrap; overflow: hidden; }
 .version-update {
   appearance: none; border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
   border-radius: 999px; background: var(--warn-soft); color: var(--warn);
@@ -124,10 +124,11 @@ body {
 .update-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
 #updateNote { overflow-wrap: anywhere; min-width: 0; }
 
-.nav ul { list-style: none; padding: 10px 10px 12px; flex: 1; overflow-y: auto; }
+.nav ul { list-style: none; padding: 10px 10px 12px; flex: 1; overflow-y: auto; overflow-x: hidden; }
 .nav .nav-sec {
   padding: 12px 10px 5px; font-size: 10.5px; font-weight: 650;
   letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden;
 }
 .nav .nav-sec:first-child { padding-top: 2px; }
 .nav a {
@@ -135,6 +136,7 @@ body {
   padding: 7.5px 11px; margin-bottom: 2px;
   color: var(--ink-2); text-decoration: none; border-radius: 8px; font-size: 13px; font-weight: 500;
   transition: background .14s ease, color .14s ease;
+  white-space: nowrap; overflow: hidden;
 }
 .nav a:hover { background: var(--surface-2); color: var(--ink); }
 .nav a.on {
@@ -148,12 +150,62 @@ body {
 .nav .sig {
   margin: 0 10px 10px; padding: 10px 12px; border: 1px solid var(--line-soft);
   border-radius: 10px; background: var(--surface-2); font-size: 11.5px; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden;
 }
 .nav .sig .row { display: flex; align-items: center; gap: 7px; }
 .nav .sig .row:first-child { color: var(--ink-2); font-weight: 550; }
 .nav .sig .row.sig-meta { justify-content: space-between; gap: 6px; margin-top: 5px; }
 #navVer { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #navRedis { flex: none; white-space: nowrap; }
+
+/* 侧栏收起（桌面图标栏）：只在 ≥761px 生效，移动端抽屉规则保持原样 */
+.brand-top .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-collapse {
+  flex: none; width: 26px; height: 26px; padding: 0; display: inline-flex;
+  align-items: center; justify-content: center; border-radius: 7px;
+  background: transparent; border-color: var(--line); color: var(--ink-3);
+}
+.nav-collapse:hover:not(:disabled) { color: var(--ink); background: var(--surface-2); }
+.nav-collapse svg { width: 14px; height: 14px; transition: transform .18s ease; }
+@media (min-width: 761px) {
+  /* 动画性能：不再过渡 grid-template-columns（每帧重算两条轨道 + 整页重排），
+     改成 flex 里直接过渡 .nav 的 width；.main 用 flex:1 吃剩余宽度。
+     过渡期间临时关掉顶栏 backdrop-filter 与主区径向渐变，避免每帧
+     重算模糊/整页背景重绘（见 html.nav-animating，由 app.js 在点击后加 ~200ms）。 */
+  .shell { display: flex; }
+  .nav {
+    flex: 0 0 auto; width: 228px;
+    transition: width .15s ease;
+    contain: layout paint style;
+  }
+  html.nav-collapsed .nav { width: 64px; }
+  .main { flex: 1 1 0; }
+  html.nav-animating .topbar {
+    background: var(--surface);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  html.nav-animating .main { background-image: none; }
+  html.nav-collapsed .brand { padding: 14px 8px 10px; }
+  html.nav-collapsed .brand-top { flex-direction: column; gap: 8px; }
+  html.nav-collapsed .brand .name,
+  html.nav-collapsed .brand-version { display: none; }
+  html.nav-collapsed .nav-collapse svg { transform: rotate(180deg); }
+  html.nav-collapsed .nav ul { padding: 8px 6px 12px; }
+  html.nav-collapsed .nav .nav-sec {
+    padding: 0; margin: 8px 10px; height: 1px; overflow: hidden;
+    font-size: 0; line-height: 0; letter-spacing: 0; background: var(--line-soft);
+  }
+  html.nav-collapsed .nav .nav-sec:first-child { margin-top: 2px; }
+  html.nav-collapsed .nav a {
+    justify-content: center; gap: 0; padding: 9px 0; font-size: 0;
+  }
+  html.nav-collapsed .nav a svg { width: 17px; height: 17px; opacity: .9; }
+  html.nav-collapsed .nav a.on::before { top: 7px; bottom: 7px; }
+  html.nav-collapsed .nav .sig { margin: 0 8px 10px; padding: 10px 0; }
+  html.nav-collapsed .nav .sig .row:first-child { justify-content: center; gap: 0; }
+  html.nav-collapsed .nav .sig .row:first-child > span:not(.pulse),
+  html.nav-collapsed .nav .sig .sig-meta { display: none; }
+}
 
 /* 日志频道筛选 chips */
 .chips { display: inline-flex; gap: 4px; align-items: center; }
@@ -637,6 +689,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; }
   #btnNav { display: inline-flex; align-items: center; justify-content: center; }
+  .nav-collapse { display: none; }
   .nav-scrim { display: block; position: fixed; inset: 0; background: rgba(6,8,13,.62); opacity: 0; pointer-events: none; transition: opacity .25s; z-index: 65; }
   .nav-scrim.on { opacity: 1; pointer-events: auto; }
   .nav {
@@ -1269,13 +1322,16 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 </head>
 <body>
 <div class="shell">
-  <nav class="nav">
+  <nav class="nav" id="sideNav">
     <div class="brand">
       <div class="brand-top">
         <span class="brand-logo" aria-hidden="true">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z"/><path d="M5.5 6.8 8 8.3l2.5-1.5M8 8.3v3.1"/></svg>
         </span>
         <div class="name">WorkBuddy2API</div>
+        <button type="button" class="nav-collapse" id="btnNavCollapse" title="收起侧栏" aria-label="收起侧栏" aria-controls="sideNav" aria-expanded="true">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9.8 3.8 5.6 8l4.2 4.2"/></svg>
+        </button>
       </div>
       <div class="brand-version">
         <div class="sub" id="navSub">v-</div>
@@ -1284,45 +1340,45 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
     </div>
     <ul>
       <li class="nav-sec">概览与资源</li>
-      <li><a href="#accounts" data-view="accounts" class="on">
+      <li><a href="#accounts" data-view="accounts" class="on" title="账号池">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5.5" r="2.6"/><path d="M2.8 13.5c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"/></svg>
         账号池</a></li>
-      <li><a href="#usage" data-view="usage">
+      <li><a href="#usage" data-view="usage" title="用量">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13.5h12"/><path d="M4.5 13.5V8.2M8 13.5V3.5M11.5 13.5v-3"/></svg>
         用量</a></li>
-      <li><a href="#packages" data-view="packages">
+      <li><a href="#packages" data-view="packages" title="积分构成">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.2 5.4 8 2.5l5.8 2.9v5.2L8 13.5l-5.8-2.9z"/><path d="M2.2 5.4 8 8.3l5.8-2.9M8 8.3v5.2"/></svg>
         积分构成</a></li>
-      <li><a href="#balhist" data-view="balhist">
+      <li><a href="#balhist" data-view="balhist" title="余额趋势">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 11.5 6 8l3 2.2 4.5-5.7"/><path d="M2.5 13.5h11"/></svg>
         余额趋势</a></li>
-      <li><a href="#taskscenter" data-view="taskscenter">
+      <li><a href="#taskscenter" data-view="taskscenter" title="任务中心">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 8.2 7.2 9.9l3.3-3.6"/></svg>
         任务中心</a></li>
       <li class="nav-sec">模型与路由</li>
-      <li><a href="#models" data-view="models">
+      <li><a href="#models" data-view="models" title="模型与档位">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="5" height="5" rx="1.2"/><rect x="9" y="2.5" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><path d="M9.5 11.5h4M11.5 9.5v4"/></svg>
         模型与档位</a></li>
-      <li><a href="#modelrules" data-view="modelrules">
+      <li><a href="#modelrules" data-view="modelrules" title="模型规则">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.9 13 4v4.3c0 3-2 5.6-5 6.4-3-.8-5-3.4-5-6.4V4z"/><path d="M5.7 8.1 7.3 9.7l3-3.2"/></svg>
         模型规则</a></li>
-      <li><a href="#modellimits" data-view="modellimits">
+      <li><a href="#modellimits" data-view="modellimits" title="模型限流映射">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 5.5h11M2.5 10.5h11"/><circle cx="5.5" cy="5.5" r="1.9"/><circle cx="10.5" cy="10.5" r="1.9"/></svg>
         模型限流映射</a></li>
-      <li><a href="#quotascan" data-view="quotascan">
+      <li><a href="#quotascan" data-view="quotascan" title="额度扫描">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.6V8l2.6 1.6"/></svg>
         额度扫描</a></li>
-      <li><a href="#proxies" data-view="proxies">
+      <li><a href="#proxies" data-view="proxies" title="代理池">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-4h14v4M12 12V8"/></svg>
         代理池</a></li>
       <li class="nav-sec">监控与配置</li>
-      <li><a href="#logs" data-view="logs">
+      <li><a href="#logs" data-view="logs" title="运行日志">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="12" height="12" rx="2.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/></svg>
         运行日志</a></li>
-      <li><a href="#agents" data-view="agents">
+      <li><a href="#agents" data-view="agents" title="客户端接入">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="4.6" r="2.1"/><path d="M3.8 13.4c0-2.2 1.9-3.6 4.2-3.6s4.2 1.4 4.2 3.6"/></svg>
         客户端接入</a></li>
-      <li><a href="#config" data-view="config">
+      <li><a href="#config" data-view="config" title="配置">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.9M8 12.5v1.9M1.6 8h1.9M12.5 8h1.9M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>
         配置</a></li>
     </ul>
