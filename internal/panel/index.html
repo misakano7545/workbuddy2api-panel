@@ -2318,6 +2318,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             </div>
             <div class="switch"><span class="lb">快过期积分优先</span>
               <input type="checkbox" name="prefer_expiring"></div>
+            <div class="switch"><span class="lb">今日到期积分优先清仓（硬路由）</span>
+              <input type="checkbox" name="expiring_today_first"></div>
+            <div class="hint" style="margin-top:-2px">开启后若存在今日到期积分，所有请求优先打到今日到期批次最早的账号，该账号今日桶扣完后自动切下一个今日到期账号（单号在途满则溢出到下一个），今日全部烧完自动恢复普通路由。期间绕过会话粘性并忽略保留积分/积分保底（允许烧穿），禁用/暂停/冷却/模型规则/在途上限/当日积分预算仍生效；保存即热生效。</div>
           </div>
         </div>
 
