@@ -1716,6 +1716,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	queueWaited := false
 	// slotWaited 本次请求是否已经为「号都在途占满」等过一轮名额（issue #117）。
 	slotWaited := false
+	// paramInvalidRetried 本次请求是否已为 11133（模型供应商拒绝参数）同号重试过一次。
+	// 11133 的既定口径是请求级 fail-fast（同 body 换号也拒），但线上实测它也会偶发：
+	// 2026-12-18 postlook-client 会话 13:46:17 被 11133 拒，19s 后下一轮（236K 前缀与
+	// 3 张图完全相同）就成功了，且上游拒前已烧 7.4s（不像参数校验的秒拒）。故给一次
+	// 同号重试（保住账号级前缀缓存，不换号不罚号、不占 MaxRotate 槽位），仍 11133
+	// 才按原样 400 透传。
+	paramInvalidRetried := false
+	// paramInvalidRetryUID 非空 = 下一轮要钉死用这个账号重试（11133 偶发重试：同号才能
+	// 保住账号级前缀缓存，换号就是几十万 token 的全量 miss）。
+	paramInvalidRetryUID := ""
 
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
@@ -2062,7 +2072,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// acct==nil 的 fallback/429 出口。这保证「最后一个号 6004」也能进入备用模型，
 		// 不会因为 for i < MaxRotate 的条件先退出循环。
 		var acct *auth.Auth
-		if !accountBudgetSpent && stickyUID != "" {
+		if paramInvalidRetryUID != "" {
+			// 11133 偶发重试：钉死同号（不走 sticky / tried 路径）。该号若已不可用
+			// （冷却 / 在途占满 / 模型限额）→ PickByUIDForModel 返回 nil，下面照常回落常规选号。
+			acct = h.cfg.Pool.PickByUIDForModel(paramInvalidRetryUID, curModel)
+			paramInvalidRetryUID = ""
+			if acct != nil && realm != "" && acct.Realm() != realm {
+				acct = nil
+			}
+		} else if !accountBudgetSpent && stickyUID != "" {
 			// 本地配额是选号前判据：粘性号到线也必须让路，不能因为「粘性」绕过。
 			// ★这里用 Unbind 而不是 Demote：配额是按天（到 reset 才恢复）的结构性不可用，
 			// 到 reset 时前缀缓存早已过期，「保留暖号」收益接近零，却会长期占掉
@@ -2658,6 +2676,19 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 「全号轮转同样被拒」；11151 的空段本该在出站前就补掉，走到这里是兜底；
 			// 11102 见 issue #280：模型 id 不存在时三个号 4.1s 一字不差）
 			if kind == upstream.ErrBadParams || kind == upstream.ErrModelParamInvalid || kind == upstream.ErrEmptyContent || kind == upstream.ErrModelMissing {
+				// 11133 偶发：同号重试一次（见 paramInvalidRetried 注释）。
+				if kind == upstream.ErrModelParamInvalid && upstream.IsModelParamInvalid(string(respBody)) && !paramInvalidRetried {
+					paramInvalidRetried = true
+					log.Printf("retry: model=%s acct=%s upstream 11133 model_param_invalid（疑似偶发），%s 后同号重试一次",
+						bareModel, acct.UID, paramInvalidRetryWait)
+					if !sleepCtx(r.Context(), paramInvalidRetryWait) {
+						break // 客户端已断连：不必再试
+					}
+					failKeepBinding(acct.UID)
+					paramInvalidRetryUID = acct.UID // 下一轮钉死同号（保住前缀缓存）
+					i--                             // 重试不消耗 MaxRotate 槽位
+					continue
+				}
 				code, fallback := "bad_params", "chat request body was rejected by upstream"
 				switch kind {
 				case upstream.ErrModelParamInvalid:

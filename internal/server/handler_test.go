@@ -37,6 +37,8 @@ func TestMain(m *testing.M) {
 	// 出口级退避同样置 0：否则传输层失败的用例要真睡 1s/2s/4s（阶梯本身由
 	// egress_backoff_test.go 用显式 base 单独钉住）。
 	egressBackoffBase = 0
+	// 11133 偶发重试的等待同样置 0：否则每个 11133 用例要真睡 500ms。
+	paramInvalidRetryWait = 0
 	os.Exit(m.Run())
 }
 
@@ -374,9 +376,10 @@ func TestChatProviderUnavailableDoesNotRotateOrUnbind(t *testing.T) {
 // TestChatModelParamInvalidFailsFastWithoutPenalty 上游 400 + code 11133
 // （model_param_invalid / 「the request parameters were rejected by the model provider」，
 // 实测形态：缺 messages、空 messages、模型不支持图片）→ 请求级错误：不罚账号，
-// **且不轮转**——同一 body 换任何账号都会被同一处拒绝（payload.go 实测上游 GPT 系
-// max_tokens<16 时「全号轮转同样被拒」）。端到端断言只打一次上游、直接回 400、
-// 且绝不落回 503 no_healthy_account（那会把必然失败的请求伪装成"稍后重试"）。
+// **不轮转**——同一 body 换任何账号都会被同一处拒绝（payload.go 实测上游 GPT 系
+// max_tokens<16 时「全号轮转同样被拒」）。20261218 起给一次**同号**重试（11133 偶发：
+// 线上同一段 236K 前缀 19s 后重放就成功了），故每轮是「同号打两次」才回 400；
+// 仍不落回 503 no_healthy_account（那会把必然失败的请求伪装成"稍后重试"）。
 func TestChatModelParamInvalidFailsFastWithoutPenalty(t *testing.T) {
 	const upstreamBody = `{"code":11133,"msg":"the request parameters were rejected by the model provider","requestId":"b260844bf07a4a4e9f8c26e69111fd72","extError":{"code":"400002","message":"the request parameters were rejected by the model provider","param":"messages","type":"invalid_request_error","StatusCode":400}}`
 	calls := map[string]int{}
@@ -391,17 +394,21 @@ func TestChatModelParamInvalidFailsFastWithoutPenalty(t *testing.T) {
 	p.SetCredits("bad", 2000, 0) // 权重更高（确定性源 r=0 → 首个请求先选它；池在请求间换号）
 	p.SetCredits("good", 1000, 0)
 	h := NewHandler(Config{Pool: p, Upstream: up})
-	// 连打 6 次（> degradeThreshold=5），每次断言：只打一次上游（不轮转）、回 400、
+	// 连打 6 次（> degradeThreshold=5），每次断言：同号打两次（重试一次，不轮转）、回 400、
 	// 不落 no_healthy_account。池本身会在请求间换号（公平性），故按「每轮增量」断言，
 	// 不假定固定先选哪一号。
 	// 若该错误被当 ErrClient：每轮会轮转 3 个号（6 轮 = 18 次上游调用）并喂连败计数，
 	// 第 5 轮达阈把号打到降权——正是「客户端本地 bug 循环把健康号逐轮打到降权」的机制。
 	for i := 1; i <= 6; i++ {
-		before := calls["Bearer at-bad"] + calls["Bearer at-good"]
+		badBefore, goodBefore := calls["Bearer at-bad"], calls["Bearer at-good"]
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2"}`)))
-		if got := calls["Bearer at-bad"] + calls["Bearer at-good"] - before; got != 1 {
-			t.Fatalf("run %d: 上游调用 %d 次 want 1（不轮转）calls=%v", i, got, calls)
+		badGot, goodGot := calls["Bearer at-bad"]-badBefore, calls["Bearer at-good"]-goodBefore
+		if badGot+goodGot != 2 {
+			t.Fatalf("run %d: 上游调用 %d 次 want 2（同号重试一次，不轮转）calls=%v", i, badGot+goodGot, calls)
+		}
+		if badGot != 0 && goodGot != 0 {
+			t.Fatalf("run %d: 重试必须同号（bad=%d good=%d）", i, badGot, goodGot)
 		}
 		if rec.Code != 400 {
 			t.Fatalf("run %d: code=%d body=%s (want 400 fail-fast)", i, rec.Code, rec.Body)
@@ -424,6 +431,50 @@ func TestChatModelParamInvalidFailsFastWithoutPenalty(t *testing.T) {
 		if st.Cooling || st.Disabled || st.ErrTotal != 0 || st.BreakerFails != 0 ||
 			st.ConsecutiveFails != 0 || !st.DegradeUntil.IsZero() {
 			t.Errorf("%s: ErrModelParamInvalid must not penalize account: %+v", uid, st)
+		}
+	}
+}
+
+// TestChatModelParamInvalidRetryOnceRecovers 11133 偶发（20261218 线上实测形态）：
+// 同号重试一次就成功——回 200 正常流，不换号、不罚号。
+func TestChatModelParamInvalidRetryOnceRecovers(t *testing.T) {
+	const upstreamBody = `{"code":11133,"msg":"the request parameters were rejected by the model provider"}`
+	var calls int
+	var auths []string
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		calls++
+		auths = append(auths, authz)
+		if calls == 1 {
+			return 400, upstreamBody, false
+		}
+		return 200, sseOK, true
+	})
+	p := testPoolWith(
+		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
+	)
+	p.SetCredits("bad", 2000, 0)
+	p.SetCredits("good", 1000, 0)
+	h := NewHandler(Config{Pool: p, Upstream: up})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s (11133 偶发重试应成功)", rec.Code, rec.Body)
+	}
+	if calls != 2 {
+		t.Fatalf("upstream calls=%d want 2（原请求 + 一次同号重试）", calls)
+	}
+	if auths[0] != auths[1] {
+		t.Fatalf("重试必须同号：%v", auths)
+	}
+	if !strings.Contains(rec.Body.String(), "你好") {
+		t.Errorf("body 缺正常内容：%s", rec.Body.String())
+	}
+	for _, uid := range []string{"bad", "good"} {
+		st, _ := p.Status(uid)
+		if st.Cooling || st.Disabled || st.ErrTotal != 0 || st.BreakerFails != 0 ||
+			st.ConsecutiveFails != 0 || !st.DegradeUntil.IsZero() {
+			t.Errorf("%s: 11133 重试不得罚号: %+v", uid, st)
 		}
 	}
 }

@@ -105,6 +105,11 @@ func egressBackoff(streak int, base time.Duration) time.Duration {
 // 测试置 0 关闭该路径（与 rotateBackoffBase 同口径）。
 var busyWaitCap = 10 * time.Second
 
+// paramInvalidRetryWait 11133（模型供应商拒绝参数）偶发拒绝的同号重试等待。
+// 上游拒绝前已烧数秒（非参数校验秒拒），隔一小会儿再打一次有机会换到正常节点；
+// 测试置 0 跳过真实等待（TestMain 已置）。
+var paramInvalidRetryWait = 500 * time.Millisecond
+
 // busyWaitFor 报告本请求该为「模型繁忙」等多久再试（0 = 不等，直接按 503 报）。
 // 只有纯 14003 阻塞、且剩余冷却在上限内才值得等：11102/11158 换号重试必然同样
 // 失败，冷却已被连续命中拉长到上限外说明上游真的持续繁忙，等待只是让客户端干耗。
