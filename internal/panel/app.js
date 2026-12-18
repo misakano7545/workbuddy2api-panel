@@ -19,6 +19,17 @@ function prefSet(k, v) {
 let remarksCache = null;
 let proxyData = null, proxyPage = 1, proxyLoading = false, proxyEditID = null, proxySettingsDirty = false;
 let theme = localStorage.getItem(LS_THEME) || 'auto';   // auto | light | dark
+/* 用量单位偏好（英文 k/m/b ⇄ 中文 万/亿/万亿/亿亿）：模块级声明放顶部，避开 TDZ。 */
+let tokenUnitStyle = 'english';
+try { if (localStorage.getItem('wb2api.tokenUnit') === 'zh') tokenUnitStyle = 'zh'; } catch (e) { /* 隐私模式按英文 */ }
+/* 中文量级表必须从大到小排：formatTokenCount 从前往后取第一个 n >= base，
+   进位升级依赖 indexOf(picked)-1 就是上一档。 */
+const zhTokenUnits = [
+  { base: 1e16, suffix: '亿亿' },
+  { base: 1e12, suffix: '万亿' },
+  { base: 1e8, suffix: '亿' },
+  { base: 1e4, suffix: '万' },
+];
 let view = 'accounts';
 let overviewData = null, cfgLoaded = null, updateData = null, updateBusy = false;
 let logPin = true, loginState = null, loginTimer = null, loginStartAt = 0;
@@ -1376,7 +1387,7 @@ function toggleTokenUnit() {
   if (typeof lastAccountsList !== 'undefined' && lastAccountsList.length) renderAccounts(lastAccountsList);
   // 用量页可能没渲染过（用户没打开过），renderUsage 内部自行判断数据是否就绪。
   // 传当前缓存重绘（renderUsage 会把入参存回 usageData，传 undefined 会清空数据）。
-  if (typeof usageData !== undefined && usageData && usageData.totals) {
+  if (typeof usageData !== 'undefined' && usageData && usageData.totals) {
     try { renderUsage(usageData); } catch (_) {}
   }
   toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');
