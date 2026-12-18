@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	_ "net/http/pprof" // WB2API_PPROF 打开时提供 /debug/pprof（默认无监听）
@@ -18,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1329,7 +1331,10 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("upstream.timeout_seconds", current.Upstream.TimeoutSeconds, next.Upstream.TimeoutSeconds)
 	changed("upstream.header_timeout_seconds", current.Upstream.HeaderTimeoutSeconds, next.Upstream.HeaderTimeoutSeconds)
 	changed("upstream.idle_timeout_seconds", current.Upstream.IdleTimeoutSeconds, next.Upstream.IdleTimeoutSeconds)
-	changed("upstream.model_idle_timeout_seconds", current.Upstream.ModelIdleTimeoutSeconds, next.Upstream.ModelIdleTimeoutSeconds)
+	// map 用语义比较：nil 与空 map 等价（否则缺键配置 vs 面板提交空对象会误报）。
+	if !maps.Equal(current.Upstream.ModelIdleTimeoutSeconds, next.Upstream.ModelIdleTimeoutSeconds) {
+		out = append(out, "upstream.model_idle_timeout_seconds")
+	}
 	changed("upstream.user_agent", current.Upstream.UserAgent, next.Upstream.UserAgent)
 	changed("upstream.client_version", current.Upstream.ClientVersion, next.Upstream.ClientVersion)
 	changed("upstream.cli_version", current.Upstream.CliVersion, next.Upstream.CliVersion)
@@ -1362,7 +1367,12 @@ func restartRequiredFields(current, next *Config) []string {
 	// 实际扫描没起、也没有任何提示。
 	changed("pool.quota_scan_enabled", current.Pool.QuotaScanEnabled, next.Pool.QuotaScanEnabled)
 	// 模型白名单与开关同形：只在装配期注入 scheduler（没有热改入口），改完要重启。
-	changed("pool.quota_scan_models", current.Pool.QuotaScanModels, next.Pool.QuotaScanModels)
+	// 用 slices.Equal 而不是 reflect.DeepEqual：旧配置缺键/null 反序列化为 nil，
+	// 面板表单空输入提交 []（非 nil 空切片），两者语义完全一样（都不限白名单）；
+	// DeepEqual 会把它们判成变化，导致每次保存都误报需要重启。
+	if !slices.Equal(current.Pool.QuotaScanModels, next.Pool.QuotaScanModels) {
+		out = append(out, "pool.quota_scan_models")
+	}
 	changed("admin", current.Admin, next.Admin)
 	changed("metrics", current.Metrics, next.Metrics)
 	changed("alerting", current.Alerting, next.Alerting)
