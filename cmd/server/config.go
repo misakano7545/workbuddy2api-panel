@@ -615,6 +615,12 @@ type Config struct {
 		// 不按到期时间排序、与批次金额无关（issue #101 对齐实现口径）。
 		// 关闭后完全不使用到期信息选号。
 		PreferExpiring bool `json:"prefer_expiring"`
+		// ExpiringTodayFirst 今日到期积分优先清仓（硬路由，默认 false，热生效）。
+		// 开启后选号在可用候选里硬选「今日到期批次最早」的账号，把今天即将过期的
+		// 积分先烧掉；该账号今日桶扣完后切下一个今日到期账号，全部烧完后回退既有
+		// 加权/策略路由。硬路由期间临时忽略保留积分/积分保底（允许烧穿）并绕过
+		// 会话粘性；禁用/暂停/冷却/模型规则/在途上限/当日积分预算仍然生效。
+		ExpiringTodayFirst bool `json:"expiring_today_first"`
 		// ExpiringSoon 快过期积分窗口（如 "720h"=30天）：签到/余额刷新时，到期时间在
 		// 此窗口内的批次令账号命中上述加权；窗口开大 → 命中账号变多、
 		// 偏好被稀释。空/0 = 禁用该加权门槛。
@@ -1454,6 +1460,11 @@ func applyEnv(c *Config) {
 			c.Pool.PreferExpiring = b
 		}
 	}
+	if v := os.Getenv("WB2A_EXPIRING_TODAY_FIRST"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Pool.ExpiringTodayFirst = b
+		}
+	}
 }
 
 // EnvironmentManagedFields 列出被启动环境变量覆盖的配置字段路径（**值不回传**——
@@ -1481,6 +1492,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_THINKING_CLIENT_PRIORITY", "thinking.client_priority", "bool"},
 		{"WB2A_THINKING_OVERRIDE_SCOPE", "thinking.override_scope", ""},
 		{"WB2A_EXPIRING_SOON", "pool.expiring_soon", ""}, {"WB2A_PREFER_EXPIRING", "pool.prefer_expiring", "bool"},
+		{"WB2A_EXPIRING_TODAY_FIRST", "pool.expiring_today_first", "bool"},
 		{"WB2A_SCHEDULE_JITTER_MINUTES", "schedule.jitter_minutes", "int"},
 		{"WB2A_SCHEDULE_ACCOUNT_SPREAD_MINUTES", "schedule.account_spread_minutes", "int"},
 		{"WB2A_SCHEDULE_ACCOUNT_SPREAD_MIN_GAP_SECONDS", "schedule.account_spread_min_gap_seconds", "int"},

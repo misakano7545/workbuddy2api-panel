@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 )
 
@@ -70,6 +71,10 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	var cands []*entry
 	// exclusiveHeld 只因为「模型免费号调不通」被挡下的号（见下方 relaxation）。
 	var exclusiveHeld []*entry
+	// todayCands 今日到期硬路由候选（仅 expiringTodayFirst 开启时收集）：
+	// 健康/模型可用/在途未满/tried 仍须满足，但临时跳过保留积分、积分保底与媒体保留线，
+	// 允许把今天即将过期的积分烧穿。
+	var todayCands []*entry
 	for uid, e := range p.byUID {
 		if tried != nil && tried[uid] {
 			continue
@@ -78,6 +83,14 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 		// status 只读遍历天然跳过过期项，但内存条目必须在此真正删除）。
 		e.pruneExpiredModelCooldowns(now)
 		e.pruneExpiredModelCosts(now)
+		// 今日到期硬路由候选：与常规候选并行收集（常规候选仍用于无今日目标时的回退）。
+		if p.expiringTodayFirst && realmOK(e) && e.exactCredits() > 0 {
+			if _, ok := todayExpiringDeadline(e, now); ok &&
+				p.selectableIgnoringBalance(e, now, reqModel) &&
+				!p.exclusiveBlockedForRealmModel(e, reqModel, realm) {
+				todayCands = append(todayCands, e)
+			}
+		}
 		if !selectableOf(e) {
 			continue
 		}
@@ -92,6 +105,17 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 			continue // 本次扣完会跌破保留线：媒体派发前的硬下限
 		}
 		cands = append(cands, e)
+	}
+	// 今日到期积分优先清仓（硬路由）：只要存在今日到期且可选的候选，就把请求压到
+	// 最早到期的一个号上；今日桶扣完后自动切下一个今日到期号，全池今日桶都烧完
+	// （todayCands 为空）才回到既有加权/策略路径。
+	if p.expiringTodayFirst && len(todayCands) > 0 {
+		if selected := pickTodayExpiring(todayCands, now); selected != nil {
+			selected.lastUsed = now // 锁内即时标记：下一个进入 pick 的 goroutine 立即看到本号已用
+			p.pickSeq++
+			selected.usedSeq = p.pickSeq
+			return selected.a
+		}
 	}
 	// 池里只剩「已知免费」的号：放行。宁可撞一次 11158（随后进模型级负缓存），
 	// 也好过把「有号但都没订阅」变成「无号可用」。
@@ -598,6 +622,67 @@ func expiringNow(e *entry, now time.Time) bool {
 		e.creditsEarliestRemaining > 0 &&
 		!e.creditsEarliestExpiry.IsZero() &&
 		e.creditsEarliestExpiry.After(now)
+}
+
+// todayExpiringDeadline 返回账号当前仍有效的「今日到期」批次的最早到期时刻
+// （UTC+8 自然日 = 今天、Remain > 0 且 ExpireAt 未过）。没有则 ok=false。
+//
+// 优先读 expiryBuckets（与面板「积分到期提醒」同口径）；只有旧状态/测试未写
+// buckets 时才回落 creditsEarliestExpiry/CreditsEarliestRemaining，避免陈旧旧字段
+// 与已更新的 buckets 打架（例如今日桶已从 buckets 扣掉、旧字段还残留）。
+func todayExpiringDeadline(e *entry, now time.Time) (time.Time, bool) {
+	today := cst.Day(now)
+	if len(e.expiryBuckets) > 0 {
+		var best time.Time
+		for _, b := range e.expiryBuckets {
+			if b.Remain <= 0 || !b.ExpireAt.After(now) || cst.Day(b.ExpireAt) != today {
+				continue
+			}
+			if best.IsZero() || b.ExpireAt.Before(best) {
+				best = b.ExpireAt
+			}
+		}
+		if !best.IsZero() {
+			return best, true
+		}
+		return time.Time{}, false
+	}
+	if e.creditsEarliestRemaining > 0 && e.creditsEarliestExpiry.After(now) &&
+		cst.Day(e.creditsEarliestExpiry) == today {
+		return e.creditsEarliestExpiry, true
+	}
+	return time.Time{}, false
+}
+
+// pickTodayExpiring 在今日到期硬候选里按 (到期时刻升序, UID 升序) 选唯一目标。
+// 同到期时刻用稳定 UID 而不是动态余量排序：余量一扣减就变化，会令流量在两个号间
+// 来回抖动；UID 序稳定且可复现。
+func pickTodayExpiring(cands []*entry, now time.Time) *entry {
+	var best *entry
+	var bestAt time.Time
+	for _, e := range cands {
+		at, ok := todayExpiringDeadline(e, now)
+		if !ok {
+			continue
+		}
+		if best == nil || at.Before(bestAt) || (at.Equal(bestAt) && e.a.UID < best.a.UID) {
+			best, bestAt = e, at
+		}
+	}
+	return best
+}
+
+// selectableIgnoringBalance 与 selectable 同口径，但跳过保留积分停牌（reserveBlocked，
+// 含软线）：仅供今日到期硬路由使用——目标是把今天要过期的积分烧掉，允许用穿保留线。
+// 禁用/暂停/冷却/熔断/连败降权/模型规则/在途上限/当日积分预算仍然生效。
+func (p *Pool) selectableIgnoringBalance(e *entry, now time.Time, model string) bool {
+	if p.inFlightFull(e) || p.dailyCapped(e, now) {
+		return false
+	}
+	if model != "" {
+		return e.healthyForModel(now, model)
+	}
+	return e.healthy(now)
 }
 
 // expiringUrgency 快过期账号的紧迫度倍率（1 = 不加权）。
