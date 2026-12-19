@@ -1468,3 +1468,138 @@ func TestResponsesBeginRejectsOversizedInput(t *testing.T) {
 		t.Fatal("已登记的 id 应查得到历史")
 	}
 }
+
+func TestResponsesMessagePhase(t *testing.T) {
+	// 1. 非流式无工具：final_answer
+	respNoTools := chatCompletionToResponse(map[string]any{
+		"id": "chatcmpl-final",
+		"choices": []any{map[string]any{
+			"message":       map[string]any{"role": "assistant", "content": "Done!"},
+			"finish_reason": "stop",
+		}},
+	}, nil)
+	out := respNoTools["output"].([]any)
+	if len(out) != 1 || out[0].(map[string]any)["phase"] != "final_answer" {
+		t.Fatalf("非流式无工具应为 final_answer: %#v", out)
+	}
+
+	// 2. 非流式有工具：commentary
+	respWithTools := chatCompletionToResponse(map[string]any{
+		"id": "chatcmpl-commentary",
+		"choices": []any{map[string]any{
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": "Checking...",
+				"tool_calls": []any{map[string]any{
+					"id":       "call_1",
+					"type":     "function",
+					"function": map[string]any{"name": "Bash", "arguments": "{}"},
+				}},
+			},
+			"finish_reason": "tool_calls",
+		}},
+	}, nil)
+	outTools := respWithTools["output"].([]any)
+	if len(outTools) != 2 || outTools[0].(map[string]any)["phase"] != "commentary" {
+		t.Fatalf("非流式有工具应为 commentary: %#v", outTools)
+	}
+
+	// 3. 非流式 reasoning + message + tool_call：ID 唯一且空 call_id 有兜底
+	respMixed := chatCompletionToResponse(map[string]any{
+		"id": "chatcmpl-mixed",
+		"choices": []any{map[string]any{
+			"message": map[string]any{
+				"role":              "assistant",
+				"reasoning_content": "thinking",
+				"content":           "Running tool...",
+				"tool_calls": []any{map[string]any{
+					"type":     "function",
+					"function": map[string]any{"name": "Bash", "arguments": "{}"},
+				}},
+			},
+			"finish_reason": "tool_calls",
+		}},
+	}, nil)
+	outMixed := respMixed["output"].([]any)
+	if len(outMixed) != 3 {
+		t.Fatalf("非流式混合输出项数=%d want 3: %#v", len(outMixed), outMixed)
+	}
+	if outMixed[0].(map[string]any)["id"] != "rs_chatcmpl-mixed_0" {
+		t.Fatalf("reasoning id=%v", outMixed[0].(map[string]any)["id"])
+	}
+	if outMixed[1].(map[string]any)["id"] != "msg_chatcmpl-mixed_1" {
+		t.Fatalf("message id=%v", outMixed[1].(map[string]any)["id"])
+	}
+	if outMixed[2].(map[string]any)["call_id"] != "call_chatcmpl-mixed_0" {
+		t.Fatalf("fallback call_id=%v", outMixed[2].(map[string]any)["call_id"])
+	}
+}
+
+func TestResponsesStreamPhaseAndUniqueIDs(t *testing.T) {
+	stream := func(chunks []string) []map[string]any {
+		rec := httptest.NewRecorder()
+		w := &responsesWriter{ResponseWriter: rec, stream: true, meta: &responsesMeta{}}
+		for _, c := range chunks {
+			if err := w.handleFrame("data: " + c); err != nil {
+				t.Fatalf("handleFrame: %v", err)
+			}
+		}
+		if err := w.handleFrame("data: [DONE]"); err != nil {
+			t.Fatalf("done: %v", err)
+		}
+		var doneItems []map[string]any
+		for _, line := range strings.Split(rec.Body.String(), "\n") {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var ev map[string]any
+			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) != nil {
+				continue
+			}
+			if ev["type"] == "response.output_item.done" {
+				if item, ok := ev["item"].(map[string]any); ok {
+					doneItems = append(doneItems, item)
+				}
+			}
+		}
+		return doneItems
+	}
+
+	// 流式空 id + 工具调用：生成非空唯一 id、空 call_id 兜底、message phase 为 commentary
+	items := stream([]string{
+		`{"choices":[{"index":0,"delta":{"reasoning_content":"hmm"}}]}`,
+		`{"choices":[{"index":0,"delta":{"content":"Checking"}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"Bash","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+	})
+	if len(items) != 3 {
+		t.Fatalf("流式输出项数=%d want 3: %#v", len(items), items)
+	}
+	rsID := asString(items[0]["id"])
+	msgID := asString(items[1]["id"])
+	callID := asString(items[2]["call_id"])
+	if !strings.HasPrefix(rsID, "rs_wb2a-") || !strings.HasSuffix(rsID, "_0") {
+		t.Fatalf("reasoning id=%q", rsID)
+	}
+	if !strings.HasPrefix(msgID, "msg_wb2a-") || !strings.HasSuffix(msgID, "_1") {
+		t.Fatalf("message id=%q", msgID)
+	}
+	if items[1]["phase"] != "commentary" {
+		t.Fatalf("tool turn message phase=%v want commentary", items[1]["phase"])
+	}
+	if !strings.HasPrefix(callID, "call_wb2a-") || !strings.HasSuffix(callID, "_0") {
+		t.Fatalf("fallback call_id=%q", callID)
+	}
+
+	// 流式无工具：message phase 为 final_answer
+	finalItems := stream([]string{
+		`{"id":"c-final","choices":[{"index":0,"delta":{"content":"All done."}}]}`,
+		`{"id":"c-final","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+	})
+	if len(finalItems) != 1 || finalItems[0]["phase"] != "final_answer" {
+		t.Fatalf("无工具流式 phase 应为 final_answer: %#v", finalItems)
+	}
+	if finalItems[0]["id"] != "msg_c-final_0" {
+		t.Fatalf("message id=%v", finalItems[0]["id"])
+	}
+}

@@ -1099,7 +1099,7 @@ func chatCompletionToResponse(obj map[string]any, meta *responsesMeta) map[strin
 	if msg != nil {
 		if rc, ok := msg["reasoning_content"].(string); ok && rc != "" {
 			output = append(output, map[string]any{
-				"id":      "rs_" + id,
+				"id":      fmt.Sprintf("rs_%s_%d", id, len(output)),
 				"type":    "reasoning",
 				"status":  status,
 				"summary": []any{map[string]any{"type": "summary_text", "text": rc}},
@@ -1108,15 +1108,20 @@ func chatCompletionToResponse(obj map[string]any, meta *responsesMeta) map[strin
 		content, _ := msg["content"].(string)
 		tcs, _ := msg["tool_calls"].([]any)
 		if content != "" || len(tcs) == 0 {
+			phase := "final_answer"
+			if len(tcs) > 0 {
+				phase = "commentary"
+			}
 			output = append(output, map[string]any{
-				"id":      "msg_" + id,
+				"id":      fmt.Sprintf("msg_%s_%d", id, len(output)),
 				"type":    "message",
 				"status":  status,
+				"phase":   phase,
 				"role":    "assistant",
 				"content": []any{map[string]any{"type": "output_text", "text": content}},
 			})
 		}
-		for _, tci := range tcs {
+		for i, tci := range tcs {
 			tc, _ := tci.(map[string]any)
 			if tc == nil {
 				continue
@@ -1128,6 +1133,9 @@ func chatCompletionToResponse(obj map[string]any, meta *responsesMeta) map[strin
 				args = asString(fn["arguments"])
 			}
 			callID := asString(tc["id"])
+			if callID == "" {
+				callID = fmt.Sprintf("call_%s_%d", id, i)
+			}
 			var item map[string]any
 			if meta.isCustom(name) {
 				// custom(freeform) 回程还原：载荷是整段字符串，不是 JSON 参数。
@@ -1374,6 +1382,7 @@ type streamState struct {
 	// sawFinish/sawDone 上游正常收尾的两种标志：finish_reason 与 [DONE]。
 	// 两者都没有就结束 = 异常 EOF / 断流，此时工具载荷不可信（见 closeOpenItems）。
 	sawFinish, sawDone    bool
+	hasTools              bool
 	id, model             string
 	createdAt             int64
 	outN                  int
@@ -1603,6 +1612,9 @@ func (w *responsesWriter) handleFrame(frame string) error {
 func (w *responsesWriter) handleChunk(obj map[string]any) error {
 	if !w.x.created {
 		id, _ := obj["id"].(string)
+		if id == "" {
+			id = fmt.Sprintf("wb2a-%d", time.Now().UnixNano())
+		}
 		model, _ := obj["model"].(string)
 		w.x.id = id
 		w.x.model = model
@@ -1728,7 +1740,7 @@ func (w *responsesWriter) ensureReasoning() error {
 		return nil
 	}
 	w.x.reasoningIdx = w.nextIdx()
-	w.x.reasoningID = "rs_" + w.x.id
+	w.x.reasoningID = fmt.Sprintf("rs_%s_%d", w.x.id, w.x.reasoningIdx)
 	w.x.reasoningOpen = true
 	if err := w.emit("response.output_item.added", map[string]any{
 		"output_index": w.x.reasoningIdx,
@@ -1758,7 +1770,7 @@ func (w *responsesWriter) ensureMessageText() error {
 	}
 	if !w.x.messageOpen {
 		w.x.messageIdx = w.nextIdx()
-		w.x.msgID = "msg_" + w.x.id
+		w.x.msgID = fmt.Sprintf("msg_%s_%d", w.x.id, w.x.messageIdx)
 		w.x.messageOpen = true
 		if err := w.emit("response.output_item.added", map[string]any{
 			"output_index": w.x.messageIdx,
@@ -1783,6 +1795,9 @@ func (w *responsesWriter) ensureMessageText() error {
 }
 
 func (w *responsesWriter) handleToolDeltas(tcs []any) error {
+	if len(tcs) > 0 {
+		w.x.hasTools = true
+	}
 	if err := w.closeReasoning(); err != nil {
 		return err
 	}
@@ -1809,6 +1824,8 @@ func (w *responsesWriter) handleToolDeltas(tcs []any) error {
 		}
 		if id := asString(tc["id"]); id != "" {
 			acc.id = id
+		} else if acc.id == "" {
+			acc.id = fmt.Sprintf("call_%s_%d", w.x.id, idx)
 		}
 		fn, _ := tc["function"].(map[string]any)
 		args := ""
@@ -2037,10 +2054,15 @@ func (w *responsesWriter) closeMessage() error {
 		}
 		w.x.textOpen = false
 	}
+	phase := "final_answer"
+	if w.x.hasTools || len(w.x.toolOrder) > 0 || len(w.x.tools) > 0 {
+		phase = "commentary"
+	}
 	item := map[string]any{
 		"id":     w.x.msgID,
 		"type":   "message",
 		"status": w.itemStatus(),
+		"phase":  phase,
 		"role":   "assistant",
 		"content": []any{
 			map[string]any{"type": "output_text", "text": w.x.messageText.String()},
