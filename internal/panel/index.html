@@ -1023,10 +1023,15 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
    （第 4 列「操作」曾因此整列消失，#309），列数变了这里也要跟着改。 */
 #view-modelrules .tbl-wrap { overflow-x: clip; }
 #view-modelrules table.acc { min-width: 0; table-layout: fixed; }
-#view-modelrules table.acc th:nth-child(1) { width: 38%; }
-#view-modelrules table.acc th:nth-child(2) { width: 12%; }
-#view-modelrules table.acc th:nth-child(3) { width: 32%; }
-#view-modelrules table.acc th:nth-child(4) { width: 18%; }
+#view-modelrules table.acc th:nth-child(1) { width: 30%; }
+#view-modelrules table.acc th:nth-child(2) { width: 17%; }
+#view-modelrules table.acc th:nth-child(3) { width: 10%; }
+#view-modelrules table.acc th:nth-child(4) { width: 25%; }
+#view-modelrules table.acc th:nth-child(5) { width: 18%; }
+/* 到期列头的 −/+ 与头部「自动」控件：沿用 xs 观感但再压一档，避免挤占固定列宽。 */
+#view-modelrules #mrExpHead button.xs { height: 20px; padding: 0 5px; font-size: 11px; margin: 0 2px; }
+#view-modelrules #mrAutoMode { height: 26px; padding: 0 6px; font-size: 12px; }
+#view-modelrules #mrExecBtn { height: 26px; padding: 0 9px; font-size: 12px; }
 
 #view-modelrules table.acc .who { min-width: 0; max-width: none; }
 #view-modelrules table.acc .who .nm,
@@ -1970,11 +1975,20 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <h3>账号</h3>
             <span class="grow"></span>
             <span class="note" id="mrAccNote"></span>
+            <span class="note" title="自动档在每轮账号快照刷新后按到期同步规则；切换本身不立即执行">自动</span>
+            <select id="mrAutoMode" class="xs" title="关 = 不自动；仅挂载 = 只给无到期号挂满规则；执行 = 双向同步">
+              <option value="off">关</option>
+              <option value="mount">仅挂载</option>
+              <option value="exec">执行</option>
+            </select>
+            <button class="xs" id="mrExecBtn" type="button" title="立即同步一次：N 日内有到期的号去勾规则、无到期的号挂满全部规则">执行</button>
           </header>
           <div class="tbl-wrap">
             <table class="acc">
               <thead><tr>
-                <th>账号</th><th class="num">积分</th><th>已挂规则</th><th class="num">操作</th>
+                <th>账号</th>
+                <th class="num" id="mrExpHead" title="N 个自然日（含今天）内到期的积分子集"><button class="xs" id="mrExpMinus" type="button" title="少一天">−</button><span id="mrExpLabel">7 日到期</span><button class="xs" id="mrExpPlus" type="button" title="多一天">+</button></th>
+                <th class="num">积分</th><th>已挂规则</th><th class="num">操作</th>
               </tr></thead>
               <tbody id="mrAccBody"></tbody>
             </table>
