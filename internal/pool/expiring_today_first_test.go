@@ -1,0 +1,221 @@
+package pool
+
+import (
+	"testing"
+	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
+)
+
+// todayBucketsOrSkip 给「今日到期硬路由」测试造时间戳：所有到期时刻都落在 CST 当天。
+// 时区必须固定 CST（上游自然日口径），夜间临近零点窗口不足时跳过，避免跨日 flake。
+func todayBucketsOrSkip(t *testing.T) (now, first, second, tomorrow time.Time) {
+	t.Helper()
+	now = time.Now()
+	first = now.Add(2 * time.Minute)
+	second = now.Add(4 * time.Minute)
+	tomorrow = now.Add(24 * time.Hour)
+	if cst.Day(first) != cst.Day(now) || cst.Day(second) != cst.Day(now) {
+		t.Skip("测试接近 CST 零点，今日到期窗口不足，跳过")
+	}
+	return
+}
+
+func todaySnapshot(total, todayRemain int64, todayAt time.Time, laterRemain int64, laterAt time.Time) CreditsSnapshot {
+	s := CreditsSnapshot{Remain: total, Total: total}
+	if todayRemain > 0 {
+		s.ExpiryBuckets = append(s.ExpiryBuckets, ExpiryBucket{
+			Date: cst.Day(todayAt), ExpireAt: todayAt, Remain: todayRemain,
+		})
+	}
+	if laterRemain > 0 {
+		s.ExpiryBuckets = append(s.ExpiryBuckets, ExpiryBucket{
+			Date: cst.Day(laterAt), ExpireAt: laterAt, Remain: laterRemain,
+		})
+	}
+	return s
+}
+
+// TestExpiringTodayFirstRoutesAndHandsOff 硬路由核心语义：
+// 所有请求集中到今日到期最早的账号；其今日桶扣完后自动切下一个今日到期账号；
+// 全池今日桶都烧完后退回既有加权路由（不会继续压到明天的号）。
+func TestExpiringTodayFirstRoutesAndHandsOff(t *testing.T) {
+	withNoPickGap(t)
+	_, aAt, bAt, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	// 随机源固定返回 0：普通加权路由会选余额最大的 c（1000），用来验证硬路由确实压过了它。
+	p.SetRandomSource(func(n int64) int64 { return 0 })
+	for _, uid := range []string{"a", "b", "c"} {
+		p.Add(&auth.Auth{UID: uid})
+	}
+	p.SetCreditsSnapshot("a", todaySnapshot(100, 10, aAt, 90, tomorrowAt))
+	p.SetCreditsSnapshot("b", todaySnapshot(100, 20, bAt, 80, tomorrowAt))
+	p.SetCreditsSnapshot("c", todaySnapshot(1000, 0, time.Time{}, 1000, tomorrowAt))
+	p.SetExpiringTodayFirst(true)
+
+	for i := 0; i < 5; i++ {
+		got := p.Pick()
+		if got == nil || got.UID != "a" {
+			t.Fatalf("第 %d 次应硬选今日最早到期的 a（即使 c 余额高得多），得到 %v", i+1, got)
+		}
+	}
+	// 消费掉 a 的今日桶 10 分（余额 100→90；今日桶 10→0 被移除，最早批次变明天）。
+	p.NoteModelCost("a", "m", 10, 1000)
+	if got := p.Pick(); got == nil || got.UID != "b" {
+		t.Fatalf("a 今日桶耗尽后应切到下一个今日到期号 b，得到 %v", got)
+	}
+	// 消费掉 b 的今日桶 20 分（余额 100→80）。
+	p.NoteModelCost("b", "m", 20, 1000)
+	// 今日桶全部耗尽 → 回退普通路由；random=0 命中余额最高的 c（1000 > 90/80）。
+	if got := p.Pick(); got == nil || got.UID != "c" {
+		t.Fatalf("今日桶烧完后应退回普通加权路由（命中余额最高的 c），得到 %v", got)
+	}
+}
+
+// TestExpiringTodayFirstTieBreaksByUID 同到期时刻用稳定 UID 排序，不按动态余量抖动。
+func TestExpiringTodayFirstTieBreaksByUID(t *testing.T) {
+	withNoPickGap(t)
+	_, at, _, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	for _, uid := range []string{"z", "a"} {
+		p.Add(&auth.Auth{UID: uid})
+	}
+	p.SetCreditsSnapshot("z", todaySnapshot(100, 50, at, 50, tomorrowAt))
+	p.SetCreditsSnapshot("a", todaySnapshot(100, 50, at, 50, tomorrowAt))
+	p.SetExpiringTodayFirst(true)
+	for i := 0; i < 3; i++ {
+		if got := p.Pick(); got == nil || got.UID != "a" {
+			t.Fatalf("同到期时刻应按 UID 稳定选 a，第 %d 次得到 %v", i+1, got)
+		}
+	}
+}
+
+// TestExpiringTodayFirstIgnoresReserveAndFloor 硬路由按用户批注允许烧穿：
+// 保留积分停牌与积分保底对今日到期候选不生效；但关闭硬路由后闸门恢复。
+func TestExpiringTodayFirstIgnoresReserveAndFloor(t *testing.T) {
+	withNoPickGap(t)
+	_, aAt, _, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	p.Add(&auth.Auth{UID: "a"})
+	p.Add(&auth.Auth{UID: "b"})
+	// a 今日桶 5 分、总余额 5 分：既低于保留积分 10，也低于积分保底 100。
+	p.SetCreditsSnapshot("a", todaySnapshot(5, 5, aAt, 0, time.Time{}))
+	// b 无今日到期桶、余额充足。
+	p.SetCreditsSnapshot("b", todaySnapshot(1000, 0, time.Time{}, 1000, tomorrowAt))
+	p.SetReserveCredits(10)
+	p.SetCreditFloor(100)
+	p.SetModelRateOf(func(realm, model string) string { return "1.0" })
+	p.SetExpiringTodayFirst(true)
+
+	if got := p.PickExcludingForModel(nil, "paid-model"); got == nil || got.UID != "a" {
+		t.Fatalf("硬路由应忽略保留积分/积分保底，仍选今日到期 a，得到 %v", got)
+	}
+
+	// a 冷却后必须让位：禁用/冷却等健康闸门仍生效（不是无脑选 a）。
+	p.Cooldown("a", CoolSoft, time.Hour, "test")
+	if got := p.PickExcludingForModel(nil, "paid-model"); got == nil || got.UID != "b" {
+		t.Fatalf("a 冷却后应让位给 b，得到 %v", got)
+	}
+
+	// 关闭硬路由：a 的保留积分/保底闸门恢复，不能再选 a（只应选 b）。
+	p2 := New("")
+	p2.Add(&auth.Auth{UID: "a"})
+	p2.Add(&auth.Auth{UID: "b"})
+	p2.SetCreditsSnapshot("a", todaySnapshot(5, 5, aAt, 0, time.Time{}))
+	p2.SetCreditsSnapshot("b", todaySnapshot(1000, 0, time.Time{}, 1000, tomorrowAt))
+	p2.SetReserveCredits(10)
+	p2.SetCreditFloor(100)
+	p2.SetModelRateOf(func(realm, model string) string { return "1.0" })
+	if got := p2.PickExcludingForModel(nil, "paid-model"); got == nil || got.UID != "b" {
+		t.Fatalf("关闭硬路由后 a 应被保留积分/保底挡住，只选 b，得到 %v", got)
+	}
+}
+
+// TestExpiringTodayFirstSpillsWhenInFlightFull 单号在途上限仍生效：
+// 目标号在途满后溢出到下一个今日到期号（对应线上 max_in_flight=6 的溢出语义）。
+func TestExpiringTodayFirstSpillsWhenInFlightFull(t *testing.T) {
+	withNoPickGap(t)
+	_, aAt, bAt, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	p.SetMaxInFlight(1)
+	p.Add(&auth.Auth{UID: "a"})
+	p.Add(&auth.Auth{UID: "b"})
+	p.SetCreditsSnapshot("a", todaySnapshot(100, 50, aAt, 50, tomorrowAt))
+	p.SetCreditsSnapshot("b", todaySnapshot(100, 50, bAt, 50, tomorrowAt))
+	p.SetExpiringTodayFirst(true)
+
+	if got := p.Pick(); got == nil || got.UID != "a" {
+		t.Fatalf("在途未满时应选今日最早到期的 a，得到 %v", got)
+	}
+	if !p.Acquire("a") {
+		t.Fatal("a 首个在途名额应可获取")
+	}
+	if got := p.Pick(); got == nil || got.UID != "b" {
+		t.Fatalf("a 在途满后应溢出到下一个今日到期号 b，得到 %v", got)
+	}
+}
+
+// TestExpiringTodayFirstOffLeavesWeightedRouting 开关关闭时行为保持原样：
+// 即使 a 今日到期更早，普通加权仍应命中余额更高的 b。
+func TestExpiringTodayFirstOffLeavesWeightedRouting(t *testing.T) {
+	withNoPickGap(t)
+	_, aAt, bAt, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	p.SetRandomSource(func(n int64) int64 { return 0 })
+	p.Add(&auth.Auth{UID: "a"})
+	p.Add(&auth.Auth{UID: "b"})
+	p.SetCreditsSnapshot("a", todaySnapshot(100, 100, aAt, 0, time.Time{}))
+	p.SetCreditsSnapshot("b", todaySnapshot(1000, 100, bAt, 900, tomorrowAt))
+
+	if got := p.Pick(); got == nil || got.UID != "b" {
+		t.Fatalf("开关关闭时应维持加权路由选余额最高的 b，得到 %v", got)
+	}
+	p.SetExpiringTodayFirst(true)
+	if got := p.Pick(); got == nil || got.UID != "a" {
+		t.Fatalf("开启后应硬选今日最早到期的 a，得到 %v", got)
+	}
+}
+
+// TestExpiringTodayFirstFallsBackWithoutTodayBucket 没有任何今日到期桶时直接回退普通路由。
+func TestExpiringTodayFirstFallsBackWithoutTodayBucket(t *testing.T) {
+	withNoPickGap(t)
+	_, _, _, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	p.SetRandomSource(func(n int64) int64 { return 0 })
+	p.Add(&auth.Auth{UID: "small"})
+	p.Add(&auth.Auth{UID: "big"})
+	p.SetCreditsSnapshot("small", todaySnapshot(100, 0, time.Time{}, 100, tomorrowAt))
+	p.SetCreditsSnapshot("big", todaySnapshot(1000, 0, time.Time{}, 1000, tomorrowAt))
+	p.SetExpiringTodayFirst(true)
+	for i := 0; i < 5; i++ {
+		if got := p.Pick(); got == nil || got.UID != "big" {
+			t.Fatalf("无今日到期桶时应回退普通加权路由选 big，第 %d 次得到 %v", i+1, got)
+		}
+	}
+}
+
+// TestNoteModelCostTokenlessDeductsBalanceAndExpiryBucket 3D 等 tokens=0 的实扣也要
+// 扣本地余额与到期桶：否则今日到期硬路由最长 5 分钟仍认为今日桶没烧完而打在同一号上。
+func TestNoteModelCostTokenlessDeductsBalanceAndExpiryBucket(t *testing.T) {
+	_, todayAt, _, tomorrowAt := todayBucketsOrSkip(t)
+	p := New("")
+	p.Add(&auth.Auth{UID: "u"})
+	p.SetCreditsSnapshot("u", todaySnapshot(100, 30, todayAt, 70, tomorrowAt))
+
+	// 扣 40：今日桶 30 先归零，剩余 10 从明日桶扣（70→60）。
+	p.NoteModelCost("u", "hy-3d", 40, 0)
+
+	p.mu.RLock()
+	e := p.byUID["u"]
+	credits := e.credits
+	earliestRemaining := e.creditsEarliestRemaining
+	buckets := append([]ExpiryBucket(nil), e.expiryBuckets...)
+	p.mu.RUnlock()
+	if credits != 60 {
+		t.Fatalf("tokens=0 实扣应扣余额：credits=%d want 60", credits)
+	}
+	if earliestRemaining != 60 || len(buckets) != 1 || buckets[0].Remain != 60 {
+		t.Fatalf("tokens=0 实扣应按 FEFO 扣桶：earliest=%d buckets=%+v", earliestRemaining, buckets)
+	}
+}

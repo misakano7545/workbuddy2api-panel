@@ -1,6 +1,7 @@
 'use strict';
 /* ── 状态 ─────────────────────────────────────────────────────────── */
 const LS_KEY = 'wb2api.key', LS_THEME = 'wb2api.theme';
+const LS_NAV_COLLAPSED = 'wb2api.navCollapsed';   // 桌面侧栏收起（theme.js 首屏也读它）
 /* 账号备注的本机键（模块级声明放顶部，避开 TDZ）。 */
 const LS_REMARKS = 'wb2api.remarks.v1';
 /* 下拉框记忆（issue #160）的单一键：日志范围、模型排序这类纯 UI 偏好存一份 JSON。
@@ -84,6 +85,63 @@ if (btnNav && navScrim) {
   navScrim.onclick = () => navSet(false);
 }
 addEventListener('keydown', e => { if (e.key === 'Escape') navSet(false); });
+
+/* ── 桌面侧栏收起（≥761px 图标栏） ────────────────────────────────────
+   按钮 #btnNavCollapse 只在桌面显示；≤760px 由 CSS 隐藏、收起类名也被媒体查询隔离，
+   抽屉逻辑（#btnNav / #navScrim）保持原样。收起类挂在 <html> 上，theme.js 在首屏
+   样式解析前就会按 localStorage 恢复，避免刷新时先展开再收起闪一下。 */
+const navCollapseBtn = $('btnNavCollapse');
+const navSigEl = navEl ? navEl.querySelector('.sig') : null;
+function navCollapsed() {
+  return document.documentElement.classList.contains('nav-collapsed');
+}
+function navCollapseLabel(on) {
+  const text = on ? '展开侧栏' : '收起侧栏';
+  if (!navCollapseBtn) return;
+  navCollapseBtn.title = text;
+  navCollapseBtn.setAttribute('aria-label', text);
+  navCollapseBtn.setAttribute('aria-expanded', String(!on));
+}
+function navSigTitle() {
+  if (!navSigEl) return;
+  const state = $('navState') ? $('navState').textContent : '';
+  const ver = $('navVer') ? $('navVer').textContent : '';
+  const redis = $('navRedis') ? $('navRedis').textContent : '';
+  navSigEl.title = [state, ver, redis].filter(Boolean).join(' · ');
+}
+function setNavCollapsed(on, persist = true) {
+  document.documentElement.classList.toggle('nav-collapsed', !!on);
+  navCollapseLabel(!!on);
+  navSigTitle();
+  if (!persist) return;
+  try {
+    if (on) localStorage.setItem(LS_NAV_COLLAPSED, '1');
+    else localStorage.removeItem(LS_NAV_COLLAPSED);
+  } catch (e) { /* 隐私模式：收起状态只留本次会话 */ }
+}
+let navAnimTimer = null;
+function navMarkAnimating() {
+  if (typeof matchMedia !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  document.documentElement.classList.add('nav-animating');
+  if (navAnimTimer) clearTimeout(navAnimTimer);
+  /* 比 CSS 的 .15s 略长一点，保证过渡结束前模糊/渐变保持关闭；连点会重新计时。 */
+  navAnimTimer = setTimeout(() => {
+    document.documentElement.classList.remove('nav-animating');
+    navAnimTimer = null;
+  }, 200);
+}
+if (navCollapseBtn) {
+  navCollapseBtn.onclick = () => {
+    navMarkAnimating();
+    setNavCollapsed(!navCollapsed());
+  };
+}
+/* 首屏类名由 theme.js 先加；这里同步按钮文案与存储兜底（theme.js 缓存/存储异常也一致）。 */
+(function initNavCollapsed() {
+  let stored = false;
+  try { stored = localStorage.getItem(LS_NAV_COLLAPSED) === '1'; } catch (e) { /* 隐私模式 */ }
+  setNavCollapsed(stored || navCollapsed(), false);
+})();
 
 /* ── 请求 ─────────────────────────────────────────────────────────── */
 async function api(path, opts = {}) {
@@ -428,6 +486,25 @@ function rateLimitRowsHtml(rows, now, realm) {
       route + '</div>';
   }).join('') + '</div>';
 }
+
+// 用量单位制：english（k/m/b，默认，与原行为一致）或 zh（万/亿/万亿/亿亿）。
+// 从 localStorage 恢复单位设置（刷新后保持用户选择；隐私模式读不到时回退 english）。
+let tokenUnitStyle = (() => {
+  try {
+    return (typeof localStorage !== 'undefined' && localStorage.getItem('wb2api.tokenUnit') === 'zh') ? 'zh' : 'english';
+  } catch (_) {
+    return 'english';
+  }
+})();
+
+// zhTokenUnits 中文数量级：万 → 亿 → 万亿 → 亿亿（万进）。
+// 刻意不含「百万 / 百亿」：中文里它们是组合词而非独立量级，万进制更自然。
+const zhTokenUnits = [
+  { suffix: '亿亿', base: 1e16 },
+  { suffix: '万亿', base: 1e12 },
+  { suffix: '亿', base: 1e8 },
+  { suffix: '万', base: 1e4 },
+];
 
 function formatTokenCount(tokens) {
   if (tokens == null || tokens === '') return '—';
@@ -1165,6 +1242,7 @@ async function loadOverview(quiet) {
     $('navState').textContent = d.healthy > 0 ? '服务正常' : (d.total ? '无可用账号' : '待添加账号');
     const p = $('navPulse');
     p.className = 'pulse' + (d.healthy > 0 ? '' : (d.total ? ' warn' : ' bad'));
+    if (typeof navSigTitle === 'function') navSigTitle();
     $('accNote').textContent = d.in_flight_full ? d.in_flight_full + ' 个账号在途占满' : '';
     const up = Math.floor(d.uptime_sec);
     $('subMeta').textContent = '运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') + Math.floor(up % 86400 / 3600) + ' 时 ' + Math.floor(up % 3600 / 60) + ' 分';
@@ -1177,6 +1255,12 @@ async function loadOverview(quiet) {
     }
     // 到期提醒随首页统计一起刷新：只用响应里已有的最早到期快照，零上游请求。
     renderExpirySnapshot(d);
+    // 模型规则页的账号表吃同一份 overview 快照：到期列随刷新重算；自动档在本轮刷新
+    // 渲染完成后才跑（点控件本身不立即执行，避免与下一轮轮询连跑两次）。
+    if (view === 'modelrules' && $('mrAccBody')) {
+      renderRuleAccounts();
+      mrAutoTick();
+    }
   } catch (e) {
     // 轮询（quiet）时也留痕：渲染异常被静默吞掉的表现就是「统计正常、表格空白」
     console.error('[panel] 首页刷新失败', e);
@@ -1376,7 +1460,7 @@ function toggleTokenUnit() {
   if (typeof lastAccountsList !== 'undefined' && lastAccountsList.length) renderAccounts(lastAccountsList);
   // 用量页可能没渲染过（用户没打开过），renderUsage 内部自行判断数据是否就绪。
   // 传当前缓存重绘（renderUsage 会把入参存回 usageData，传 undefined 会清空数据）。
-  if (typeof usageData !== undefined && usageData && usageData.totals) {
+  if (typeof usageData !== 'undefined' && usageData && usageData.totals) {
     try { renderUsage(usageData); } catch (_) {}
   }
   toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');
@@ -2564,6 +2648,7 @@ const CFG_MAP = {
   balance_window: ['pool', 'balance_window'],
   credit_floor: ['pool', 'credit_floor'], credit_floor_max_rate: ['pool', 'credit_floor_max_rate'],
   prefer_expiring: ['pool', 'prefer_expiring'], expiring_soon: ['pool', 'expiring_soon'],
+  expiring_today_first: ['pool', 'expiring_today_first'],
   soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
   breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
   idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
@@ -3138,6 +3223,8 @@ function refreshVisible() {
   else if (view === 'taskscenter') { loadOverview(true); reattachQueueView(); }
   // 模型限流映射页的数字是实时额度，同样只在它可见时刷；quiet=true 保住上一屏。
   else if (view === 'modellimits') { loadOverview(true); loadModelLimits(true); }
+  // 模型规则页也要刷 overview（到期列吃账户快照，自动档靠这轮刷新触发）。
+  else if (view === 'modelrules') { loadOverview(true); }
 }
 // startPolling（重）建轮询定时器。间隔取 pollIntervalMs（服务端配置可调）；
 // pollAutoRefresh=false（配置为负）时不开表——只在用户手动操作时更新。
@@ -7144,6 +7231,22 @@ let mrPick = new Set();  // 编辑弹窗里已勾选的模型 id（带前缀）
 let mrApplyRule = null;   // 「应用」弹窗正在处理的规则
 let mrApplyPick = new Set(); // 应用弹窗里勾选的 uid（勾上 = 要挂这条规则）
 
+/* 规则同步（issue #409）：N 日内有到期积分的号摘掉规则去烧快到期积分，没有到期的号
+   挂满全部规则养着。纯前端用 overview 已有的本地快照（零额外上游请求）；阈值与
+   自动档存本机偏好，按东八区自然日（含今天与第 N 天）。 */
+let mrExpDays = (() => {
+  const raw = prefGet('mrExpDays');
+  return raw === '' ? 7 : mrNormDays(raw);
+})();
+let mrAutoMode = (() => {
+  const v = prefGet('mrAutoMode');
+  return v === 'mount' || v === 'exec' ? v : 'off';
+})();
+let mrSyncBusy = false;
+const mrSyncWaiters = [];
+const mrAutoFailAt = {}; // uid -> 上次失败时刻（自动模式 30s 冷却，防坏号每轮重发）
+const MR_AUTO_COOLDOWN_MS = 30000;
+
 /* 模型目录：一次拿全，**保留 cn:/global: 前缀**——两边的同名模型是两套上游、
    两拨账号，剥掉前缀就分不清「禁的是哪一个」了。失败不抛给调用方：
    规则列表仍可用（只是勾选面板为空），并给一条可见提示。 */
@@ -7221,13 +7324,178 @@ function renderRuleList() {
   }).join('');
 }
 
+// >>> mr-expiry-helpers
+function mrNormDays(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 7;
+  return Math.max(0, Math.min(365, Math.round(v)));
+}
+
+/* 某账号未来 N 个自然日内的到期批次（含今天与第 N 天，第 N+1 天不算）。口径同
+   「积分到期提醒」：东八区自然日 + 后端按日聚合；旧 state 没有 buckets 退回最早一批。 */
+function mrExpiryInfo(s) {
+  const out = { sum: 0, days: [] };
+  for (const b of expBucketList(s || {})) {
+    const d = expDayDiff(b.date);
+    if (d === null || d < 0 || d > mrExpDays) continue;
+    out.days.push({ date: b.date, remain: b.remain, estimated: !!b.estimated });
+    out.sum += b.remain;
+  }
+  out.sum = Math.round(out.sum * 100) / 100;
+  return out;
+}
+
+/* 该号在规则上该做什么：N 日内有到期 → 清空去烧快到期积分；没有 → 挂满全部规则。
+   返回 null = 已是目标状态。mode='mount'（自动仅挂载档）绝不发 ids:[]。 */
+function mrRulePlan(s, mode) {
+  const info = mrExpiryInfo(s);
+  const cur = mrAssign[s.uid] || [];
+  const all = (mrRules || []).map(r => r.id);
+  if (info.sum > 0) {
+    if (mode === 'mount' || !cur.length) return null; // 仅挂载档不摘；没挂过无需清
+    return { ids: [], act: 'clear' };
+  }
+  if (!all.length || all.every(id => cur.includes(id))) return null;
+  return { ids: all.slice(), act: 'mount' };
+}
+
+/* 列头合计：只按当前表格实际渲染出来的账号行算。 */
+function mrExpSummary(list) {
+  const out = { accounts: 0, sum: 0, byDate: {} };
+  for (const s of list || []) {
+    const info = mrExpiryInfo(s);
+    if (!(info.sum > 0)) continue;
+    out.accounts++;
+    out.sum = Math.round((out.sum + info.sum) * 100) / 100;
+    for (const b of info.days) {
+      out.byDate[b.date] = Math.round(((out.byDate[b.date] || 0) + b.remain) * 100) / 100;
+    }
+  }
+  return out;
+}
+// <<< mr-expiry-helpers
+
+function renderMrExpHead(list) {
+  const th = $('mrExpHead');
+  if (!th) return;
+  if ($('mrExpLabel')) $('mrExpLabel').textContent = mrExpDays + ' 日到期';
+  if ($('mrExpMinus')) $('mrExpMinus').disabled = mrExpDays <= 0;
+  if ($('mrExpPlus')) $('mrExpPlus').disabled = mrExpDays >= 365;
+  const sum = mrExpSummary(list);
+  const lines = [sum.accounts + ' 个账号 ' + mrExpDays + ' 日内有到期' +
+    (sum.accounts ? ' · 合计 ' + fmtCredit(sum.sum) : '')];
+  Object.keys(sum.byDate).sort().forEach(date => {
+    lines.push(date.slice(5) + ' · ' + fmtCredit(sum.byDate[date]));
+  });
+  th.title = lines.join('\n');
+}
+
+function mrExpCell(s) {
+  const info = mrExpiryInfo(s);
+  if (!(info.sum > 0)) {
+    return '<td class="num" title="未来 ' + mrExpDays + ' 天内无到期积分"><span class="mr-dash">-</span></td>';
+  }
+  const tip = info.days.map(b => b.date.slice(5) + ' · ' + fmtCredit(b.remain) +
+    (b.estimated ? '（推算）' : '')).join('\n');
+  return '<td class="num" style="cursor:help" title="' + esc(tip) + '">' + esc(fmtCredit(info.sum)) + '</td>';
+}
+
+// >>> mr-sync-core
+function mrAcquireSync(wait) {
+  if (!mrSyncBusy) { mrSyncBusy = true; return Promise.resolve(true); }
+  if (!wait) return Promise.resolve(false);
+  return new Promise(res => mrSyncWaiters.push(res));
+}
+
+function mrReleaseSync() {
+  const next = mrSyncWaiters.shift();
+  if (next) next(true); else mrSyncBusy = false;
+}
+
+function mrFailBrief(fails) {
+  if (!fails.length) return '';
+  const shown = fails.slice(0, 3).map(f => String(f.uid).slice(0, 8) + ' ' + f.msg).join('；');
+  return '（失败 ' + fails.length + ' 个：' + shown + (fails.length > 3 ? '…' : '') + '）';
+}
+
+/* 逐个串行同步：单个失败不中断其余号。自动档每发一个前重读当前档——切「关」停发后续、
+   从「执行」切「仅挂载」跳过去勾，已发出的撤不回；失败号 30s 冷却由调用方记在
+   mrAutoFailAt。 */
+async function mrSyncRun(mode, isAuto) {
+  const accounts = ((overviewData && overviewData.accounts) || []).slice();
+  let cleared = 0, mounted = 0;
+  const fails = [];
+  for (const s of accounts) {
+    let m = mode;
+    if (isAuto) {
+      if (mrAutoMode === 'off') break;
+      m = mrAutoMode === 'mount' ? 'mount' : 'exec';
+      if (mrAutoFailAt[s.uid] && Date.now() - mrAutoFailAt[s.uid] < MR_AUTO_COOLDOWN_MS) continue;
+    }
+    const plan = mrRulePlan(s, m);
+    if (!plan) continue;
+    try {
+      const d = await api('accounts/' + encodeURIComponent(s.uid) + '/model_rules', {
+        method: 'POST', body: JSON.stringify({ ids: plan.ids }),
+      });
+      mrAssign[s.uid] = Array.isArray(d && d.ids) ? d.ids : plan.ids;
+      if (plan.act === 'clear') cleared++; else mounted++;
+      delete mrAutoFailAt[s.uid];
+    } catch (e) {
+      fails.push({ uid: s.uid, msg: e.message });
+      if (isAuto) mrAutoFailAt[s.uid] = Date.now();
+    }
+  }
+  const changed = cleared + mounted;
+  if (changed > 0) {
+    renderRuleAccounts();
+    loadModelRules();
+  }
+  if (isAuto) {
+    if (changed > 0) {
+      toast('已去勾 ' + cleared + ' 个、打勾 ' + mounted + ' 个' + mrFailBrief(fails), fails.length ? 'err' : 'ok');
+    }
+    return { cleared, mounted, fails };
+  }
+  if (!changed && !fails.length) toast('无需执行', 'ok');
+  else toast('已去勾 ' + cleared + ' 个、打勾 ' + mounted + ' 个' + mrFailBrief(fails), fails.length ? 'err' : 'ok');
+  return { cleared, mounted, fails };
+}
+
+async function mrManualExec() {
+  const btn = $('mrExecBtn');
+  if (btn) btn.disabled = true;
+  try {
+    if (!(await mrAcquireSync(true))) return;
+    try { await mrSyncRun('exec', false); } finally { mrReleaseSync(); }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function mrAutoTick() {
+  if (view !== 'modelrules' || mrAutoMode === 'off') return;
+  if (!(await mrAcquireSync(false))) return; // 手动正在跑 → 本轮跳过
+  try { await mrSyncRun('exec', true); } finally { mrReleaseSync(); }
+}
+// <<< mr-sync-core
+
+function mrSetExpDays(n) {
+  const v = mrNormDays(n);
+  if (v === mrExpDays) return;
+  mrExpDays = v;
+  prefSet('mrExpDays', String(v));
+  if (view === 'modelrules') renderRuleAccounts();
+}
+
 function renderRuleAccounts() {
   const tb = $('mrAccBody');
   const list = ((overviewData && overviewData.accounts) || []).slice().sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
   const byId = new Map(mrRules.map(r => [r.id, r]));
   $('mrAccNote').textContent = list.length ? list.length + ' 个账号' : '';
+  renderMrExpHead(list);
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="4"><div class="empty"><div class="big">账号池是空的</div>先到「账号池」添加账号</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="5"><div class="empty"><div class="big">账号池是空的</div>先到「账号池」添加账号</div></td></tr>';
     return;
   }
   tb.innerHTML = list.map(s => {
@@ -7249,6 +7517,7 @@ function renderRuleAccounts() {
     return '<tr>' +
       '<td class="who"><div class="nm">' + nm + (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') + '</div>' +
         '<div class="id">' + esc(short) + '</div></td>' +
+      mrExpCell(s) +
       '<td class="num" style="cursor:help" title="' + esc(credTip) + '">' + esc(cred) + '</td>' +
       '<td>' + (chips || '<span class="mr-dash">-</span>') + '</td>' +
       '<td class="num"><button class="xs" data-uid="' + esc(s.uid) + '">配置</button></td>' +
@@ -7540,6 +7809,23 @@ $('mrAccBody').addEventListener('click', e => {
   const btn = e.target.closest('button[data-uid]');
   if (btn) openAccRuleDlg(btn.dataset.uid);
 });
+
+/* 到期列天数「−/+」与一键执行/自动档（issue #409）。切换自动档只存偏好、不立即执行，
+   等下一轮 overview 刷新渲染完成后由 mrAutoTick 触发。 */
+if ($('mrExpMinus')) $('mrExpMinus').onclick = () => mrSetExpDays(mrExpDays - 1);
+if ($('mrExpPlus')) $('mrExpPlus').onclick = () => mrSetExpDays(mrExpDays + 1);
+if ($('mrExecBtn')) $('mrExecBtn').onclick = () => { mrManualExec(); };
+if ($('mrAutoMode')) {
+  const sel = $('mrAutoMode');
+  sel.value = mrAutoMode;
+  sel.onchange = () => {
+    const v = sel.value;
+    mrAutoMode = (v === 'mount' || v === 'exec') ? v : 'off';
+    prefSet('mrAutoMode', mrAutoMode === 'off' ? '' : mrAutoMode);
+  };
+}
+if ($('mrExpLabel')) $('mrExpLabel').textContent = mrExpDays + ' 日到期';
+if ($('mrExpHead')) renderMrExpHead([]);
 // <<< modelrules-app
 
 // >>> modellimits-app

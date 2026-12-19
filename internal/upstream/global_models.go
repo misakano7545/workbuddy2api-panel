@@ -178,21 +178,22 @@ func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []Mo
 		return names, infos
 	}
 	if !c.globalModels.lastFail.IsZero() && time.Since(c.globalModels.lastFail) < globalModelsFailCooldown {
-		// 负缓存冷却期内：避免反复打上游，直接按失败处理（无静态回落）。
+		// 负缓存冷却期内：不打上游；有上次成功快照就沿用（失败回退），没有才 nil。
+		names, infos := c.globalModels.names, c.globalModels.infos
 		c.globalModels.Unlock()
-		return nil, nil
+		return names, infos
 	}
 	c.globalModels.Unlock()
 
 	names, infos, efforts, defaults, source, err := c.probeGlobalModels(a)
 	if err != nil || len(names) == 0 {
-		// 探测失败：负缓存 + 返回 nil（effort 桶不写，prepareBody 走 globalEffortMap 静态兜底）。
+		// 探测失败：负缓存；不清空上次成功快照（失败回退，别再让 global 模型表
+		// 整段消失），有快照就沿用。
 		c.globalModels.Lock()
 		c.globalModels.lastFail = time.Now()
-		c.globalModels.names = nil
-		c.globalModels.infos = nil
+		staleNames, staleInfos := c.globalModels.names, c.globalModels.infos
 		c.globalModels.Unlock()
-		return nil, nil
+		return staleNames, staleInfos
 	}
 	// global 域 effort 能力：探测下发的 supportedEfforts/defaultEffort 权威写入 global 桶
 	// （raw remote，不并入静态表——静态兜底在 prepareBody 的 globalEffortMap 与

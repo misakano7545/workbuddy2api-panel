@@ -1,5 +1,6 @@
 'use strict';
-/* theme.js 首屏主题预热：由 index.html 的 <head> 以同步脚本加载（必须在 <style> 之前）。
+/* theme.js 首屏预热（主题 + 侧栏收起状态）：由 index.html 的 <head> 以同步脚本加载
+ * （必须在 <style> 之前）。
  *
  * 为什么需要单独一个文件：index.html 的 <html> 默认写死 data-theme="dark"，而真实的
  * 明暗偏好在 localStorage['wb2api.theme'] 里，读取它的是 app.js 的 applyTheme()。
@@ -12,6 +13,9 @@
  * 判定规则必须与 app.js 的 effTheme() 逐字一致，否则会出现「预热一套、app.js 再翻一套」
  * 的二次闪烁：只有存了 light / dark 才按存的来，其余（auto、缺失）跟随系统。
  * 脏值（既非 auto 也非 light/dark）与 app.js 同样直接用作 data-theme——行为一致优先于"看起来安全"。
+ *
+ * 末尾顺带恢复侧栏收起状态（localStorage['wb2api.navCollapsed'] === '1'），同样是为了
+ * 首帧不闪：否则刷新时会先按 228px 展开画一帧，再由 app.js 收成 64px 图标栏。
  */
 (function () {
   var saved = 'auto';
@@ -24,4 +28,14 @@
     ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
     : saved;
   document.documentElement.setAttribute('data-theme', eff);
+
+  /* 侧栏收起状态同样在首帧前恢复，避免刷新时先按展开渲染再收起闪一下。
+     键名与 app.js 的 LS_NAV_COLLAPSED 保持一致；隐私模式/存储禁用按默认展开。 */
+  try {
+    if (localStorage.getItem('wb2api.navCollapsed') === '1') {
+      document.documentElement.classList.add('nav-collapsed');
+    }
+  } catch (e) {
+    /* 读不到存储：默认展开 */
+  }
 })();

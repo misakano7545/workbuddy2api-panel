@@ -88,6 +88,13 @@ type Pool struct {
 	// preferExpiring 最早到期优先路由开关（默认 true）。开启且快过期窗口内存在有效
 	// 批次时，选号在成本层内先按最早到期排序；关闭后只使用普通加权路由。
 	preferExpiring bool
+	// expiringTodayFirst 今日到期积分优先清仓（硬路由开关，默认 false）。
+	// 开启时在可用候选里硬选「今日到期桶最早」的账号，把今日即将过期的积分先烧掉；
+	// 该账号今日桶扣完后切下一个今日到期账号，全部烧完后回退既有路由。
+	// 硬路由期间临时忽略保留积分/积分保底等余额保护闸门（允许烧穿），并绕过会话粘性；
+	// 关闭/冷却/模型规则/在途上限/当日预算仍然生效。
+	// 不落 state.json：config 是事实源，重启由 main 重新注入。
+	expiringTodayFirst bool
 	// balanceWindow 窗口用量调度窗口（issue #112，SetBalanceWindow 注入；默认 1h，
 	// 0 = 关闭）。按 (账号, 模型) 在本窗口内累计的 token 反比降权：只靠 credits
 	// 加权时余额掉几分与烧掉百万 token 在权重上几乎无差别，热点号会一路烧到 6004
@@ -367,6 +374,21 @@ func (p *Pool) SetPreferExpiring(enabled bool, window time.Duration) {
 	defer p.mu.Unlock()
 	p.preferExpiring = enabled
 	p.expiringWindow = window
+}
+
+// SetExpiringTodayFirst 注入「今日到期积分优先清仓」硬路由开关（main 从 config 注入）。
+// 热生效：面板保存后下一次选号即按新值。
+func (p *Pool) SetExpiringTodayFirst(enabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.expiringTodayFirst = enabled
+}
+
+// ExpiringTodayFirst 报告硬路由开关当前是否开启（handler 据此决定是否绕过会话粘性）。
+func (p *Pool) ExpiringTodayFirst() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.expiringTodayFirst
 }
 
 // SetBalanceWindow 注入窗口用量调度窗口（issue #112）；d<=0 = 关闭。
