@@ -399,6 +399,8 @@ func NewHandler(cfg Config) *Handler {
 	// /v1/models 是双协议共用端点：Anthropic 官方 SDK 用 x-api-key，
 	// OpenAI 系客户端用 Bearer，两种携带方式都必须放行（见 withDualAuth）。
 	h.mux.HandleFunc("GET /v1/models", h.withDualAuth(h.models))
+	// Codex 原生模型目录（issue #406）：{"models":[...]}，供 Codex 桌面端的 model_catalog_url 拉取。
+	h.mux.HandleFunc("GET /codex/models", h.withAuth(h.codexModels))
 	h.mux.HandleFunc("GET /v1/capacity", h.withAuth(h.capacity))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
