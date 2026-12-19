@@ -97,3 +97,51 @@ func TestV1ModelsListsPaidVariant(t *testing.T) {
 		t.Errorf("黑名单里的付费变体不该列出：%v", hidden)
 	}
 }
+
+func TestV1ModelsDoesNotDuplicatePaidVariantInMainCatalog(t *testing.T) {
+	resetDynamicModelsCache()
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body := `{"code":0,"data":{"models":[{"id":"hy4flash","maxInputTokens":200000,"maxOutputTokens":32000}],` +
+				`"agents":[{"name":"cli","models":["hy4flash"]}]}}`
+			if strings.HasSuffix(r.URL.Path, "/v3/config") {
+				body = `{"code":0,"data":{"models":[` +
+					`{"id":"hy4flashdev-exp2","name":"Hy4 flash","maxOutputTokens":64000},` +
+					`{"id":"hy4flash","name":"Hy4 flash","maxOutputTokens":64000}],` +
+					`"agents":[{"name":"cli","models":["hy4flashdev-exp2","hy4flash"]}],` +
+					`"productFeaturesConfig":{"ModelRateLimitCap":{"lines":[` +
+					`{"freeId":"hy4flashdev-exp2","paidId":"hy4flash"}]}}}}`
+			}
+			return &http.Response{StatusCode: 200,
+				Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body:   io.NopCloser(strings.NewReader(body))}, nil
+		})},
+		ChatBaseCN:    "https://cn.example",
+		BillingBaseCN: "https://cn.example",
+	}
+	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999})
+	if _, err := up.FetchModels(p.AuthByUID("u1")); err != nil {
+		t.Fatalf("FetchModels: %v", err)
+	}
+	h := NewHandler(Config{Pool: p, Upstream: up})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/models", nil))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range resp.Data {
+		if e["id"] == "cn:hy4flash" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("cn:hy4flash 出现 %d 次，want 1: %#v", count, resp.Data)
+	}
+}
