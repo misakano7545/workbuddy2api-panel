@@ -1046,7 +1046,23 @@ func (h *Handler) modelList() []map[string]any {
 	// 付费变体（ModelRateLimitCap.paidId）：官方客户端把付费档并进免费那一行，
 	// 所以它不在客户端菜单里；但网关用户可以显式点名它、按积分续跑（#310），
 	// 不列出来客户端就发现不了。与出图条目同形态：纯附加字段，不改既有条目。
-	out = append(out, h.paidVariantEntries()...)
+	// 若付费变体本身也出现在主目录中（如 cn:hy4flash），跳过重复条目。
+	seenIDs := make(map[string]bool, len(out))
+	for _, e := range out {
+		if id, _ := e["id"].(string); id != "" {
+			seenIDs[id] = true
+		}
+	}
+	for _, e := range h.paidVariantEntries() {
+		id, _ := e["id"].(string)
+		if id != "" && seenIDs[id] {
+			continue
+		}
+		if id != "" {
+			seenIDs[id] = true
+		}
+		out = append(out, e)
+	}
 	disambiguatePromoNames(out)
 	// 精确路由名透出（对齐上游 #20）：match 不含通配、规则确实会命中、且目标条目在
 	// 本次可见列表里时，克隆目标条目、以 match 为 id 列出并附 routed_to。客户端只

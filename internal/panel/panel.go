@@ -971,11 +971,23 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	// 并进 freeId 那一行；面板这里再列一次是因为面板列表自己拼（不读 /v1/models），
 	// 且这行要和其它行一样带繁忙度/倍率上下文（#310）。放在繁忙度之后：付费 id 不参与
 	// /v2/chat/busy 观测（它本就不是菜单行，多送一个 id 只会换来一条无意义的失败）。
+	// 若付费变体本身已出现在主目录中（如 cn:hy4flash），跳过重复条目。
+	seenIDs := make(map[string]bool, len(out))
+	for _, e := range out {
+		if id, _ := e["id"].(string); id != "" {
+			seenIDs[id] = true
+		}
+	}
 	for _, realm := range []string{"cn", "global"} {
 		if realm == "global" && !p.cfg.Upstream.GlobalEnabled {
 			continue
 		}
 		for _, mi := range p.cfg.Upstream.PaidVariantModels(realm) {
+			id := realm + ":" + mi.ID
+			if seenIDs[id] {
+				continue
+			}
+			seenIDs[id] = true
 			e := panelModelEntry(realm, mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP)
 			if mi.PaidVariantOf != "" {
 				e["paid_variant_of"] = realm + ":" + mi.PaidVariantOf
