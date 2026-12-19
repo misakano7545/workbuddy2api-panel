@@ -8,8 +8,12 @@ import (
 )
 
 // TestInjectConversationFields_LastUserMessage 钉住 body 侧会话字段的放置规则：
-// 只给「当前轮」的最后一条 user 消息写 conversationRequestId / startsNewUserRequest /
-// agent，历史消息不编造（官方历史消息的轮级 ID 网关无从得知）。
+// 只给「当前轮」的最后一条 user 消息写 conversationRequestId / agent，历史消息
+// 不编造（官方历史消息的轮级 ID 网关无从得知）。
+//
+// 2026-12-18 本地抓包（5.13.1 CLI / 2.185.0、5.8.4 CLI）：官方线上 chat body 的 user
+// 消息只有 role/content/agent/conversationRequestId 四个键，没有 startsNewUserRequest
+// （那是客户端内部 providerData 字段，线上序列化前被剥掉）。此前多写的这一键已删除。
 func TestInjectConversationFields_LastUserMessage(t *testing.T) {
 	in := `{"model":"glm-5.2","messages":[
 		{"role":"system","content":"s"},
@@ -28,8 +32,8 @@ func TestInjectConversationFields_LastUserMessage(t *testing.T) {
 	if got := obj.Messages[3]["conversationRequestId"]; got != "01a160ff00007fff8000000000000001" {
 		t.Fatalf("最后一条 user 必须带本轮 ID，got=%v", got)
 	}
-	if got := obj.Messages[3]["startsNewUserRequest"]; got != true {
-		t.Fatalf("startsNewUserRequest 必须为 true，got=%v", got)
+	if _, ok := obj.Messages[3]["startsNewUserRequest"]; ok {
+		t.Fatalf("startsNewUserRequest 不得写入：官方线上 body 无此键（5.13.1 抓包），got=%v", obj.Messages[3]["startsNewUserRequest"])
 	}
 	if got := obj.Messages[3]["agent"]; got != "cli" {
 		t.Fatalf("agent 必须为 cli，got=%v", got)

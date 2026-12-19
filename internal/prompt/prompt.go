@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/jsonscan"
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 )
 
 //go:embed defaultprompt.md
@@ -65,10 +66,7 @@ func Rewrite(body []byte, systemPrompt string) []byte {
 	if !ok {
 		// 无 messages 字段或类型不符 → 插入单条 system 后原样保留其余字段。
 		obj["messages"] = []any{map[string]any{"role": "system", "content": systemPrompt}}
-		if out, err := json.Marshal(obj); err == nil {
-			return out
-		}
-		return body
+		return orderedjson.Marshal(body, obj)
 	}
 	// 过滤掉所有 system/developer 消息，保留 user/assistant/tool 及其他角色。
 	kept := make([]any, 0, len(msgs)+1)
@@ -90,11 +88,7 @@ func Rewrite(body []byte, systemPrompt string) []byte {
 		kept...,
 	)
 	obj["messages"] = rewritten
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
+	return orderedjson.Marshal(body, obj)
 }
 
 // SplitSystemMessages 把最长的那条 system/developer 消息按句子边界拆成多条 system 消息，
@@ -152,11 +146,7 @@ func SplitSystemMessages(body []byte) ([]byte, bool) {
 	}
 	rebuilt = append(rebuilt, msgs[best+1:]...)
 	obj["messages"] = rebuilt
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body, false
-	}
-	return out, true
+	return orderedjson.Marshal(body, obj), true
 }
 
 // splitSentences 按句末标点切分，保留标点；句界后面的空白丢掉（消息边界本身就是分隔）。
@@ -234,11 +224,7 @@ func MoveSystemToUser(body []byte, neutral string) ([]byte, bool) {
 		mm["content"] = sysText + "\n\n" + txt
 		first["role"] = "system"
 		first["content"] = neutral
-		out, err := json.Marshal(obj)
-		if err != nil {
-			return body, false
-		}
-		return out, true
+		return orderedjson.Marshal(body, obj), true
 	}
 	return body, false
 }
@@ -295,10 +281,7 @@ func EnsureSystemFirst(body []byte, fallback string) []byte {
 		// developer 首条同样被拒（报的是另一句 unapproved channel）。就地改成 system，
 		// 内容逐字保留——不删不并，避免动客户端语义。
 		first["role"] = "system"
-		if out, err := json.Marshal(obj); err == nil {
-			return out
-		}
-		return body
+		return orderedjson.Marshal(body, obj)
 	}
 	prompt := fallback
 	if prompt == "" {
@@ -312,11 +295,7 @@ func EnsureSystemFirst(body []byte, fallback string) []byte {
 	rewritten = append(rewritten, map[string]any{"role": "system", "content": prompt})
 	rewritten = append(rewritten, msgs...)
 	obj["messages"] = rewritten
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
+	return orderedjson.Marshal(body, obj)
 }
 
 // Append 解析 OpenAI 请求体并在"开头连续 system/developer 块"之后插入一条
@@ -347,10 +326,7 @@ func Append(body []byte, systemPrompt string) []byte {
 	if !ok {
 		// 无 messages 字段或类型不符 → 插入单条 system 后原样保留其余字段。
 		obj["messages"] = []any{map[string]any{"role": "system", "content": systemPrompt}}
-		if out, err := json.Marshal(obj); err == nil {
-			return out
-		}
-		return body
+		return orderedjson.Marshal(body, obj)
 	}
 	// 扫描开头连续 system/developer 块，遇第一条非 system/developer 即停。
 	insertAt := 0
@@ -372,11 +348,7 @@ func Append(body []byte, systemPrompt string) []byte {
 	rewritten = append(rewritten, gw)
 	rewritten = append(rewritten, msgs[insertAt:]...)
 	obj["messages"] = rewritten
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
+	return orderedjson.Marshal(body, obj)
 }
 
 // bodyParses 本包对请求体做整树 JSON 解析的次数（观测/回归用）。

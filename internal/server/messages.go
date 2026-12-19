@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -246,11 +247,9 @@ func messagesToChat(src []byte) ([]byte, []serverSearchTool, error) {
 		msgs = append(msgs, convertAnthropicMessages(in)...)
 	}
 	out["messages"] = msgs
-	b, err := json.Marshal(out)
-	if err != nil {
-		return nil, nil, err
-	}
-	return b, srv, nil
+	// 保序序列化（orderedjson）：/v1/messages 转出的 chat 体按官方 chat body 的
+	// canonical 键序输出（model/messages/tools/…），字符串不做 HTML 转义。
+	return orderedjson.Marshal(nil, out), srv, nil
 }
 
 // effortFromMessages 把 Messages 的思考档收成上游已有的 reasoning_effort。

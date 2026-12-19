@@ -14,6 +14,16 @@
 //	case "deepseek" 的 enabled 分支在实际出站里同时保留 reasoning_effort，官方「开思考」= thinking.type:enabled
 //	+ 某档 effort；默认档来自 reasoning.defaultEffort ?? 兜底 "high"（configure thinking 无来源时 warn fallback to 'high'）。
 //
+// 2026-12-18 本地抓包修正（5.13.1 CLI / 2.185.0，product.json + 实抓 body 双证）：
+//   - 官方 5.13.1 的 product.json 里 deepseek 系模型 thinkingFormat 为 null（无 overlay），
+//     官方 CLI 抓到的 deepseek-v4-flash / glm-5.3 请求体**没有 thinking 字段**，开思考只靠
+//     reasoning_effort（+ reasoning_summary:"auto"）。旧行为（无条件注入 thinking.type=enabled）
+//     在 5.13.1 已是「多发一个官方不发的字段」。
+//   - 该字段是否仍为上游所需（issue #43 的实测基于旧版客户端，上游可能仍认它）未经复验，
+//     故保留注入行为，但加 features.deepseek_thinking_field 开关（缺省 true，行为不变）：
+//     对齐官方 5.13.1 形态可关。reasoning_content 回填同理（官方 5.13.1 只带 reasoning，
+//     不带 reasoning_content；回填仍按 issue #165 保留，受同一开关控制）。
+//
 // 行为对齐官方客户端（两路组合）：
 //   - thinking.type 已显式 enabled / disabled → 客户端显式控制，绝不覆盖；disabled 时照抄 case 行为
 //     删 reasoning_effort（snake/camel 双字段）。enabled 但缺 effort → 补默认档（官方 configure 行为）。

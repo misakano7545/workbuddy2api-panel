@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 )
 
 // reuEscape JS 的 \uXXXX / \u{XXXX} 转义（RE2 没有 \u，只有 \x{...}）。
@@ -249,10 +251,11 @@ func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][
 	// 出站双向脱敏（issue #378）：messages 里的敏感值换成占位符（回复侧再由
 	// StreamHint / Aggregate 换回原值）；未开启时零改写。
 	maskOutboundMessages(obj)
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return src, requested, effort
-	}
+	// 保序序列化（orderedjson）：键序跟随客户端原始 body（官方 5.13.1 抓包：对象键是
+	// 插入序），新增键按官方 chat body 的 canonical 顺序追加；字符串不做 HTML 转义
+	// （< > & 原样，Node JSON.stringify 同形）。encoding/json 的 map 字典序重排与
+	// HTML 转义都是可判别的传输形态差异。
+	out := orderedjson.Marshal(src, obj)
 	return out, requested, effort
 }
 
@@ -660,11 +663,7 @@ func ensureConsoleSystem(body []byte) []byte {
 		}
 	}
 	obj["messages"] = append([]any{map[string]any{"role": "system", "content": consoleSystemFallback}}, msgs...)
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
+	return orderedjson.Marshal(body, obj)
 }
 
 // normalizeToolChoice 按上游 Go struct（string 类型）改写 OpenAI tool_choice。

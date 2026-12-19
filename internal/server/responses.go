@@ -27,6 +27,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/debugcap"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 )
 
 // responsesWebsocketUnsupported 回应 Codex 的 WS 升级探测（GET /v1/responses）。
@@ -183,11 +184,9 @@ func responsesToChat(src []byte) ([]byte, *responsesMeta, []serverSearchTool, er
 		msgs = append(msgs, convertInputItems(in, meta)...)
 	}
 	out["messages"] = msgs
-	b, err := json.Marshal(out)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return b, meta, srv, nil
+	// 保序序列化（orderedjson）：/v1/responses 转出的 chat 体按官方 chat body 的
+	// canonical 键序输出，字符串不做 HTML 转义。
+	return orderedjson.Marshal(nil, out), meta, srv, nil
 }
 
 // splitHostedTools 分离 Responses 的托管工具（web_search / image_generation），返回

@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -82,11 +83,7 @@ func starvedRetryBodyWithFloor(body []byte, floor int64) ([]byte, bool) {
 	// 预算下限：救援段关思考、额度全给正文，但不能还是客户端那个小额度
 	// （见 starvedRetryBodyWithFloor 的说明）。放在删档位之后：EnsureMinBudget 只看额度。
 	upstream.EnsureMinBudget(obj, floor)
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return nil, false
-	}
-	return out, true
+	return orderedjson.Marshal(body, obj), true
 }
 
 // aggregateStarved 聚合体是否属于「预算被思考吃光、什么也没产出」。

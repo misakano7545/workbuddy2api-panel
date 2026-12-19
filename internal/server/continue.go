@@ -34,6 +34,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -1048,7 +1049,7 @@ func (r *continueReader) continuationBodyWithNudge(nudge string) ([]byte, error)
 			delete(obj, "reasoningEffort")
 		}
 	}
-	return json.Marshal(obj)
+	return orderedjson.Marshal(r.body, obj), nil
 }
 
 // mergeUsage 跨段合并 usage。输出/计费侧数字叶子求和（completion、credit 等

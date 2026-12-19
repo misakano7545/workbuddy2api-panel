@@ -1215,14 +1215,20 @@ func New() *Client {
 // 且客户端对小请求同样不压，故设阈值而非无条件压缩。
 const gzipMinChatBody = 1024
 
-// gzipBody 用标准库 gzip 压缩出站 body（BestSpeed：客户端用 zlib 默认级别，
-// 上游不校验压缩率，只解码；BestSpeed 省 CPU 且不改变可解性）。
+// gzipBody 用标准库 gzip 压缩出站 body，级别对齐官方客户端 Node zlib.gzipSync 的
+// 默认级别（6 / DefaultCompression）：5.13.1 CLI bundle 的 GzipRequestProcessor 用
+// zlib.gzipSync 压 chat body（本地抓包实测；node zlib 默认级别下 gzip 头 XFL=0、
+// OS=0x13，Go BestSpeed 是 XFL=4、OS=0xff，压缩率与头字节都不同）。
+// 上游不校验压缩率、只解码；对齐级别只多花一点 CPU，换来头字节/压缩率同形。
 func gzipBody(src []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	zw, err := gzip.NewWriterLevel(&buf, gzip.DefaultCompression)
 	if err != nil {
 		return nil, err
 	}
+	// OS 字节对齐 Node zlib.gzipSync 的输出（实测 0x13）：Go 默认写 0xff（unknown），
+	// 是压缩流头部里最容易分辨的一字节差异。
+	zw.Header.OS = 19
 	if _, err := zw.Write(src); err != nil {
 		zw.Close()
 		return nil, err

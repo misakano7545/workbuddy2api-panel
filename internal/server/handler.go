@@ -21,6 +21,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
@@ -1340,9 +1341,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		var obj map[string]any
 		if json.Unmarshal(body, &obj) == nil {
 			obj["model"] = "auto"
-			if nb, merr := json.Marshal(obj); merr == nil {
-				body = nb
-			}
+			body = orderedjson.Marshal(body, obj)
 		}
 	}
 	// 会话上下文（面板「请求事件日志」展开看）：/messages 与 /responses 都先转成
@@ -1394,13 +1393,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(body, &obj) == nil {
 				if cur, isStr := obj["model"].(string); isStr && cur == peek.Model {
 					obj["model"] = target
-					if nb, merr := json.Marshal(obj); merr == nil {
-						body = nb
-						realm, bareModel = resolveModel(target)
-						routeModel = target
-						routed = true
-						log.Printf("INFO: [server] model route applied: %s -> %s", peek.Model, target)
-					}
+					body = orderedjson.Marshal(body, obj)
+					realm, bareModel = resolveModel(target)
+					routeModel = target
+					routed = true
+					log.Printf("INFO: [server] model route applied: %s -> %s", peek.Model, target)
 				}
 			}
 		}
@@ -1411,13 +1408,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(body, &obj) == nil {
 				if cur, isStr := obj["model"].(string); isStr && cur == peek.Model {
 					obj["model"] = aliasTarget
-					if nb, merr := json.Marshal(obj); merr == nil {
-						body = nb
-						realm, bareModel = resolveModel(aliasTarget)
-						modelEcho = peek.Model
-						routeModel = aliasTarget
-						log.Printf("INFO: [server] model alias applied: %s -> %s", peek.Model, aliasTarget)
-					}
+					body = orderedjson.Marshal(body, obj)
+					realm, bareModel = resolveModel(aliasTarget)
+					modelEcho = peek.Model
+					routeModel = aliasTarget
+					log.Printf("INFO: [server] model alias applied: %s -> %s", peek.Model, aliasTarget)
 				}
 			}
 		}
@@ -1537,9 +1532,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		var obj map[string]any
 		if json.Unmarshal(body, &obj) == nil {
 			obj["model"] = to
-			if nb, merr := json.Marshal(obj); merr == nil {
-				body = nb
-			}
+			body = orderedjson.Marshal(body, obj)
 		}
 		return true
 	}

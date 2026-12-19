@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/jsonscan"
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 )
 
 // kimiToolsParses prepareKimiTools 做整树解析的次数（观测/回归用）。
@@ -61,16 +62,12 @@ func prepareKimiTools(body []byte, realm string) []byte {
 		}
 		kept = append(kept, tool)
 	}
-	encoded, err := json.Marshal(kept)
-	if err != nil {
-		return body
-	}
+	// 保序：tools 数组按原 body 的键序输出（orderedjson 按 type 签名对齐），顶层键
+	// 沿用原 body 的插入序（官方 chat body 键序即插入序）。obj["tools"] 就是原 tools
+	// 数组的原始字节，直接作为顺序来源。
+	encoded := orderedjson.Marshal(obj["tools"], kept)
 	obj["tools"] = encoded
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
+	return orderedjson.Marshal(body, obj)
 }
 
 // Cyclic schemas cannot be inlined; retain the local proxy's empty-schema

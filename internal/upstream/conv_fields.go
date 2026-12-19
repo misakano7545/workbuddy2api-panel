@@ -8,8 +8,13 @@
 //	  "content": [{"type":"text","text":"..."}],
 //	  "agent": "cli",
 //	  "conversationRequestId": "<该轮的 X-Conversation-Request-ID>",   ← 轮级
-//	  "startsNewUserRequest": true,
 //	}
+//
+// 2026-12-18 本地抓包修正（5.13.1 CLI / 2.185.0 与 5.8.4 CLI 均同）：官方 chat body 的
+// user 消息只有 role/content/agent/conversationRequestId 四个键，**没有**
+// startsNewUserRequest——那是客户端内部 providerData 的字段，序列化到线上前被剥掉。
+// 网关此前多写这一键，是可判别的自造形态；已删除。
+//
 //	messages[i] = {          // assistant
 //	  "role": "assistant", ..., "conversationRequestId": "<产出它的那一轮>",
 //	  "messageId": "<那条消息的 X-Request-ID>", "traceId": ...,
@@ -29,6 +34,8 @@ package upstream
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 )
 
 // agentCLI 官方 chat 出站每条消息都带的 agent 段（两版实测均为 `cli`）。
@@ -49,11 +56,7 @@ func injectConversationFields(body []byte, convReqID string) []byte {
 	if !injectConversationFieldsObj(obj, convReqID, "") {
 		return body
 	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
+	return orderedjson.Marshal(body, obj)
 }
 
 // injectConversationFieldsObj 在已解析的 obj 上补会话轮级字段，返回是否改动。
@@ -128,8 +131,8 @@ func stampHistoryTrace(obj map[string]any, traceID string) bool {
 	return changed
 }
 
-// stampCurrentTurn 给当前轮（最后一条 user 消息）补 conversationRequestId /
-// startsNewUserRequest / agent。
+// stampCurrentTurn 给当前轮（最后一条 user 消息）补 conversationRequestId / agent
+// （不写 startsNewUserRequest：官方线上 body 无此键，见文件头）。
 func stampCurrentTurn(obj map[string]any, convReqID string) bool {
 	msgs, ok := obj["messages"].([]any)
 	if !ok || len(msgs) == 0 {
@@ -159,7 +162,6 @@ func stampCurrentTurn(obj map[string]any, convReqID string) bool {
 		return false
 	}
 	cur["conversationRequestId"] = convReqID
-	cur["startsNewUserRequest"] = true
 	if v, _ := cur["agent"].(string); v == "" {
 		cur["agent"] = agentCLI
 	}

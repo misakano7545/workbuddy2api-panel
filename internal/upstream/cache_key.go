@@ -7,6 +7,12 @@
 //
 // 网关在此为每个出站 chat 请求注入一个稳定、按账号隔离的 cache key，
 // 让同一客户端对同一账号的连续请求复用上游前缀缓存。
+//
+// 2026-12-18 本地抓包备注（5.13.1 CLI / 2.185.0）：官方 chat body 里没有
+// prompt_cache_key 字段（product.json 与实抓 body 均无）——这是网关自加的字段，
+// 但它是已实测的费用优化（不带→credit≈0.34 / 带→≈0.02），且客户端自带 key 时原值
+// 优先（Codex 等会发）。保留注入；形态对齐上由 orderedjson 保证它在 canonical
+// 位置追加，不破坏键序。
 package upstream
 
 import (
@@ -15,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/orderedjson"
 )
 
 // promptCacheKeyFor 计算应写入的 prompt_cache_key。ok=false 表示客户端已带非空
@@ -70,11 +78,7 @@ func InjectPromptCacheKey(body []byte, uid, conversationID string) []byte {
 		return body // 客户端已有非空 key：原样返回，不重新序列化
 	}
 	obj["prompt_cache_key"] = key
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
+	return orderedjson.Marshal(body, obj)
 }
 
 // cacheKeySource prompt_cache_key 的会话段来源：客户端声明的会话（ConversationID）优先，

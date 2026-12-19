@@ -102,7 +102,7 @@ func TestRescueLearningReplayAndInvalidation(t *testing.T) {
 				t.Fatalf("did not replay exact successful sequence: code=%d calls=%d", rec.Code, len(bodies))
 			}
 			bodies = nil
-			if rec := call("Unrelated single sentence"); rec.Code != 200 || len(bodies) != 1 || !strings.Contains(bodies[0], `"content":"Unrelated single sentence","role":"system"`) {
+			if rec := call("Unrelated single sentence"); rec.Code != 200 || len(bodies) != 1 || !strings.Contains(bodies[0], `"role":"system","content":"Unrelated single sentence"`) {
 				t.Fatalf("unrelated input modified: %v", bodies)
 			}
 			blockAll = true
