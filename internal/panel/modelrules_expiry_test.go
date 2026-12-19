@@ -29,6 +29,7 @@ const code = [
   slice('function renderMrExpHead(', 'function mrExpCell('),
   slice('function mrExpCell(', '// >>> mr-sync-core'),
   slice('// >>> mr-sync-core', '// <<< mr-sync-core'),
+  slice('function renderRuleAccounts(', '/* 规则编辑弹窗。'),
 ].join('\n');
 const els = {};
 const el = id => (els[id] = els[id] || { textContent: '', title: '', disabled: false, innerHTML: '', value: '' });
@@ -57,9 +58,13 @@ const ctx = {
   renderRuleAccounts: () => { ctx.renderCount++; },
   loadModelRules: () => { ctx.loadCount++; },
   api: (p, o) => ctx.apiImpl(p, o),
+  remarkName: (uid, html) => html,
 };
 vm.createContext(ctx);
 vm.runInContext("'use strict';\n" + code, ctx);
+const realRenderRuleAccounts = ctx.renderRuleAccounts;
+assert.equal(typeof realRenderRuleAccounts, 'function', 'renderRuleAccounts block missing');
+ctx.renderRuleAccounts = () => { ctx.renderCount++; };
 
 const day = n => {
   const d = new Date(Date.now() + n * 86400000);
@@ -278,6 +283,28 @@ const ends = (a, n) => (a || []).find(b => b.act === n) || null;
   assert.equal(await waiting, true);
   assert.equal(got, true);
   ctx.mrReleaseSync();
+
+  // 账号表渲染：新到期列、行内 5 列、空态 colspan 跟着列数走。
+  ctx.mrExpDays = 7;
+  ctx.overviewData = { accounts: [
+    acc('a1', [{ date: day(1), remain: 30 }], { nickname: 'A' }),
+    acc('b2', [{ date: day(20), remain: 5 }], { nickname: 'B' }),
+  ] };
+  ctx.mrRules = [{ id: 'r1', name: '规则1', mode: 'deny' }, { id: 'r2', name: '规则2', mode: 'allow' }];
+  ctx.mrAssign = { a1: ['r1'], b2: ['r2'] };
+  realRenderRuleAccounts();
+  const html = el('mrAccBody').innerHTML;
+  assert.equal((html.match(/<tr>/g) || []).length, 2);
+  assert.equal((html.match(/<td/g) || []).length, 10, '每行应为 5 列（账号/到期/积分/已挂规则/操作）');
+  assert.ok(html.includes('>30</td>'));
+  assert.ok(html.includes('规则1') && html.includes('规则2'));
+  assert.equal(el('mrAccNote').textContent, '2 个账号');
+  assert.ok(el('mrExpHead').title.includes('1 个账号 7 日内有到期'));
+  assert.ok(el('mrExpHead').title.includes(day(1).slice(5) + ' · 30'));
+  ctx.overviewData = { accounts: [] };
+  realRenderRuleAccounts();
+  assert.ok(el('mrAccBody').innerHTML.includes('colspan="5"'));
+  assert.equal(el('mrAccNote').textContent, '');
 
   console.log('OK');
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });`
