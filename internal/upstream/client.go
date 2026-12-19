@@ -854,6 +854,13 @@ func Classify(status int, body string) ErrKind {
 		strings.Contains(body, "工具调用与工具结果不匹配") {
 		return ErrToolMismatch
 	}
+	// 11153「must end with a user message」：个别模型拒绝「工具结果后直接跟用户
+	// 消息」的历史。请求形态级拒绝、与账号无关——归请求级 fail-fast，别落 ErrClient
+	// 把健康号轮转一遍（handler 在分类前会先做一次插空 assistant 的重试，见
+	// aftertools.go；走到这里说明修过仍被拒，按参数错误透传 400）。
+	if IsAfterToolsRefused(body) {
+		return ErrBadParams
+	}
 	// 音色未配置（TTS 专用）：上游用 **500 外壳** + code 10000 报
 	// "get voice config failed: voice X not found in Rainbow"，2026-11-20 真号实测。
 	// 音色表是全局配置、与账号无关，同一请求换任何号都是同一句；落 ErrServer 会让
