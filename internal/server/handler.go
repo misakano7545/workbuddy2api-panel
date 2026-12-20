@@ -1803,6 +1803,28 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			stickyUID = uid
 		}
 	}
+	// 降级换模型后按新模型重解析粘性（issue #407）：全池原模型 6004 时上面的
+	// ResolveForModel 可用集合为空 → stickyUID 空，降级模型上每轮加权随机选号
+	// （报告实测：同一会话降级后 423 个请求切号 278 次）。降级真正改掉 curModel
+	// 的两个入口（tryPoolQuotaFallback / 无号降级分支）按新模型重解析：绑定号对
+	// 降级模型仍可用 → 原地保号；不可用 → 重新分配并重绑，与「一开始就请求
+	// 降级模型」的粘性语义一致。model-first 同账号重试路径刻意不调：那里的既定
+	// 语义是 sticky 保持、不重绑。
+	stickyModelFor := func(m string) string {
+		if realm == "global" && !strings.Contains(m, ":") {
+			return "global:" + m
+		}
+		return m
+	}
+	resolveSticky := func() {
+		if !stickAllowed || h.cfg.Session == nil || bindKey == "" || followExpiringToday {
+			return
+		}
+		stickyUID = ""
+		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModelFor(curModel)); ok {
+			stickyUID = uid
+		}
+	}
 
 	// 轮级聚合键：按 body 里最后一条 user 消息派生（同轮内所有上游调用同键，
 	// 换 user 消息换键）。#170 起带会话键的客户端也统一走轮级（对齐官方桌面 CLI
@@ -2076,6 +2098,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		applyFallback(to)
 		st.modelEff = to
 		clear(tried)
+		resolveSticky()
 		return true
 	}
 	for i := 0; i < h.cfg.MaxRotate; i++ {
@@ -2163,6 +2186,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				log.Printf("model fallback: %s -> %s (no account for model, 6004 blocked)", curModel, to)
 				if applyFallback(to) {
 					st.modelEff = to
+					resolveSticky()
 					// 新模型有自己的一张 tried 表；原模型上试过的账号不会带过去。
 					accountTries = 0
 					accountBudgetSpent = false
