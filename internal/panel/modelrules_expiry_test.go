@@ -29,7 +29,7 @@ const code = [
   slice('function renderMrExpHead(', 'function mrExpCell('),
   slice('function mrExpCell(', '// >>> mr-sync-core'),
   slice('// >>> mr-sync-core', '// <<< mr-sync-core'),
-  slice('function renderRuleAccounts(', '/* 规则编辑弹窗。'),
+  slice('function mrStatusCell(', '/* 规则编辑弹窗。'),
 ].join('\n');
 const els = {};
 const el = id => (els[id] = els[id] || { textContent: '', title: '', disabled: false, innerHTML: '', value: '' });
@@ -46,6 +46,12 @@ const ctx = {
   mrAutoFailAt: {},
   MR_AUTO_COOLDOWN_MS: 30000,
   mrAutoMode: 'off',
+  ACC_STATES: [['reauth', '待重登'], ['session_dead', '会话失效']],
+  disabledKind: reason => ({ tone: 'bad', label: '上游封禁', action: '去官方反馈申诉' }),
+  disabledAge: at => '3 小时前',
+  dur: sec => Math.round(sec) + 's',
+  pkExpiryText: ms => '2 天',
+  rlHtml: '',
   $: el,
   fmtCredit: n => { const v = Number(n || 0); return String(Math.round(v * 100) / 100); },
   esc: s => String(s == null ? '' : s).replace(/"/g, '&quot;'),
@@ -57,6 +63,7 @@ const ctx = {
   toast: (m, c) => { ctx.toasts.push({ m, c }); },
   renderRuleAccounts: () => { ctx.renderCount++; },
   loadModelRules: () => { ctx.loadCount++; },
+  rateLimitRowsHtml: (rows, now, realm) => ctx.rlHtml,
   api: (p, o) => ctx.apiImpl(p, o),
   remarkName: (uid, html) => html,
 };
@@ -129,12 +136,16 @@ const ends = (a, n) => (a || []).find(b => b.act === n) || null;
   ctx.mrRules = [];
   assert.equal(ctx.mrRulePlan(noExp, 'exec'), null, '没规则时无到期号不挂');
 
-  // 列头合计与悬停：按当前渲染行数、逐日明细。
+  // 列头合计与悬停：按当前渲染行数、逐日明细；disabled 号不进合计（快照冻结）。
   ctx.mrRules = [{ id: 'r1', name: '不烧积分', mode: 'deny' }];
   const sum = ctx.mrExpSummary([expiring, noExp]);
   assert.equal(sum.accounts, 1);
   assert.equal(sum.sum, 50);
   assert.equal(sum.byDate[day(2)], 50);
+  const dAcc = acc('d0', [{ date: day(1), remain: 88 }], { disabled: true, reason: 'upstream 401' });
+  const sumD = ctx.mrExpSummary([expiring, dAcc]);
+  assert.equal(sumD.accounts, 1, 'disabled 号不进列头账号数');
+  assert.equal(sumD.sum, 50, 'disabled 号不进列头合计');
   ctx.mrExpDays = 7;
   ctx.renderMrExpHead([expiring, noExp]);
   assert.equal(el('mrExpLabel').textContent, '7 日到期');
@@ -155,6 +166,11 @@ const ends = (a, n) => (a || []).find(b => b.act === n) || null;
   const cell = ctx.mrExpCell(acc('x', [{ date: day(1), remain: 12.5, estimated: true }]));
   assert.ok(cell.includes('12.5'));
   assert.ok(cell.includes('（推算）'));
+  // disabled 号：数值照显示但灰显，title 注明快照冻结。
+  const dCell = ctx.mrExpCell(acc('dx', [{ date: day(1), remain: 8 }], { disabled: true }));
+  assert.ok(dCell.includes('8'));
+  assert.ok(dCell.includes('禁用号，快照冻结'));
+  assert.ok(ctx.mrExpCell(acc('dy', [], { disabled: true })).includes('禁用号，快照冻结'));
 
   // 串行同步：u1 有到期已挂规则 → 清空；u2 无到期半挂 → 挂满；u3 已全挂跳过；u4 有到期未挂跳过。
   ctx.mrRules = [{ id: 'r1' }, { id: 'r2' }];
@@ -223,6 +239,25 @@ const ends = (a, n) => (a || []).find(b => b.act === n) || null;
   assert.deepEqual(ctx.apiCalls[0].ids, ['r1', 'r2']);
   assert.deepEqual(ctx.mrAssign.e1, ['r1'], '仅挂载档不能摘掉有到期号的规则');
 
+  // disabled 号不参与同步：手动/自动都不发 POST（恢复后下一轮快照自然对齐）。
+  ctx.mrRules = [{ id: 'r1' }, { id: 'r2' }];
+  const d1 = acc('d1', [{ date: day(1), remain: 30 }], { disabled: true });
+  const d2 = acc('d2', [{ date: day(9), remain: 30 }], { disabled: true });
+  ctx.overviewData = { accounts: [d1, d2] };
+  ctx.mrAssign = { d1: ['r1'], d2: [] };
+  ctx.mrAutoMode = 'off';
+  ctx.apiCalls = [];
+  ctx.apiImpl = async (path, opts) => {
+    ctx.apiCalls.push({ path, ids: JSON.parse(opts.body).ids });
+    return { ok: true, ids: JSON.parse(opts.body).ids };
+  };
+  await ctx.mrSyncRun('exec', false);
+  assert.equal(ctx.apiCalls.length, 0, 'disabled 号手动执行也不发 POST');
+  ctx.mrAutoMode = 'exec';
+  await ctx.mrSyncRun('exec', true);
+  assert.equal(ctx.apiCalls.length, 0, 'disabled 号自动档也不发 POST');
+  ctx.mrAutoMode = 'off';
+
   // 自动执行中切「关」：后续号不再发请求。
   ctx.overviewData = { accounts: [
     acc('e1', [{ date: day(1), remain: 30 }]), acc('e2', [{ date: day(1), remain: 30 }]),
@@ -284,26 +319,47 @@ const ends = (a, n) => (a || []).find(b => b.act === n) || null;
   assert.equal(got, true);
   ctx.mrReleaseSync();
 
-  // 账号表渲染：新到期列、行内 5 列、空态 colspan 跟着列数走。
+  // 账号表渲染：6 列（账号/账号状态/N日到期/积分/已挂规则/操作）、状态列口径、空态 colspan=6。
   ctx.mrExpDays = 7;
+  ctx.rlHtml = '';
   ctx.overviewData = { accounts: [
     acc('a1', [{ date: day(1), remain: 30 }], { nickname: 'A' }),
     acc('b2', [{ date: day(20), remain: 5 }], { nickname: 'B' }),
+    acc('c3', [], { nickname: 'C' }),
+    acc('d4', [{ date: day(2), remain: 7 }], { disabled: true, reason: 'gateway 401', auth_state: 'reauth' }),
+    acc('e5', [], { paused: true }),
+    acc('f6', [], { cool_remaining_sec: 120, cool_kind: 'soft_rate' }),
+    acc('g7', [], { rate_limited_models: [{ model: 'kimi' }] }),
   ] };
   ctx.mrRules = [{ id: 'r1', name: '规则1', mode: 'deny' }, { id: 'r2', name: '规则2', mode: 'allow' }];
-  ctx.mrAssign = { a1: ['r1'], b2: ['r2'] };
+  ctx.mrAssign = { a1: ['r1'], b2: ['r2'], c3: [], d4: ['r1'] };
   realRenderRuleAccounts();
   const html = el('mrAccBody').innerHTML;
-  assert.equal((html.match(/<tr>/g) || []).length, 2);
-  assert.equal((html.match(/<td/g) || []).length, 10, '每行应为 5 列（账号/到期/积分/已挂规则/操作）');
-  assert.ok(html.includes('>30</td>'));
+  assert.equal((html.match(/<tr>/g) || []).length, 7);
+  assert.equal((html.match(/<td/g) || []).length, 42, '每行应为 6 列（账号/账号状态/到期/积分/已挂规则/操作）');
+  assert.ok(html.includes('>30</td>') && html.includes('>7</td>'), '到期数值照显示（含 disabled 号）');
   assert.ok(html.includes('规则1') && html.includes('规则2'));
-  assert.equal(el('mrAccNote').textContent, '2 个账号');
+  assert.ok(html.includes('tag ok">可用'), '可用号状态列打绿标');
+  assert.ok(html.includes('待重登'), 'disabled(reauth) 状态列取 ACC_STATES 标签');
+  assert.ok(html.includes('已暂停选号'));
+  assert.ok(html.includes('限流冷却 · 120s'));
+  assert.ok(html.includes('上游封禁'), '禁用原因类别小字照账号池页口径');
+  assert.ok(html.includes('data-uid="d4"'), '操作列配置按钮带 uid');
+  // 状态列头：可用且无气泡 = a1/b2/c3（g7 有限流小标不算）；其中已挂规则 a1/b2 → K=1。
+  assert.equal(el('mrStatusHead').textContent, '账号状态 - 1');
+  assert.ok(el('mrStatusHead').title.includes('可用且无气泡状态 3 个，其中已挂规则 2 个，可用未挂规则 1 个'));
+  // 到期列头合计剔除 disabled 号（d4 的 day(2) 不进）。
   assert.ok(el('mrExpHead').title.includes('1 个账号 7 日内有到期'));
   assert.ok(el('mrExpHead').title.includes(day(1).slice(5) + ' · 30'));
+  assert.ok(!el('mrExpHead').title.includes(day(2).slice(5)), 'disabled 号不进列头逐日合计');
+  // 限流小标：走 rateLimitRowsHtml 桩，进状态列且不影响判定。
+  ctx.rlHtml = '<div class="rate-limits"><b>kimi</b></div>';
+  realRenderRuleAccounts();
+  assert.ok(el('mrAccBody').innerHTML.includes('<b>kimi</b>'), '限流小标进状态列');
+  ctx.rlHtml = '';
   ctx.overviewData = { accounts: [] };
   realRenderRuleAccounts();
-  assert.ok(el('mrAccBody').innerHTML.includes('colspan="5"'));
+  assert.ok(el('mrAccBody').innerHTML.includes('colspan="6"'));
   assert.equal(el('mrAccNote').textContent, '');
 
   console.log('OK');

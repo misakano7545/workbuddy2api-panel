@@ -7359,10 +7359,12 @@ function mrRulePlan(s, mode) {
   return { ids: all.slice(), act: 'mount' };
 }
 
-/* 列头合计：只按当前表格实际渲染出来的账号行算。 */
+/* 列头合计：只按当前表格实际渲染出来的账号行算。disabled 号快照冻结（不刷余额），
+   与账号池「积分到期提醒」禁用号单列、不进合计同口径，从合计里剔除（issue #409 回帖）。 */
 function mrExpSummary(list) {
   const out = { accounts: 0, sum: 0, byDate: {} };
   for (const s of list || []) {
+    if (s.disabled) continue;
     const info = mrExpiryInfo(s);
     if (!(info.sum > 0)) continue;
     out.accounts++;
@@ -7392,6 +7394,15 @@ function renderMrExpHead(list) {
 
 function mrExpCell(s) {
   const info = mrExpiryInfo(s);
+  if (s.disabled) {
+    // disabled 号快照冻结：数值照显示但灰显，title 注明，避免误读成「还能烧」（issue #409 回帖）。
+    if (!(info.sum > 0)) {
+      return '<td class="num" title="禁用号，快照冻结；未来 ' + mrExpDays + ' 天内无到期积分"><span class="mr-dash">-</span></td>';
+    }
+    const tip = '禁用号，快照冻结\n' + info.days.map(b => b.date.slice(5) + ' · ' + fmtCredit(b.remain) +
+      (b.estimated ? '（推算）' : '')).join('\n');
+    return '<td class="num" style="cursor:help;color:var(--ink-3)" title="' + esc(tip) + '">' + esc(fmtCredit(info.sum)) + '</td>';
+  }
   if (!(info.sum > 0)) {
     return '<td class="num" title="未来 ' + mrExpDays + ' 天内无到期积分"><span class="mr-dash">-</span></td>';
   }
@@ -7426,6 +7437,7 @@ async function mrSyncRun(mode, isAuto) {
   let cleared = 0, mounted = 0;
   const fails = [];
   for (const s of accounts) {
+    if (s.disabled) continue; // disabled 号不发写请求（issue #409 回帖口径）；恢复后下一轮快照自然对齐
     let m = mode;
     if (isAuto) {
       if (mrAutoMode === 'off') break;
@@ -7488,14 +7500,90 @@ function mrSetExpDays(n) {
   if (view === 'modelrules') renderRuleAccounts();
 }
 
+/* 账号状态列（issue #409 回帖）：只读展示，口径照抄账号池页状态格与优先级——
+   disabled > paused > 冷却（cool_kind 定名）> 保留积分 > 疑似登录失效 > 可用；
+   另带今日额度已满 / 不可续期两枚附加标与模型限流小标。单模型限流 ≠ 账号不可用，
+   不参与任何同步判定。 */
+function mrStatusCell(s) {
+  const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
+  const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
+  const cool = Math.max(s.cool_remaining_sec || 0, bl > 0 ? bl : 0, dg > 0 ? dg : 0);
+  let tag;
+  if (s.disabled) {
+    tag = '<span class="tag bad">' + (ACC_STATES.find(([k]) => k === s.auth_state)?.[1] || '已禁用') + '</span>';
+  } else if (s.paused) {
+    tag = '<span class="tag warn">已暂停选号</span>';
+  } else if (cool > 0) {
+    const kind = s.cool_kind === 'breaker' ? '熔断'
+      : (dg > (s.cool_remaining_sec || 0) ? '连败降权' : (s.cool_kind === 'hard_credit' ? '积分冷却' : '限流冷却'));
+    tag = '<span class="tag warn">' + kind + ' · ' + dur(cool) + '</span>';
+  } else if (s.reserve_blocked) {
+    tag = '<span class="tag warn">保留积分</span>';
+  } else if (s.auth_state === 'session_dead') {
+    tag = '<span class="tag warn">疑似登录失效 · 待重登</span>';
+  } else {
+    tag = '<span class="tag ok">可用</span>';
+  }
+  if (s.daily_credit_capped) {
+    tag += '<span class="tag bad" style="margin-left:6px" title="今日已满额，网关已停止给它派单，次日 0 点（北京时间）恢复">今日额度已满</span>';
+  }
+  // 禁用原因两行：类别+时长（谁来处置、多久了）/ 原始 reason —— 与账号池页同款。
+  const dk = s.disabled ? disabledKind(s.reason) : null;
+  const dAge = s.disabled ? disabledAge(s.disabled_at) : '';
+  const note = s.reason
+    ? '<div class="hint" style="font-size:11px;color:var(--ink-3);margin-top:3px">' +
+      (dk ? '<span class="tag ' + dk.tone + '" style="margin-right:6px">' + esc(dk.label) + '</span>' : '') +
+      (dAge ? '<span style="margin-right:6px">' + esc(dAge) + '</span>' : '') +
+      (dk && dk.action ? '<span>' + esc(dk.action) + '</span>' : '') +
+      '<div style="margin-top:2px;opacity:.85">' + esc(s.reason) + '</div></div>'
+    : '';
+  const renewNote = s.renew_dead
+    ? '<div class="hint" style="font-size:11px;color:var(--ink-3);margin-top:3px">' +
+      '<span class="tag bad" style="margin-right:6px">不可续期' +
+      (s.renew_dead_kind ? ' · ' + esc(s.renew_dead_kind) : '') + '</span>' +
+      (s.access_expires
+        ? esc(pkExpiryText(new Date(s.access_expires).getTime())) + '后断服务，需重新登录'
+        : 'access token 到期即断服务，需重新登录') + '</div>'
+    : '';
+  const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now(), s.realm);
+  return '<td>' + tag + note + renewNote + rateLimits + '</td>';
+}
+
+/* mrStatusPlain 该号状态格是否只剩绿色「可用」且无任何气泡/附加标签（列头 K 计数口径）。 */
+function mrStatusPlain(s) {
+  if (!s || s.disabled || s.paused || s.reserve_blocked || s.renew_dead || s.daily_credit_capped) return false;
+  if (s.auth_state === 'session_dead') return false;
+  const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
+  const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
+  if (Math.max(s.cool_remaining_sec || 0, bl > 0 ? bl : 0, dg > 0 ? dg : 0) > 0) return false;
+  if ((s.rate_limited_models || []).length) return false;
+  return true;
+}
+
+/* 状态列头：K = 可用且无气泡、且未挂规则的账号数；悬停给出 A/B/K 拆分。 */
+function renderMrStatusHead(list) {
+  const th = $('mrStatusHead');
+  if (!th) return;
+  let a = 0, b = 0;
+  for (const s of list || []) {
+    if (!mrStatusPlain(s)) continue;
+    a++;
+    if ((mrAssign[s.uid] || []).length) b++;
+  }
+  const k = a - b;
+  th.textContent = '账号状态 - ' + k;
+  th.title = '可用且无气泡状态 ' + a + ' 个，其中已挂规则 ' + b + ' 个，可用未挂规则 ' + k + ' 个';
+}
+
 function renderRuleAccounts() {
   const tb = $('mrAccBody');
   const list = ((overviewData && overviewData.accounts) || []).slice().sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
   const byId = new Map(mrRules.map(r => [r.id, r]));
   $('mrAccNote').textContent = list.length ? list.length + ' 个账号' : '';
   renderMrExpHead(list);
+  renderMrStatusHead(list);
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="5"><div class="empty"><div class="big">账号池是空的</div>先到「账号池」添加账号</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="6"><div class="empty"><div class="big">账号池是空的</div>先到「账号池」添加账号</div></td></tr>';
     return;
   }
   tb.innerHTML = list.map(s => {
@@ -7517,6 +7605,7 @@ function renderRuleAccounts() {
     return '<tr>' +
       '<td class="who"><div class="nm">' + nm + (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') + '</div>' +
         '<div class="id">' + esc(short) + '</div></td>' +
+      mrStatusCell(s) +
       mrExpCell(s) +
       '<td class="num" style="cursor:help" title="' + esc(credTip) + '">' + esc(cred) + '</td>' +
       '<td>' + (chips || '<span class="mr-dash">-</span>') + '</td>' +

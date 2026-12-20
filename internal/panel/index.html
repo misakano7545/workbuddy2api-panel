@@ -1023,11 +1023,12 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
    （第 4 列「操作」曾因此整列消失，#309），列数变了这里也要跟着改。 */
 #view-modelrules .tbl-wrap { overflow-x: clip; }
 #view-modelrules table.acc { min-width: 0; table-layout: fixed; }
-#view-modelrules table.acc th:nth-child(1) { width: 30%; }
-#view-modelrules table.acc th:nth-child(2) { width: 17%; }
-#view-modelrules table.acc th:nth-child(3) { width: 10%; }
-#view-modelrules table.acc th:nth-child(4) { width: 25%; }
-#view-modelrules table.acc th:nth-child(5) { width: 18%; }
+#view-modelrules table.acc th:nth-child(1) { width: 24%; }
+#view-modelrules table.acc th:nth-child(2) { width: 20%; }
+#view-modelrules table.acc th:nth-child(3) { width: 11%; }
+#view-modelrules table.acc th:nth-child(4) { width: 9%; }
+#view-modelrules table.acc th:nth-child(5) { width: 17%; }
+#view-modelrules table.acc th:nth-child(6) { width: 19%; }
 /* 到期列头的 −/+ 与头部「自动」控件：沿用 xs 观感但再压一档，避免挤占固定列宽。 */
 #view-modelrules #mrExpHead button.xs { height: 20px; padding: 0 5px; font-size: 11px; margin: 0 2px; }
 #view-modelrules #mrAutoMode { height: 26px; padding: 0 6px; font-size: 12px; }
@@ -1987,6 +1988,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <table class="acc">
               <thead><tr>
                 <th>账号</th>
+                <th id="mrStatusHead" title="可用且无气泡状态 0 个，其中已挂规则 0 个，可用未挂规则 0 个">账号状态</th>
                 <th class="num" id="mrExpHead" title="N 个自然日（含今天）内到期的积分子集"><button class="xs" id="mrExpMinus" type="button" title="少一天">−</button><span id="mrExpLabel">7 日到期</span><button class="xs" id="mrExpPlus" type="button" title="多一天">+</button></th>
                 <th class="num">积分</th><th>已挂规则</th><th class="num">操作</th>
               </tr></thead>
