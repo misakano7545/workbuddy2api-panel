@@ -2670,6 +2670,8 @@ const CFG_MAP = {
   redact_words: ['features', 'redact_words'],
   redact_allow: ['features', 'redact_allow'],
   embeddings_enabled: ['features', 'embeddings_enabled'],
+  tts_enabled: ['features', 'tts_enabled'],
+  asr_enabled: ['features', 'asr_enabled'],
   three_d_enabled: ['features', 'three_d_enabled'],
   hosted_web_search_enabled: ['features', 'hosted_web_search_enabled'],
   session_sticky_enabled: ['session_sticky', 'enabled'],

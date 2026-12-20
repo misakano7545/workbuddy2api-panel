@@ -2505,6 +2505,12 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <input type="checkbox" name="embeddings_enabled"></div>
             <div class="hint">实验特性，默认关闭。上游嵌入模型与对话模型是两套注册表，实测只有 <code>bge-m3</code>（1024 维）可用；
               关闭时端点仍在但回 403 <code>embeddings_disabled</code>。改动即时生效。</div>
+            <div class="switch"><span class="lb">语音合成 /v1/audio/speech（TTS）</span>
+              <input type="checkbox" name="tts_enabled"></div>
+            <div class="switch"><span class="lb">语音识别 /v1/audio/transcriptions（ASR）</span>
+              <input type="checkbox" name="asr_enabled"></div>
+            <div class="hint">实验特性，默认关闭。关闭时端点仍在但回 403 <code>tts_disabled</code> / <code>asr_disabled</code>；
+              保存即热生效，打开后仍受上游账号权限限制。只出 <code>wav</code> / <code>pcm</code>，ASR 音频上限 3MB、须带容器头。</div>
             <div class="switch"><span class="lb">混元 3D 生成 /v1/3d/*</span>
               <input type="checkbox" name="three_d_enabled"></div>
             <div class="hint">实验特性，默认关闭。关闭时端点回 403 <code>three_d_disabled</code>，MCP 的
