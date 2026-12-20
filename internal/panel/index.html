@@ -44,6 +44,7 @@
   --bad: #f87171;
   --bad-soft: rgba(248, 113, 113, .13);
   --err: #f87171;
+  --heat-gray: #94a3b8;
   --shadow: 0 1px 2px rgba(0,0,0,.35), 0 10px 28px -14px rgba(0,0,0,.65);
   --radius: 12px;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
@@ -76,6 +77,7 @@
   --bad: #dc2626;
   --bad-soft: rgba(220, 38, 38, .095);
   --err: #dc2626;
+  --heat-gray: #64748b;
   --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 8px 24px -12px rgba(15, 23, 42, .09);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -829,37 +831,66 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .pk-sub th, .pk-sub td { padding: 6px 10px; border-bottom: 1px solid var(--line-soft); text-align: left; }
   .pk-sub th { font-size: 11px; color: var(--ink-3); font-weight: 600; }
   .pk-sub tr:last-child td { border-bottom: none; }
-  .pk-expiry-chart { max-height: 260px; overflow-y: auto; overflow-x: hidden;
-    scrollbar-gutter: stable; scrollbar-width: thin; padding-right: 10px;
-    overscroll-behavior: contain; }
-  .pk-expiry-hdr { display: grid; grid-template-columns: 64px minmax(80px, 1fr) 72px;
-    align-items: center; gap: 9px; margin-bottom: 4px; color: var(--ink-3); font-size: 11px; }
-  .pk-expiry-hdr > b { text-align: right; font-weight: 600; }
-  .pk-expiry-row { display: block; padding-right: 2px; }
-  .pk-expiry-row > summary { display: grid; grid-template-columns: 64px minmax(80px, 1fr) 72px;
-    align-items: center; gap: 9px; min-height: 30px; cursor: pointer; list-style: none; outline-offset: 2px; }
-  .pk-expiry-row > summary::-webkit-details-marker { display: none; }
-  .pk-expiry-row > summary > span { color: var(--ink-3); font-size: 11.5px; }
-  .pk-expiry-row > summary > b { text-align: right; font: 600 11.5px var(--mono);
-    font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .pk-expiry-detail { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 7px 6px;
-    padding-left: 8px; border-left: 2px solid var(--line-soft); }
-  .pk-expiry-detail > div { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); }
-  .pk-expiry-detail i { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 8px; }
-  .pk-expiry-detail b { font: 600 11.5px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
-  .pk-expiry-detail span { color: var(--ink-3); }
-  .pk-expiry-track { display: flex; align-items: stretch; gap: 2px; height: 9px;
-    border-radius: 5px; background: var(--surface-2); overflow: hidden; }
-  .pk-expiry-seg { display: block; min-width: 3px; height: 100%; cursor: default;
-    background: var(--seg-color, var(--accent)); transition: filter .15s, transform .15s; }
-  .pk-expiry-seg:hover { filter: brightness(1.12); transform: scaleY(1.35); }
-  .pk-expiry-legend { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 8px;
-    color: var(--ink-3); font-size: 11px; }
-  .pk-expiry-legend span { display: inline-flex; align-items: center; gap: 5px; }
-  .pk-expiry-legend i { width: 9px; height: 9px; border-radius: 3px; flex: 0 0 9px; }
-  .pk-expiry-foot { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line-soft);
-    color: var(--ink-3); font-size: 11px; }
   .pk-expiry-empty { padding: 22px 0; text-align: center; color: var(--ink-3); font-size: 12px; }
+  /* 到期分布：账号 × 剩余天数矩阵。行 = 账号，列 = 剩余天数，格子 = 到期积分。 */
+  .pk-mx-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--line-soft);
+    border-radius: 10px; background: var(--surface-2); overscroll-behavior: contain; }
+  table.pk-mx { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 11.5px; }
+  .pk-mx th, .pk-mx td { padding: 5px 8px; border-bottom: 1px solid var(--line-soft);
+    text-align: center; white-space: nowrap; }
+  .pk-mx thead th { color: var(--ink-3); font: 600 11px var(--mono); background: var(--surface-2); }
+  .pk-mx thead th { position: sticky; top: 0; z-index: 1; }
+  .pk-mx thead th.mx-group { color: var(--ink-2); font: 600 11px var(--sans); letter-spacing: .02em;
+    border-bottom-color: var(--line); }
+  .pk-mx tbody tr[data-uid]:hover { background: color-mix(in srgb, var(--surface) 70%, transparent); }
+  .pk-mx .mx-name { position: sticky; left: 0; z-index: 1; text-align: left; color: var(--ink-2);
+    font-weight: 550; max-width: 190px; overflow: hidden; text-overflow: ellipsis;
+    background: var(--surface-2); }
+  .pk-mx thead th.mx-name { z-index: 2; }
+  .pk-mx .mx-name i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 6px; }
+  .pk-mx td.mx-cell { font-variant-numeric: tabular-nums; color: var(--ink); cursor: default; }
+  .pk-mx td.mx-zero { color: var(--ink-3); }
+  .pk-mx .mx-sum { font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums;
+    border-left: 1px solid var(--line); }
+  .pk-mx tfoot th, .pk-mx tfoot td { border-top: 1px solid var(--line); border-bottom: none;
+    color: var(--ink-3); font-weight: 600; }
+  .pk-mx tfoot .mx-name { color: var(--ink-3); }
+  .pk-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+  .pk-lg { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px;
+    border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface-2);
+    color: var(--ink-2); font: 500 11.5px var(--sans); cursor: pointer; }
+  .pk-lg:hover { border-color: var(--accent); color: var(--ink); }
+  .pk-lg i { width: 9px; height: 9px; border-radius: 3px; flex: 0 0 9px; }
+  .pk-lg.off { opacity: .42; border-style: dashed; }
+  .pk-lg.off span { text-decoration: line-through; }
+  .pk-lg-reset { border: 1px dashed var(--line); background: transparent; color: var(--ink-3);
+    border-radius: 8px; padding: 4px 9px; font: 500 11.5px var(--sans); cursor: pointer; }
+  .pk-lg-reset:hover { color: var(--accent); border-color: var(--accent); }
+  /* 高亮态：命中账号全亮，其余退到背景；无高亮时不做任何降权。 */
+  #pkExpiry.hl [data-uid] { opacity: .14; }
+  #pkExpiry.hl [data-uid].on { opacity: 1; }
+  #pkExpiry [data-uid] { transition: opacity .12s; }
+  .pk-tip { position: fixed; z-index: 60; max-width: min(460px, calc(100vw - 24px)); pointer-events: none;
+    background: var(--raise); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 10px; box-shadow: var(--shadow); font-size: 11.5px; line-height: 1.55; }
+  .pk-tip .tip-h { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+  .pk-tip .tip-h i { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 8px; }
+  .pk-tip .tip-v { margin-top: 2px; font: 650 12.5px var(--mono); font-variant-numeric: tabular-nums; }
+  .pk-tip .tip-s { color: var(--ink-3); font-size: 11px; overflow-wrap: anywhere; }
+  .pk-tip .tip-list { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line-soft);
+    display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+  .pk-tip .tip-row { display: flex; align-items: baseline; gap: 8px; }
+  .pk-tip .tip-row b { flex: 0 0 var(--tip-num-w, 2ch); text-align: right; font: 650 11px var(--mono); font-variant-numeric: tabular-nums; }
+  .pk-tip .tip-row .tip-src { flex: 1 1 auto; min-width: 0; color: var(--ink-3); overflow-wrap: anywhere; }
+  .pk-tip .tip-row .tip-at { flex: 0 0 auto; text-align: right; white-space: nowrap; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .pk-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .pk-pill { display: inline-flex; align-items: baseline; gap: 6px; padding: 5px 10px;
+    border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface-2);
+    color: var(--ink-3); font-size: 11.5px; white-space: nowrap; }
+  .pk-pill b { color: var(--ink); font: 650 12.5px var(--mono); font-variant-numeric: tabular-nums; }
+  .pk-pill.warn b { color: var(--warn); }
+  .pk-foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line-soft);
+    color: var(--ink-3); font-size: 11px; }
   .pk-group-summary td { padding: 7px 12px; background: var(--surface-2); }
   .pk-group-toggle { width: 100%; padding: 4px 0; border: 0; background: transparent;
     color: var(--ink-2); text-align: left; }
@@ -1843,7 +1874,8 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <header>
           <h3>积分到期分布</h3>
           <span class="grow"></span>
-          <span class="note">按批次到期日聚合，颜色区分账号</span>
+          <span class="note">账号 × 剩余天数矩阵，颜色区分账号</span>
+          <span class="seg" id="pkExpiryRealm" role="group" aria-label="账号域筛选"></span>
         </header>
         <div class="pad"><div id="pkExpiry"></div></div>
       </div>
@@ -3073,6 +3105,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   </div>
 </div>
 <!-- <<< modellimits-dlg -->
+<div id="pkTip" class="pk-tip" hidden></div>
 <script src="app.js"></script>
 </body>
 </html>
