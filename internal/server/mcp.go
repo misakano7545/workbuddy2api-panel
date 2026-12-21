@@ -92,9 +92,13 @@ func (h *Handler) mcpMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 
 // mcpPost MCP 端点：一个 HTTP 请求 = 一条（或一批拆开后的）JSON-RPC 消息。
 func (h *Handler) mcpPost(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 12<<20))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, (12<<20)+1))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "read body: "+err.Error())
+		return
+	}
+	if len(raw) > 12<<20 {
+		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "MCP 请求体超过 12 MiB")
 		return
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {

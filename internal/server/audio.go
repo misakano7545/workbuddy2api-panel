@@ -102,9 +102,13 @@ func (h *Handler) speech(w http.ResponseWriter, r *http.Request) {
 			"语音合成未开启：请在面板配置里打开 features.tts_enabled（默认关闭）")
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "read body: "+err.Error())
+		return
+	}
+	if len(raw) > 1<<20 {
+		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "语音合成请求体超过 1 MiB")
 		return
 	}
 	var req speechRequest

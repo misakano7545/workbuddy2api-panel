@@ -39,6 +39,8 @@ const (
 	// watermarkMaxBytes 单次处理的图片字节上限（32 MiB：1792x1344 的 PNG 约 2~3MB，
 	// 留足余量又不至于被大图打爆内存）。
 	watermarkMaxBytes = 32 << 20
+	// watermarkBodySlack multipart 分帧（boundary + 头字段）的余量。
+	watermarkBodySlack = 64 << 10
 	// watermarkDefaultMinBlank 与 media.DefaultMinBlank 对齐，供文档/回执复用。
 	watermarkDefaultMinBlank = media.DefaultMinBlank
 )
@@ -85,6 +87,11 @@ func (h *Handler) watermarkStrip(w http.ResponseWriter, r *http.Request) {
 
 	req, err := parseWatermarkRequest(r)
 	if err != nil {
+		var tooBig *watermarkTooLargeError
+		if errors.As(err, &tooBig) {
+			writeOpenAIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
+			return
+		}
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
@@ -98,7 +105,7 @@ func (h *Handler) watermarkStrip(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooBig *watermarkTooLargeError
 		if errors.As(err, &tooBig) {
-			writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request", err.Error())
+			writeOpenAIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
 			return
 		}
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -185,7 +192,16 @@ func parseWatermarkRequest(r *http.Request) (watermarkRequest, error) {
 // parseWatermarkMultipart 走 multipart：image 是文件字段（不落盘、直接读进内存），
 // 其余同名表单字段当参数。给「本机有文件、手上没有公网 URL」的场景用。
 func parseWatermarkMultipart(r *http.Request) (watermarkRequest, error) {
+	// ParseMultipartForm 的 maxMemory 只是内存阈值，超出部分先落 /tmp；不先在读侧
+	// 钳体的话一个任意大的 multipart 会先把磁盘写满才被拒（与 audio 同口径）。
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(nil, r.Body, watermarkMaxBytes+watermarkBodySlack)
+	}
 	if err := r.ParseMultipartForm(watermarkMaxBytes); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return watermarkRequest{}, &watermarkTooLargeError{limit: watermarkMaxBytes}
+		}
 		return watermarkRequest{}, fmt.Errorf("parse multipart: %v", err)
 	}
 	req := watermarkRequest{

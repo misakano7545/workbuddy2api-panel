@@ -398,9 +398,13 @@ func (h *Handler) generationModel(realm, bare string) (upstream.ModelInfo, bool)
 // videos 提交出视频任务：POST /v1/videos/generations。
 func (h *Handler) videos(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, videoMaxBody))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, videoMaxBody+1))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "read body: "+err.Error())
+		return
+	}
+	if len(raw) > videoMaxBody {
+		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "视频请求体超过 4 MiB")
 		return
 	}
 	req, err := videoRequest(raw)

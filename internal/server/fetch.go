@@ -43,9 +43,13 @@ type fetchRequest struct {
 }
 
 func (h *Handler) fetch(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "read body: "+err.Error())
+		return
+	}
+	if len(raw) > 1<<20 {
+		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "抓取请求体超过 1 MiB")
 		return
 	}
 	var req fetchRequest
