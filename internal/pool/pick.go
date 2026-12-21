@@ -686,6 +686,41 @@ func pickExpiringWithin(cands []*entry, now time.Time, days int) *entry {
 	return best
 }
 
+// HasExpiringFirstCandidate 报告当前是否存在「到期积分优先清仓」硬路由候选（只读）。
+// 供 handler 判断本次请求是否需要绕过会话粘性：只有 pickCost 确实会走硬路由时才
+// 绕过；窗口内无候选时会回退普通加权/策略路由，粘性照常解析/生效。
+// 判定与 pickCost 收集 expiringCands 同口径：realm、exactCredits > 0、窗口内有效
+// 到期桶、selectableIgnoringBalance（健康/模型规则/在途/当日预算，忽略保留积分）、
+// 非 exclusive 拦截。不写 lastUsed/usedSeq，也不考虑请求级 tried（首次选号时为空）。
+func (p *Pool) HasExpiringFirstCandidate(reqModel, realm string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if !p.expiringFirstEnabled {
+		return false
+	}
+	days := clampExpiringFirstDays(p.expiringFirstDays)
+	now := time.Now()
+	for _, e := range p.byUID {
+		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if e.exactCredits() <= 0 {
+			continue
+		}
+		if _, ok := expiringDeadlineWithin(e, now, days); !ok {
+			continue
+		}
+		if !p.selectableIgnoringBalance(e, now, reqModel) {
+			continue
+		}
+		if p.exclusiveBlockedForRealmModel(e, reqModel, realm) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // selectableIgnoringBalance 与 selectable 同口径，但跳过保留积分停牌（reserveBlocked，
 // 含软线）：仅供到期积分硬路由使用——目标是把窗口内要过期的积分烧掉，允许用穿保留线。
 // 禁用/暂停/冷却/熔断/连败降权/模型规则/在途上限/当日积分预算仍然生效。

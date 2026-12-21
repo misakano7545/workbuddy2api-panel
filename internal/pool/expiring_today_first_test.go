@@ -398,3 +398,48 @@ func TestExpiringFirstDaysUsesEarliestFieldsWithoutBuckets(t *testing.T) {
 		t.Fatalf("days=2 时应按回落最早批次字段选中 u，得到 %v", got)
 	}
 }
+
+// TestHasExpiringFirstCandidate：handler 用来判断「本次是否真的会走硬路由」的只读检测
+// 必须与 pickCost 的候选收集同口径：窗口边界、保留积分忽略、在途/健康门禁都一致。
+func TestHasExpiringFirstCandidate(t *testing.T) {
+	withNoPickGap(t)
+	_, _, tomorrowAt, day2At, _ := windowBucketsOrSkip(t)
+	p := New("")
+	p.Add(&auth.Auth{UID: "a"})
+	p.Add(&auth.Auth{UID: "b"})
+	p.SetCreditsSnapshot("a", expiringSnapshot(5, bucketAt(tomorrowAt, 5))) // 余额 5 低于保留线 10
+	p.SetCreditsSnapshot("b", expiringSnapshot(1000, bucketAt(day2At, 10)))
+	p.SetReserveCredits(10)
+
+	if p.HasExpiringFirstCandidate("", "") {
+		t.Fatal("开关关闭时不应报告硬路由候选")
+	}
+	p.SetExpiringFirst(true, 1)
+	if p.HasExpiringFirstCandidate("", "") {
+		t.Fatal("days=1 且无今日桶时不应报告候选")
+	}
+	p.SetExpiringFirst(true, 2)
+	if !p.HasExpiringFirstCandidate("", "") {
+		t.Fatal("days=2 时 a 的明日桶应命中候选（保留积分忽略）")
+	}
+
+	// 在途满：唯一候选 a 被排除，b 的第 2 天桶在 days=2 窗口外 → 无候选。
+	p.SetMaxInFlight(1)
+	if !p.Acquire("a") {
+		t.Fatal("a 首个在途名额应可获取")
+	}
+	if p.HasExpiringFirstCandidate("", "") {
+		t.Fatal("a 在途满且 b 窗口外时不应报告候选")
+	}
+	p.Release("a")
+
+	// a 冷却后不可选；把窗口开到 3 天让 b 的桶进入窗口 → 又有候选。
+	p.Cooldown("a", CoolSoft, time.Hour, "test")
+	if p.HasExpiringFirstCandidate("", "") {
+		t.Fatal("a 冷却且 days=2 时不应报告候选")
+	}
+	p.SetExpiringFirst(true, 3)
+	if !p.HasExpiringFirstCandidate("", "") {
+		t.Fatal("days=3 时 b 的第 2 天桶应命中候选")
+	}
+}
