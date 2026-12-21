@@ -795,6 +795,8 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   /* 吐字速率折线：独立一张图，主色实线 + 小圆点（悬停看该桶明细）。 */
   .uschart-body .speedline { fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: .9; }
   .uschart-body .speeddot { fill: var(--accent); opacity: .85; }
+  /* 空档虚线：该小时无非流式速率样本，只连端点、不冒充实测值。 */
+  .uschart-body .speedgap { stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 3 3; opacity: .4; }
   .uschart-body { padding: 8px 10px 4px; }
   .uschart-body svg { display: block; width: 100%; height: auto; }
   .uschart-body .ax { stroke: var(--line); stroke-width: 1; }

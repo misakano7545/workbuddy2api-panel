@@ -4615,23 +4615,35 @@ function renderUsageSpeedChart(series) {
            '" text-anchor="start">均值 ' + fmtRate(avg) + '</text>';
   }
 
-  // 折线：无观测处断开（不跨空档连线），每点小圆点带 <title> 悬停看明细。
+  // 折线：无观测处（该小时无非流式请求，后端 AvgTPS=0）不画 0 tok/s，改画淡虚线
+  // 连两侧端点——时序未断一眼可见，且虚线 ≠ 实测（不冒充「很慢」）。每点小圆点带 <title> 悬停看明细。
   // 用 smoothPath（Fritsch–Carlson 单调保形，和余额图同一套）而不是 polyline：
   // 72 个点铺 1200px 每点 16px，折线拐角会看起来"尖"；单调保形保证极值点
   // 切线=0 → 峰值不被削、也不出现过冲（不会把真实跳变画小或画大）。
-  let seg = [];
+  let seg = [], lastValid = null, sawGap = false, gapCount = 0;
   const flush = () => {
     if (seg.length > 1) out += '<path class="speedline" d="' + smoothPath(seg) + '"/>';
     seg = [];
   };
   for (const p of pts) {
-    if (p.rate === null) { flush(); continue; }
+    if (p.rate === null) { flush(); if (lastValid) sawGap = true; continue; }
     const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
+    if (sawGap && lastValid) {
+      out += '<line class="speedgap" x1="' + lastValid.x.toFixed(1) + '" y1="' + lastValid.y.toFixed(1) +
+             '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '"/>';
+      gapCount++;
+    }
+    sawGap = false;
+    lastValid = { x: x, y: y };
     seg.push({ x: x, y: y });
     out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.8"><title>' +
            esc(p.raw) + '  ' + fmtRate(p.rate) + ' / ' + p.req + ' 次</title></circle>';
   }
   flush();
+  if (note && gapCount) {
+    note.textContent += ' · 空档 ' + gapCount + ' 段（虚线 = 该小时无非流式速率样本）';
+    note.title = note.textContent;
+  }
 
   // 峰值标注
   {
