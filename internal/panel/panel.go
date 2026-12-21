@@ -442,9 +442,13 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // crossSiteRequest 判定是否浏览器跨站写请求：只认浏览器必带的跨站证据
 // （Sec-Fetch-Site / Origin / Referer 与 Host 不符），证据缺失不拦。
+//
+// Sec-Fetch-Site 存在时以它为准、不再比对 Origin 与 r.Host：浏览器对同源请求必带
+// same-origin，而反代改写 Host（nginx 默认 $proxy_host）时 Origin 与 r.Host 天然不等，
+// 再比会把正常的同源保存全部 403。
 func crossSiteRequest(r *http.Request) bool {
-	if fs := r.Header.Get("Sec-Fetch-Site"); fs != "" && fs != "same-origin" && fs != "same-site" && fs != "none" {
-		return true
+	if fs := r.Header.Get("Sec-Fetch-Site"); fs != "" {
+		return fs != "same-origin" && fs != "same-site" && fs != "none"
 	}
 	if o := r.Header.Get("Origin"); o != "" {
 		// sandboxed iframe / file:// 页面会发 "null"：无法与 Host 比对，按跨站处理。

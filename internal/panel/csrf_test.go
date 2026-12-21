@@ -41,6 +41,11 @@ func TestCrossSiteWriteBlocked(t *testing.T) {
 	if rec := post(map[string]string{"Origin": "http://example.com"}); rec.Code == 403 {
 		t.Fatalf("same-origin POST blocked by gate: code=%d", rec.Code)
 	}
+	// 反代把 Host 改写成 127.0.0.1:7863 时，浏览器的同源 Origin 与 r.Host 不等；
+	// Sec-Fetch-Site: same-origin 是权威信号，不能再按 Origin/Host 误拦。
+	if rec := post(map[string]string{"Origin": "https://panel.example.com", "Sec-Fetch-Site": "same-origin"}); rec.Code == 403 {
+		t.Fatalf("same-origin behind host-rewriting proxy blocked: code=%d", rec.Code)
+	}
 	// GET 不受闸影响。
 	req := httptest.NewRequest("GET", "/panel/api/overview", nil)
 	req.Header.Set("Origin", "http://evil.example")
