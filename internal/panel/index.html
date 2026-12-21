@@ -2390,9 +2390,11 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <label class="fld"><span class="lb">连败降权上限</span>
                 <input name="degrade_cooldown_max" placeholder="2h"></label>
               <label class="fld"><span class="lb">闲置补偿 / 小时</span>
-                <input name="idle_weight_per_hour" type="number" step="0.1" placeholder="0.5"></label>
+                <input name="idle_weight_per_hour" type="number" step="0.1" placeholder="0.5">
+                <span class="hint">填 0 会回落到默认 0.5（不允许关闭）</span></label>
               <label class="fld"><span class="lb">闲置补偿上限</span>
-                <input name="idle_weight_max" type="number" step="0.1" placeholder="5"></label>
+                <input name="idle_weight_max" type="number" step="0.1" placeholder="5">
+                <span class="hint">填 0 会回落到默认 5（不允许关闭）</span></label>
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">成本探索窗口</span>
