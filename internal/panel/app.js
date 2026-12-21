@@ -4808,11 +4808,6 @@ function pkExpiryMs(p) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function pkCreditOpacity(days) {
-  if (days == null || !Number.isFinite(Number(days))) return 1;
-  return 0.25 + 0.75 * Math.max(0, Math.min(29, Number(days) - 1)) / 29;
-}
-
 function pkExpiryText(expiresAt) {
   if (!expiresAt) return '无到期时间';
   const diff = expiresAt - Date.now();
@@ -4858,79 +4853,373 @@ function pkAccountSegments(a, now) {
   });
 }
 
-// summarizeCreditDays 对齐 WorkDaddy：按精确剩余天数逐行聚合，无有效到期时间的余额
-// 不进入图表，也不猜测到期日。账号内先按总余额约束逐包金额，避免上游重复记录膨胀。
-function summarizeCreditDays(list, now) {
-  const buckets = new Map();
-  let unavailable = 0;
-  for (const a of list || []) {
-    if (a.error || !Number.isFinite(Number(a.remain))) {
-      unavailable++;
-      continue;
-    }
-    for (const segment of pkAccountSegments(a, now)) {
-      if (segment.days == null) continue;
-      let row = buckets.get(segment.days);
-      if (!row) {
-        row = { days: segment.days, credits: 0, segments: [] };
-        buckets.set(segment.days, row);
-      }
-      row.credits += segment.amount;
-      row.segments.push(segment);
-    }
-  }
-  const rows = [...buckets.values()].sort((a, b) => a.days - b.days);
-  for (const row of rows) {
-    row.segments.sort((a, b) =>
-      (a.expiresAt || Infinity) - (b.expiresAt || Infinity) ||
-      a.accountName.localeCompare(b.accountName) ||
-      a.source.localeCompare(b.source));
-  }
-  return { rows, accountCount: (list || []).length, unavailable };
+// ── 积分到期分布（账号 × 剩余天数矩阵）──────────────────────────────────
+// 数据口径与「积分构成」逐包明细一致：pkAccountSegments 在账号内按总余额钳制，
+// 无到期时间的永不过期余额不进入到期分布；剩余天数 ceil 到天，已到期统一记 0。
+// 行 = 账号，列 = 剩余天数，格子 = 该账号在该桶的到期积分；另出合计列、
+// 合计行与累计行。图例点击筛除账号，顶部切换账号域，悬浮格子看批次明细。
+const PK_EXPIRY_REALMS = [['all', '全部'], ['cn', '国内'], ['global', '国外']];
+const pkHiddenUids = new Set();
+
+function pkExpiryRealmValue() {
+  const v = prefGet('pkExpiryRealm');
+  return PK_EXPIRY_REALMS.some(r => r[0] === v) ? v : 'all';
 }
 
-function renderExpiryDistribution(list, now) {
-  const summary = summarizeCreditDays(list, now);
-  const colors = pkAccountColorMap(list);
-  const rows = summary.rows.map(row => {
-    const total = row.credits || 1;
-    const nodes = row.segments.map(segment => {
-      const color = colors.get(segment.uid) || 'var(--accent)';
-      const title = segment.source + '\n' + fmtTok(segment.amount) + ' 积分\n到期时间 ' +
-        pkExpiryDateTime(segment.expiresAt) + '（' + pkExpiryText(segment.expiresAt) + '）\n' +
-        remarkText(segment.uid, segment.accountName);
-      return '<span class="pk-expiry-seg" style="--seg-color:' + color +
-        ';opacity:' + pkCreditOpacity(segment.days).toFixed(5) +
-        ';flex:' + Math.max(0.008, segment.amount / total).toFixed(4) +
-        ' 1 0" title="' + esc(title) + '" aria-label="' + esc(title) + '"></span>';
+function pkExpiryBuckets(list, now, hidden) {
+  const hide = hidden instanceof Set ? hidden : null;
+  const map = new Map();
+  let unavailable = 0, total = 0;
+  for (const a of list || []) {
+    if (!a || a.error || !Number.isFinite(Number(a.remain))) { unavailable++; continue; }
+    for (const s of pkAccountSegments(a, now)) {
+      if (!Number.isFinite(s.amount) || s.amount <= 0) continue;
+      if (s.expiresAt == null) continue;
+      if (hide && hide.has(String(s.uid))) continue;
+      const key = 'd' + s.days;
+      let row = map.get(key);
+      if (!row) {
+        row = { key: key, days: s.days, credits: 0, segments: [] };
+        map.set(key, row);
+      }
+      row.credits += s.amount;
+      row.segments.push(s);
+      total += s.amount;
+    }
+  }
+  const rows = [...map.values()].sort((a, b) => a.days - b.days);
+  const accMap = new Map();
+  for (const row of rows) {
+    for (const seg of row.segments) {
+      let a = accMap.get(seg.uid);
+      if (!a) {
+        a = { uid: seg.uid, name: seg.accountName, total: 0, cells: new Map(), segs: new Map() };
+        accMap.set(seg.uid, a);
+      }
+      a.cells.set(row.key, (a.cells.get(row.key) || 0) + seg.amount);
+      const bucketSegs = a.segs.get(row.key) || [];
+      bucketSegs.push(seg);
+      a.segs.set(row.key, bucketSegs);
+      a.total += seg.amount;
+    }
+  }
+  const accounts = [...accMap.values()].sort((x, y) =>
+    y.total - x.total || x.name.localeCompare(y.name));
+  let maxCell = 0;
+  for (const a of accounts) {
+    for (const v of a.cells.values()) if (v > maxCell) maxCell = v;
+    let run = 0;
+    a.cumByRow = rows.map(row => {
+      run += (a.cells.get(row.key) || 0);
+      return run;
+    });
+  }
+  return { rows: rows, total: total, unavailable: unavailable, accounts: accounts, maxCell: maxCell };
+}
+
+function pkBucketLabel(row) { return row.days === 0 ? '已到期' : String(row.days); }
+function pkBucketCaption(row) { return row.days === 0 ? '已到期' : '剩余 ' + row.days + ' 天'; }
+function pkSegExpiry(seg) {
+  return pkExpiryDateTime(seg.expiresAt).slice(0, 16) + '（' + pkExpiryText(seg.expiresAt) + '）';
+}
+/* pkTipAttrs 把提示内容挂到元素属性上，由 #pkExpiry 上的事件委托渲染成 .pk-tip。 */
+function pkTipAttrs(title, value, sub, color, list) {
+  let s = ' data-tip-title="' + esc(title) + '"';
+  if (value) s += ' data-tip-value="' + esc(value) + '"';
+  if (sub) s += ' data-tip-sub="' + esc(sub) + '"';
+  if (color) s += ' data-tip-color="' + esc(color) + '"';
+  if (list && list.length) s += ' data-tip-list="' + esc(JSON.stringify(list)) + '"';
+  return s;
+}
+/* 批次明细：同一账号同一桶里的积分包按到期时间升序，供提示展开。 */
+function pkBatchList(segs) {
+  return (segs || []).slice().sort((x, y) =>
+    x.expiresAt - y.expiresAt || y.amount - x.amount).map(seg => ({
+      amount: fmtTok(seg.amount),
+      source: seg.source,
+      at: pkExpiryDateTime(seg.expiresAt).slice(0, 16),
+    }));
+}
+/* 等宽字体下估算额度列宽：ASCII 记 1ch，中文等全角字符记 2ch。 */
+function pkTextWidth(s) {
+  let n = 0;
+  for (const ch of String(s == null ? '' : s)) n += ch.charCodeAt(0) > 127 ? 2 : 1;
+  return n;
+}
+
+function pkMatrixHtml(data, colors) {
+  const rows = data.rows;
+  const accounts = data.accounts;
+  let maxCell = 0;
+  for (const a of accounts) {
+    for (const r of rows) {
+      const v = a.cells.get(r.key) || 0;
+      if (v > maxCell) maxCell = v;
+    }
+  }
+  maxCell = maxCell || 1;
+  // 三套独立热力：矩阵格子按最大格值、右侧合计列按最大账号总额、底部合计行按最大列合计，
+  // 各自用自己的上限归一化，三者互不牵连。合计两块走独立灰阶，避免被看成某个账号的颜色。
+  const maxRow = Math.max(1, ...accounts.map(a => a.total));
+  const maxCol = Math.max(1, ...rows.map(r => r.credits));
+  const SUM_HEAT = 'var(--heat-gray)';
+  const heat = (color, v, max) => {
+    const ratio = Math.min(1, Math.sqrt(v / max));
+    return 'color-mix(in srgb, ' + color + ' ' + (12 + Math.round(ratio * 60)) + '%, transparent)';
+  };
+  if (!accounts.length) return '<div class="pk-expiry-empty">没有会到期的积分</div>';
+  // 两级表头：分组标题「剩余天数」跨所有天数列，「账号」「合计」各跨两行。
+  const head = '<tr><th class="mx-name" rowspan="2">账号</th>' +
+    '<th class="mx-group" colspan="' + rows.length + '">剩余天数</th>' +
+    '<th class="mx-sum" rowspan="2">合计</th></tr><tr>' +
+    rows.map(r => '<th>' + esc(pkBucketLabel(r)) + '</th>').join('') + '</tr>';
+  const body = accounts.map(a => {
+    const color = colors.get(a.uid) || '#4f8cff';
+    const cells = rows.map(row => {
+      const v = a.cells.get(row.key) || 0;
+      if (!(v > 0)) return '<td class="mx-zero">·</td>';
+      const bg = heat(color, v, maxCell);
+      const segs = a.segs.get(row.key) || [];
+      let earliest = null;
+      for (const seg of segs) {
+        if (seg.expiresAt != null && (earliest == null || seg.expiresAt < earliest)) earliest = seg.expiresAt;
+      }
+      const when = earliest != null
+        ? '最早 ' + pkExpiryDateTime(earliest).slice(0, 10)
+        : '无到期时间';
+      return '<td class="mx-cell" style="background:' + esc(bg) + '"' +
+        pkTipAttrs(remarkText(a.uid, a.name), fmtTok(v) + ' 积分',
+          pkBucketCaption(row) + ' · ' + when + (segs.length > 1 ? ' · ' + segs.length + ' 个批次' : ''),
+          color, pkBatchList(segs)) + '>' + esc(fmtTok(v)) + '</td>';
     }).join('');
-    // 每段金额默认只在 hover 的 title 里，行尾只有该日合计（issue #294：段宽接近时
-    // 27 和 30 分不出）。9px 高的色条塞不下常驻文字，故把行做成 <details>：点开
-    // 该行就给全部段落的账号/来源/金额/到期，一次点击替代逐段悬停；不加按钮、不加
-    // 状态，summary 由浏览器自带开关。
-    const detail = row.segments.map(segment => {
-      const color = colors.get(segment.uid) || 'var(--accent)';
-      return '<div><i style="background:' + color + '"></i><b>' + esc(fmtTok(segment.amount)) +
-        '</b><span>' + remarkName(segment.uid, esc(segment.accountName)) + ' · ' + esc(segment.source) + ' · ' +
-        esc(pkExpiryDateTime(segment.expiresAt)) + '</span></div>';
-    }).join('');
-    return '<details class="pk-expiry-row">' +
-      '<summary><span>' + esc(row.days === 0 ? '已到期' : row.days + ' 天') + '</span>' +
-      '<div class="pk-expiry-track">' + nodes + '</div><b>' + esc(fmtTok(row.credits)) + '</b></summary>' +
-      '<div class="pk-expiry-detail">' + detail + '</div></details>';
+    return '<tr data-uid="' + esc(a.uid) + '"><th class="mx-name"><i style="background:' + esc(color) +
+      '"></i>' + remarkName(a.uid, esc(a.name)) + '</th>' + cells +
+      '<td class="mx-sum"' + (a.total > 0 ? ' style="background:' + esc(heat(SUM_HEAT, a.total, maxRow)) + '"' : '') +
+      '>' + esc(fmtTok(a.total)) + '</td></tr>';
   }).join('');
-  const foot = summary.accountCount + ' 个账号' +
-    (summary.unavailable ? ' · ' + summary.unavailable + ' 个未获取余额' : '');
-  const legend = (list || []).filter(a =>
-    a && !a.error && a.uid && pkAccountSegments(a, now).some(s => s.days != null)
-  ).map(a => '<span><i style="background:' + (colors.get(String(a.uid)) || 'var(--accent)') +
-    '"></i>' + remarkName(String(a.uid), esc(a.nickname || String(a.uid).slice(0, 8))) + '</span>').join('');
-  const hdr = '<div class="pk-expiry-hdr"><span>剩余天数</span><span style="text-align:center">各账号该批剩余</span><b>剩余积分</b></div>';
-  $('pkExpiry').innerHTML = (rows
-    ? hdr + '<div class="pk-expiry-chart">' + rows + '</div>'
-    : '<div class="pk-expiry-empty">暂无可汇总积分</div>') +
-    (legend ? '<div class="pk-expiry-legend">' + legend + '</div>' : '') +
-    '<div class="pk-expiry-foot">' + esc(foot) + '</div>';
+  const foot = '<tr><th class="mx-name">合计</th>' +
+    rows.map(r => r.credits > 0
+      ? '<td style="background:' + esc(heat(SUM_HEAT, r.credits, maxCol)) + ';color:var(--ink)">' +
+        esc(fmtTok(r.credits)) + '</td>'
+      : '<td>' + esc(fmtTok(r.credits)) + '</td>').join('') +
+    '<td class="mx-sum">' + esc(fmtTok(data.total)) + '</td></tr>';
+  // 累计行：从左到右逐桶累加，最后一列即全部会到期积分之和。
+  let run = 0;
+  const cum = '<tr class="mx-cum"><th class="mx-name">累计</th>' +
+    rows.map(r => {
+      run += r.credits;
+      return '<td>' + esc(fmtTok(run)) + '</td>';
+    }).join('') +
+    '<td class="mx-sum">' + esc(fmtTok(data.total)) + '</td></tr>';
+  return '<div class="pk-mx-wrap"><table class="pk-mx"><thead>' + head + '</thead><tbody>' + body +
+    '</tbody><tfoot>' + foot + cum + '</tfoot></table></div>';
+}
+
+function pkPillsHtml(data) {
+  const in7 = data.rows.filter(r => r.days <= 7).reduce((a, r) => a + r.credits, 0);
+  const in30 = data.rows.filter(r => r.days <= 30).reduce((a, r) => a + r.credits, 0);
+  const pills = [
+    ['warn', '7 天内到期', in7],
+    ['warn', '30 天内到期', in30],
+    ['', '合计积分', data.total],
+  ].map(([cls, label, val]) =>
+    '<span class="pk-pill' + (cls && val > 0 ? ' ' + cls : '') + '"><span>' + esc(label) +
+    '</span><b>' + esc(fmtTok(val)) + '</b></span>').join('');
+  return '<div class="pk-pills">' + pills + '</div>';
+}
+
+/* 图例同时是筛选器与高亮入口：点一下把该账号从统计里剔除（可再点恢复），
+   悬停只做视觉高亮、不动数字。筛掉的账号仍留在图例里，否则无法恢复。 */
+function pkLegendHtml(allData, colors) {
+  if (!allData.accounts.length) return '';
+  const items = allData.accounts.map(a => {
+    const color = colors.get(a.uid) || '#4f8cff';
+    const off = pkHiddenUids.has(a.uid);
+    return '<button type="button" class="pk-lg' + (off ? ' off' : '') + '" data-lg-uid="' +
+      esc(a.uid) + '" aria-pressed="' + (off ? 'false' : 'true') + '"' +
+      pkTipAttrs(remarkText(a.uid, a.name), fmtTok(a.total) + ' 积分',
+        '点击' + (off ? '恢复' : '筛除'), color) +
+      '><i style="background:' + esc(color) + '"></i><span>' +
+      remarkName(a.uid, esc(a.name)) + '</span></button>';
+  }).join('');
+  const reset = pkHiddenUids.size
+    ? '<button type="button" class="pk-lg-reset" data-lg-reset="1">显示全部（已筛 ' +
+      pkHiddenUids.size + '）</button>'
+    : '';
+  return '<div class="pk-legend">' + items + reset + '</div>';
+}
+
+function pkFootHtml(data) {
+  const parts = ['悬停格子看批次明细', '点击图例筛除账号，悬停图例高亮'];
+  if (data.unavailable > 0) parts.push(data.unavailable + ' 个账号未获取余额（未计入）');
+  return '<div class="pk-foot">' + esc(parts.join(' · ')) + '</div>';
+}
+
+function pkSyncRealm(accounts) {
+  const seg = $('pkExpiryRealm');
+  if (!seg) return;
+  const cur = pkExpiryRealmValue();
+  const counts = { all: 0, cn: 0, global: 0, other: 0 };
+  (accounts || []).forEach(a => {
+    counts.all += 1;
+    const k = realmOf(a);
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  seg.innerHTML = PK_EXPIRY_REALMS.map(([key, label]) =>
+    '<button type="button" data-realm="' + key + '" aria-pressed="' + (key === cur ? 'true' : 'false') +
+    '" title="' + esc(label + '：' + (counts[key] || 0) + ' 个账号') + '">' +
+    esc(label) + (counts[key] ? ' ' + counts[key] : '') + '</button>').join('');
+}
+
+function renderExpiryMatrix(list, now) {
+  const host = $('pkExpiry');
+  if (!host) return;
+  const accounts = list || [];
+  const colors = pkAccountColorMap(accounts);
+  pkSyncRealm(accounts);
+  const realm = pkExpiryRealmValue();
+  const scoped = realm === 'all' ? accounts : accounts.filter(a => realmOf(a) === realm);
+  // 两套数字：allData 供图例（含被筛掉的账号），data 供矩阵与汇总（已剔除）。
+  const allData = pkExpiryBuckets(scoped, now, null);
+  const data = pkHiddenUids.size ? pkExpiryBuckets(scoped, now, pkHiddenUids) : allData;
+  let main;
+  if (!accounts.length) {
+    main = '<div class="pk-expiry-empty">没有账号</div>';
+  } else if (!scoped.length) {
+    main = '<div class="pk-expiry-empty">' + (realm === 'all' ? '没有账号' : '该域没有账号') + '</div>';
+  } else if (!allData.total) {
+    main = '<div class="pk-expiry-empty">暂无可汇总积分</div>';
+  } else if (!data.total) {
+    main = '<div class="pk-expiry-empty">已筛除全部账号，点「显示全部」恢复</div>';
+  } else {
+    main = pkMatrixHtml(data, colors) + pkPillsHtml(data);
+  }
+  const legend = allData.total ? pkLegendHtml(allData, colors) : '';
+  const foot = accounts.length && scoped.length ? pkFootHtml(data) : '';
+  host.innerHTML = main + legend + foot;
+  // 重绘会替换掉指针下的图例按钮，mouseout 等不到：主动收掉高亮与提示。
+  pkHighlight('');
+  pkHideTip();
+}
+
+/* ── 到期分布交互：图例筛选 / 高亮 + 格子悬浮提示 ─────────────────────
+   事件委托挂在 #pkExpiry 上（每次重绘换 innerHTML，挂元素上会随重绘失效），
+   提示层挂在 body 下并复用同一节点。 */
+let pkExpiryBound = false;
+function pkHighlight(uid) {
+  const body = $('pkExpiry');
+  if (!body) return;
+  const on = !!uid;
+  if (body.classList) body.classList.toggle('hl', on);
+  Array.prototype.forEach.call(body.querySelectorAll('[data-uid]'), el => {
+    if (el.classList) el.classList.toggle('on', on && el.getAttribute('data-uid') === uid);
+  });
+}
+function pkTipNode() {
+  let el = $('pkTip');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'pkTip';
+  el.className = 'pk-tip';
+  el.hidden = true;
+  document.body.appendChild(el);
+  return el;
+}
+function pkMoveTip(ev) {
+  const tip = $('pkTip');
+  if (!tip || tip.hidden) return;
+  const pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + w > window.innerWidth - 8) x = Math.max(8, ev.clientX - w - pad);
+  if (y + h > window.innerHeight - 8) y = Math.max(8, ev.clientY - h - pad);
+  tip.style.left = x + 'px';
+  tip.style.top = y + 'px';
+}
+function pkShowTip(el, ev) {
+  const tip = pkTipNode();
+  const color = el.getAttribute('data-tip-color') || '';
+  const val = el.getAttribute('data-tip-value') || '';
+  const sub = el.getAttribute('data-tip-sub') || '';
+  let listHtml = '';
+  const rawList = el.getAttribute('data-tip-list') || '';
+  if (rawList) {
+    try {
+      const items = JSON.parse(rawList);
+      if (Array.isArray(items) && items.length) {
+        const numW = Math.max(1, ...items.map(it => pkTextWidth(it.amount)));
+        listHtml = '<div class="tip-list" style="--tip-num-w:' + numW + 'ch">' + items.map(it =>
+          '<div class="tip-row"><b>' + esc(it.amount) + '</b><span class="tip-src">' + esc(it.source) +
+          '</span><span class="tip-at">' + esc(it.at) + '</span></div>').join('') + '</div>';
+      }
+    } catch (e) { listHtml = ''; }
+  }
+  tip.innerHTML = '<div class="tip-h">' + (color ? '<i style="background:' + esc(color) + '"></i>' : '') +
+    esc(el.getAttribute('data-tip-title') || '') + '</div>' +
+    (val ? '<div class="tip-v">' + esc(val) + '</div>' : '') +
+    (sub ? '<div class="tip-s">' + esc(sub) + '</div>' : '') + listHtml;
+  tip.hidden = false;
+  pkMoveTip(ev);
+}
+function pkHideTip() {
+  const tip = $('pkTip');
+  if (tip) tip.hidden = true;
+}
+function pkBindExpiry() {
+  const body = $('pkExpiry');
+  if (pkExpiryBound || !body || !body.addEventListener) return;
+  pkExpiryBound = true;
+  body.addEventListener('click', ev => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const rerender = () => renderExpiryMatrix((lastPackages && lastPackages.accounts) || [], Date.now());
+    if (t.closest('[data-lg-reset]')) {
+      pkHiddenUids.clear();
+      rerender();
+      return;
+    }
+    const lg = t.closest('[data-lg-uid]');
+    if (!lg) return;
+    const uid = lg.getAttribute('data-lg-uid');
+    if (pkHiddenUids.has(uid)) pkHiddenUids.delete(uid); else pkHiddenUids.add(uid);
+    rerender();
+  });
+  body.addEventListener('mouseover', ev => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const lg = t.closest('[data-lg-uid]');
+    if (lg) {
+      pkHighlight(lg.getAttribute('data-lg-uid'));
+      pkShowTip(lg, ev);
+      return;
+    }
+    const hit = t.closest('[data-tip-title]');
+    if (hit) pkShowTip(hit, ev);
+  });
+  body.addEventListener('mousemove', ev => {
+    const t = ev.target;
+    if (t && t.closest && t.closest('[data-tip-title]')) pkMoveTip(ev);
+  });
+  body.addEventListener('mouseout', ev => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const lg = t.closest('[data-lg-uid]');
+    if (lg && !lg.contains(ev.relatedTarget)) { pkHighlight(''); pkHideTip(); }
+    const hit = t.closest('[data-tip-title]');
+    if (hit && !hit.contains(ev.relatedTarget)) pkHideTip();
+  });
+}
+function pkBindRealm() {
+  const seg = $('pkExpiryRealm');
+  if (!seg || !seg.addEventListener) return;
+  seg.addEventListener('click', ev => {
+    const b = ev.target.closest ? ev.target.closest('button[data-realm]') : null;
+    if (!b || !seg.contains(b)) return;
+    const v = b.getAttribute('data-realm');
+    if (!PK_EXPIRY_REALMS.some(r => r[0] === v) || v === pkExpiryRealmValue()) return;
+    prefSet('pkExpiryRealm', v === 'all' ? '' : v);
+    pkHiddenUids.clear();
+    renderExpiryMatrix((lastPackages && lastPackages.accounts) || [], Date.now());
+  });
 }
 
 // pkDetailGroups 只服务单账号逐包明细：正余额包先按到期时间挑选默认展示项，
@@ -4976,7 +5265,7 @@ function pkDetailGroups(packs, limit) {
 function renderPackages(d, detailLimit) {
   const list = (d.accounts || []);
   const now = Date.now();
-  renderExpiryDistribution(list, now);
+  renderExpiryMatrix(list, now);
   if (!list.length) {
     $('pkSummary').innerHTML = '<div class="empty">没有账号</div>';
     return;
@@ -9319,3 +9608,5 @@ async function copyAgentFile(i) {
 
 if ($('btnAcGen')) $('btnAcGen').onclick = () => genAgentConfig();
 if ($('acClient')) $('acClient').onchange = () => genAgentConfig();
+pkBindRealm();
+pkBindExpiry();

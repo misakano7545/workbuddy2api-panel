@@ -1099,41 +1099,52 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// 精确剩余天数聚合、账号内按总余额钳制、无到期批次不进入图表。
-func TestAppJSExpirySummary(t *testing.T) {
+// 到期矩阵分桶：精确剩余天数聚合、账号内按总余额钳制、无到期批次不进入图表，
+// 已到期记 0 天；隐藏账号会同时从行合计与账号里剔除。
+func TestAppJSPkExpiryBuckets(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; expiry summary test skipped")
+		t.Skip("node not installed; expiry buckets test skipped")
 	}
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('const PK_ACCOUNT_COLORS');
-const end = src.indexOf('function renderExpiryDistribution');
-if (start < 0 || end < 0) throw new Error('expiry summary functions not found');
-const ctx = { Date, Math, Number, String, Map, Array, Object, isFinite };
+const end = src.indexOf('function pkBucketLabel');
+if (start < 0 || end < 0) throw new Error('expiry bucket functions not found');
+const ctx = { Date, Math, Number, String, Map, Array, Object, Set, isFinite, prefGet: () => '' };
 vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + src.slice(start, end) + '\nthis.summarizeCreditDays = summarizeCreditDays; this.pkAccountColorMap = pkAccountColorMap;', ctx);
-const day = 86400000, now = 100000;
-const out = ctx.summarizeCreditDays([
+vm.runInContext("'use strict';\n" + src.slice(start, end) +
+  '\nthis.pkExpiryBuckets = pkExpiryBuckets; this.pkAccountColorMap = pkAccountColorMap;', ctx);
+const day = 86400000, now = 1000000000000;
+const list = [
   { uid: 'a', remain: 100, packages: [
     { name: 'soon-a', remain: 30, expires_at: now + day },
     { name: 'later', remain: 70, expires_at: now + 7 * day },
   ] },
   { uid: 'b', remain: 55, packages: [
+    { name: 'expired-b', remain: 10, expires_at: now - day },
     { name: 'soon-b', remain: 20, expires_at: now + day },
     { name: 'unknown', remain: 5, end_time: '' },
   ] },
   { uid: 'err', error: 'offline' },
-], now);
+];
+const out = ctx.pkExpiryBuckets(list, now, null);
+const hid = ctx.pkExpiryBuckets(list, now, new Set(['b']));
 process.stdout.write(JSON.stringify({
-  rows: out.rows.map(row => ({ days: row.days, credits: row.credits })),
-  accountCount: out.accountCount,
+  rows: out.rows.map(r => ({ days: r.days, credits: r.credits })),
+  total: out.total,
   unavailable: out.unavailable,
+  accounts: out.accounts.map(a => ({ uid: a.uid, total: a.total, cum: a.cumByRow })),
+  hidden: {
+    rows: hid.rows.map(r => ({ days: r.days, credits: r.credits })),
+    total: hid.total,
+    n: hid.accounts.length,
+  },
   colorA: ctx.pkAccountColorMap([{ uid: 'b' }, { uid: 'a' }]).get('a'),
   colorB: ctx.pkAccountColorMap([{ uid: 'a' }, { uid: 'b' }]).get('b'),
 }));`
-	f, err := os.CreateTemp(t.TempDir(), "expiry-*.cjs")
+	f, err := os.CreateTemp(t.TempDir(), "expiry-buckets-*.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1143,60 +1154,80 @@ process.stdout.write(JSON.stringify({
 	f.Close()
 	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
 	if err != nil {
-		t.Fatalf("expiry summary node test failed: %v\n%s", err, out)
+		t.Fatalf("expiry buckets node test failed: %v\n%s", err, out)
 	}
-	const want = `{"rows":[{"days":1,"credits":50},{"days":7,"credits":70}],"accountCount":3,"unavailable":1,"colorA":"#4f8cff","colorB":"#25b08b"}`
+	const want = `{"rows":[{"days":0,"credits":10},{"days":1,"credits":50},{"days":7,"credits":70}],"total":130,"unavailable":1,"accounts":[{"uid":"a","total":100,"cum":[0,30,100]},{"uid":"b","total":30,"cum":[10,30,30]}],"hidden":{"rows":[{"days":1,"credits":30},{"days":7,"credits":70}],"total":100,"n":1},"colorA":"#4f8cff","colorB":"#25b08b"}`
 	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("expiry summary=%s want %s", out, want)
+		t.Fatalf("expiry buckets=%s want %s", strings.TrimSpace(string(out)), want)
 	}
 }
 
-// 到期分布每行是 <details>：summary 里仍是色条 + 该日合计，展开后逐段给出
-// 账号 / 来源 / 金额 / 到期时间（issue #294：段宽接近时肉眼分不出 27 和 30）。
-func TestAppJSExpiryRowsExpandToAmounts(t *testing.T) {
+// 到期矩阵渲染：账号 × 剩余天数矩阵、0 列标「已到期」、合计/累计行、批次提示、
+// 图例筛除可恢复、域筛选只统计命中账号。旧色条 <details> 实现已整体替换。
+func TestAppJSRenderExpiryMatrix(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; expiry rows test skipped")
+		t.Skip("node not installed; expiry matrix test skipped")
 	}
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('const PK_ACCOUNT_COLORS');
-const end = src.indexOf('function pkDetailCompare');
-if (start < 0 || end < 0) throw new Error('expiry render functions not found');
-const host = { innerHTML: '' };
+const end = src.indexOf('/* 到期提醒快照');
+if (start < 0 || end < 0) throw new Error('expiry matrix functions not found');
+const hosts = { pkExpiry: { innerHTML: '', querySelectorAll: () => [] }, pkExpiryRealm: { innerHTML: '' } };
+const store = {};
 const ctx = {
-  Date, Math, Number, String, Map, Array, Object, isFinite,
-  $: () => host,
+  Date, Math, Number, String, Map, Array, Object, Set, JSON, isFinite,
+  $: id => hosts[id] || null,
   esc: s => String(s),
   fmtTok: n => String(n),
   remarkName: (uid, html) => html,
   remarkText: (uid, name) => name,
+  realmOf: s => ((s && s.realm) === 'cn' || (s && s.realm) === 'global') ? s.realm : 'other',
+  prefGet: k => store[k] || '',
+  prefSet: (k, v) => { if (v) store[k] = v; else delete store[k]; },
 };
 vm.createContext(ctx);
 vm.runInContext("'use strict';\n" + src.slice(start, end) +
-  '\nthis.renderExpiryDistribution = renderExpiryDistribution;', ctx);
-const day = 86400000, now = 100000;
-ctx.renderExpiryDistribution([
-  { uid: 'a', nickname: 'acct-a', remain: 100, packages: [
+  '\nthis.renderExpiryMatrix = renderExpiryMatrix; this.pkHiddenUids = pkHiddenUids;', ctx);
+const day = 86400000, now = 1000000000000;
+const accts = [
+  { uid: 'a', nickname: 'acct-a', realm: 'cn', remain: 100, packages: [
     { name: 'soon-a', remain: 30, expires_at: now + day },
     { name: 'later', remain: 70, expires_at: now + 7 * day },
   ] },
-  { uid: 'b', nickname: 'acct-b', remain: 55, packages: [
+  { uid: 'b', nickname: 'acct-b', realm: 'global', remain: 55, packages: [
+    { name: 'expired-b', remain: 10, expires_at: now - day },
     { name: 'soon-b', remain: 20, expires_at: now + day },
   ] },
-], now);
-const html = host.innerHTML;
+];
+ctx.renderExpiryMatrix(accts, now);
+const all = hosts.pkExpiry.innerHTML;
+ctx.pkHiddenUids.add('b');
+ctx.renderExpiryMatrix(accts, now);
+const filtered = hosts.pkExpiry.innerHTML;
+ctx.pkHiddenUids.clear();
+store.pkExpiryRealm = 'cn';
+ctx.renderExpiryMatrix(accts, now);
+const cn = hosts.pkExpiry.innerHTML;
 process.stdout.write(JSON.stringify({
-  rows: (html.match(/<details class="pk-expiry-row">/g) || []).length,
-  summaries: (html.match(/<\/summary>/g) || []).length,
-  details: (html.match(/class="pk-expiry-detail"/g) || []).length,
-  lines: (html.match(/<div><i style="background:[^"]+"><\/i><b>/g) || []).length,
-  amounts: ['<b>30</b>', '<b>20</b>', '<b>70</b>'].filter(s => html.includes(s)).length,
-  names: ['acct-a', 'acct-b'].filter(s => html.includes(s)).length,
-  totalStillThere: html.includes('<b>50</b>') && html.includes('<b>70</b>'),
+  table: (all.match(/<table class="pk-mx">/g) || []).length,
+  headers: ['<th>已到期</th>', '<th>1</th>', '<th>7</th>'].filter(s => all.includes(s)).length,
+  rows: (all.match(/<tr data-uid="/g) || []).length,
+  footRows: (all.match(/class="mx-cum"/g) || []).length,
+  totals: ['>130<', '>100<', '>30<', '>60<'].filter(s => all.includes(s)).length,
+  tip: all.includes('data-tip-list=') && all.includes('expired-b') && all.includes('soon-b'),
+  legend: (all.match(/data-lg-uid="/g) || []).length,
+  pills: ['7 天内到期', '30 天内到期', '合计积分'].filter(s => all.includes(s)).length,
+  realmBtns: hosts.pkExpiryRealm.innerHTML.includes('data-realm="all"') &&
+    hosts.pkExpiryRealm.innerHTML.includes('国内 1') &&
+    hosts.pkExpiryRealm.innerHTML.includes('国外 1'),
+  hiddenTotal: filtered.includes('>100<') && !filtered.includes('<tr data-uid="b">') &&
+    filtered.includes('显示全部（已筛 1）') && filtered.includes('data-lg-uid="b"'),
+  cnOnly: cn.includes('<tr data-uid="a">') && !cn.includes('<tr data-uid="b">') && cn.includes('>100<'),
 }));`
-	f, err := os.CreateTemp(t.TempDir(), "expiry-rows-*.cjs")
+	f, err := os.CreateTemp(t.TempDir(), "expiry-matrix-*.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1206,11 +1237,11 @@ process.stdout.write(JSON.stringify({
 	f.Close()
 	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
 	if err != nil {
-		t.Fatalf("expiry rows node test failed: %v\n%s", err, out)
+		t.Fatalf("expiry matrix node test failed: %v\n%s", err, out)
 	}
-	const want = `{"rows":2,"summaries":2,"details":2,"lines":3,"amounts":3,"names":2,"totalStillThere":true}`
+	const want = `{"table":1,"headers":3,"rows":2,"footRows":1,"totals":4,"tip":true,"legend":2,"pills":3,"realmBtns":true,"hiddenTotal":true,"cnOnly":true}`
 	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("expiry rows=%s want %s", out, want)
+		t.Fatalf("expiry matrix=%s want %s", strings.TrimSpace(string(out)), want)
 	}
 }
 
