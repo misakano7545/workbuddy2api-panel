@@ -977,7 +977,8 @@ func TestStreamNormalPassthroughRegression(t *testing.T) {
 		raw  string
 	}{
 		{"带 DONE 的正常流", sseFixture},
-		{"漏发 DONE 自动补", "data: {\"id\":\"x1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"},
+		{"漏发 DONE 自动补", `data: {"id":"x1","choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n\n" +
+			`data: {"id":"x1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -90,7 +90,7 @@ func TestAggregateErrorsTruncationKinds(t *testing.T) {
 	if r, ok := byKey["工具调用被剪断（无 usage）"]; !ok || r.Sev != sevWarn {
 		t.Fatalf("工具调用被剪断应单独成类：%+v", got)
 	}
-	if r, ok := byKey["上游断流（已补截断终态）"]; !ok || r.Sev != sevWarn {
+	if r, ok := byKey["上游断流（已补 error 帧）"]; !ok || r.Sev != sevWarn {
 		t.Fatalf("上游断流应单独成类：%+v", got)
 	}
 	for _, r := range got {

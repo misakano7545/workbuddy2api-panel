@@ -40,9 +40,9 @@ func TestStreamCutWarnsWhenClientStillWaiting(t *testing.T) {
 	if !strings.Contains(out, "上游未给终态就结束") {
 		t.Fatalf("客户端还在等时应记 WARN，实际日志=%q", out)
 	}
-	// 截断终态照常补：客户端至少知道被截断了。
-	if !strings.Contains(rec.Body.String(), `"finish_reason":"`+TruncationFinishReason+`"`) {
-		t.Fatalf("断流仍应补截断终态:\n%s", rec.Body.String())
+	// 截断 error 帧照常补：客户端至少知道流被断了（不是 length 截断，见 issue #418）。
+	if !strings.Contains(rec.Body.String(), StreamInterruptedPayload) {
+		t.Fatalf("断流仍应补 error 帧:\n%s", rec.Body.String())
 	}
 }
 

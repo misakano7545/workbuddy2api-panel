@@ -3387,9 +3387,10 @@ func TestPseudoStreamRotatesOnCut(t *testing.T) {
 	}
 }
 
-// TestPseudoStreamOffKeepsCutAsTruncation 开关关闭时行为不变：同一个断流仍按原
-// 透传路径补 finish_reason=length 终态、不换号（客户端因此会撞同一账号）。
-func TestPseudoStreamOffKeepsCutAsTruncation(t *testing.T) {
+// TestPseudoStreamOffKeepsCutAsErrorFrame 开关关闭时仍走原透传路径：同一个断流照旧
+// 补终态、不换号（客户端因此会撞同一账号），只是终态从 finish_reason=length 换成
+// error 帧（issue #418）。
+func TestPseudoStreamOffKeepsCutAsErrorFrame(t *testing.T) {
 	cut := `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"半句"}}]}` + "\n\n"
 	calls := 0
 	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
@@ -3407,8 +3408,8 @@ func TestPseudoStreamOffKeepsCutAsTruncation(t *testing.T) {
 	if ct := rec.Result().Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("开关关闭时应走原透传路径，Content-Type=%q", ct)
 	}
-	if !strings.Contains(body, "半句") || !strings.Contains(body, `"finish_reason":"length"`) {
-		t.Fatalf("开关关闭时应照旧把断流降级为 length 终态:\n%s", body)
+	if !strings.Contains(body, "半句") || !strings.Contains(body, `"code":"upstream_stream_interrupted"`) {
+		t.Fatalf("开关关闭时应照旧把断流补成 error 帧:\n%s", body)
 	}
 	requireOneTerminal(t, body)
 	if calls != 2 {

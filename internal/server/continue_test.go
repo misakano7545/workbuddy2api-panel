@@ -161,9 +161,13 @@ func TestContinueReaderMidToolCallCutNoRetry(t *testing.T) {
 	if len(*reqs) != 0 {
 		t.Fatalf("工具调用中断流不得盲重试，实际发了 %d 次续写请求", len(*reqs))
 	}
-	// 客户端仍要知道这一回合是残缺的：补截断终态（恰好一个）。
-	if n := strings.Count(string(out), `"finish_reason":"length"`); n != 1 {
-		t.Fatalf("截断终态帧应恰好一个，got=%d:\n%s", n, out)
+	// 客户端仍要知道这一回合是残缺的：补 error 帧（恰好一个），不是 finish_reason=length
+	// ——后者会让客户端误判成「输出额度用尽」并放弃重试（issue #418）。
+	if n := strings.Count(string(out), `"code":"upstream_stream_interrupted"`); n != 1 {
+		t.Fatalf("断流 error 帧应恰好一个，got=%d:\n%s", n, out)
+	}
+	if strings.Contains(string(out), `"finish_reason":"length"`) {
+		t.Fatalf("断流不该补 finish_reason=length:\n%s", out)
 	}
 	if !strings.Contains(string(out), `"arguments":"{\"cmd\":"`) {
 		t.Fatalf("已发出的工具分片应原样保留:\n%s", out)
@@ -219,9 +223,9 @@ func TestContinueReaderMainSegCutBlindRetry(t *testing.T) {
 	}
 }
 
-// TestContinueReaderMainSegCutRetryFailsEmitsTerminal 盲重试拿不到 200 → 降级补截断
-// 终态（恰好一个），客户端仍能判断这个回合是残缺的。
-func TestContinueReaderMainSegCutRetryFailsEmitsTerminal(t *testing.T) {
+// TestContinueReaderMainSegCutRetryFailsEmitsErrorFrame 盲重试拿不到 200 → 补 error 帧
+// （恰好一个），客户端据此走请求失败的重试/退避（issue #418）。
+func TestContinueReaderMainSegCutRetryFailsEmitsErrorFrame(t *testing.T) {
 	cut := `data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"半截正文"}}]}` + "\n\n"
 	up, _ := fakeContinueUpstream(t, func(call int) (int, string) { return 500, `{"code":11102,"msg":"boom"}` })
 	r := newTestContinueReader(t, up, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`,
@@ -231,11 +235,14 @@ func TestContinueReaderMainSegCutRetryFailsEmitsTerminal(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	s := string(out)
-	if n := strings.Count(s, `"finish_reason":"length"`); n != 1 {
-		t.Fatalf("截断终态帧应恰好一个，got=%d:\n%s", n, s)
+	if n := strings.Count(s, `"code":"upstream_stream_interrupted"`); n != 1 {
+		t.Fatalf("断流 error 帧应恰好一个，got=%d:\n%s", n, s)
 	}
-	if idx := strings.Index(s, `"finish_reason":"length"`); idx < strings.Index(s, "半截正文") {
-		t.Fatalf("终态帧必须在正文之后:\n%s", s)
+	if strings.Contains(s, `"finish_reason":"length"`) {
+		t.Fatalf("断流不该补 finish_reason=length:\n%s", s)
+	}
+	if idx := strings.Index(s, `"code":"upstream_stream_interrupted"`); idx < strings.Index(s, "半截正文") {
+		t.Fatalf("error 帧必须在正文之后:\n%s", s)
 	}
 }
 
@@ -290,19 +297,20 @@ func TestStreamCutTruncatedAcrossAllProtocols(t *testing.T) {
 		{
 			"chat", "/v1/chat/completions",
 			`{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
-			[]string{`"finish_reason":"length"`, "data: [DONE]"}, nil,
+			[]string{`"code":"upstream_stream_interrupted"`, "data: [DONE]"},
+			[]string{`"finish_reason":"length"`},
 		},
 		{
 			"responses", "/v1/responses",
 			`{"model":"glm-5.2","stream":true,"input":"hi"}`,
-			[]string{`"type":"response.incomplete"`, `"reason":"max_output_tokens"`},
-			[]string{`"type":"response.completed"`},
+			[]string{`"type":"response.failed"`, `"code":"upstream_stream_interrupted"`},
+			[]string{`"type":"response.completed"`, `"type":"response.incomplete"`},
 		},
 		{
 			"messages", "/v1/messages",
 			`{"model":"glm-5.2","stream":true,"max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`,
-			[]string{`"stop_reason":"max_tokens"`},
-			[]string{`"stop_reason":"end_turn"`},
+			[]string{`"type":"error"`, `"message":"Upstream SSE stream failed: connection closed before completion"`},
+			[]string{`"stop_reason":"end_turn"`, `"stop_reason":"max_tokens"`},
 		},
 	}
 	for _, tc := range cases {
@@ -338,14 +346,17 @@ func TestStreamCutMidToolCallMarksTruncated(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
 		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"hi"}]}`)))
 	body := rec.Body.String()
-	if n := strings.Count(body, `"finish_reason":"length"`); n != 1 {
-		t.Fatalf("工具调用中断流应恰好一个截断终态，got=%d:\n%s", n, body)
+	if n := strings.Count(body, `"code":"upstream_stream_interrupted"`); n != 1 {
+		t.Fatalf("工具调用中断流应恰好一个 error 帧，got=%d:\n%s", n, body)
+	}
+	if strings.Contains(body, `"finish_reason":"length"`) {
+		t.Fatalf("断流不该补 finish_reason=length:\n%s", body)
 	}
 	if !strings.Contains(body, `"tool_calls"`) {
 		t.Fatalf("工具调用帧应保留:\n%s", body)
 	}
-	if strings.Index(body, `"tool_calls"`) > strings.Index(body, `"finish_reason":"length"`) {
-		t.Fatalf("终态必须落在工具调用帧之后:\n%s", body)
+	if strings.Index(body, `"tool_calls"`) > strings.Index(body, `"code":"upstream_stream_interrupted"`) {
+		t.Fatalf("error 帧必须落在工具调用帧之后:\n%s", body)
 	}
 }
 
@@ -690,10 +701,11 @@ func TestBareModelOfStripsRealmPrefix(t *testing.T) {
 	}
 }
 
-// 请求体带路由前缀时，断流补的截断终态帧仍须是裸模型名。
+// 请求体带路由前缀时，断流补的 error 帧不带 model 字段（自然不会泄露路由前缀），
+// 仍须恰好一帧且落在正文之后。
 func TestContinueFrameUsesBareModel(t *testing.T) {
 	up, _ := fakeContinueUpstream(t, func(call int) (int, string) { return 200, testSeg2Text })
-	// 显式 max_tokens → limitSet，断流后不续写，直接补截断终态帧。
+	// 显式 max_tokens → limitSet，断流后不续写，直接补 error 帧。
 	cut := `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"半截"}}]}` + "\n\n"
 	r := newTestContinueReader(t, up, `{"model":"cn:glm-5.2","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`,
 		io.NopCloser(strings.NewReader(cut)))
@@ -702,14 +714,11 @@ func TestContinueFrameUsesBareModel(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	s := string(out)
-	if !strings.Contains(s, `"model":"glm-5.2"`) {
-		t.Fatalf("截断终态帧缺少裸模型名:\n%s", s)
+	if n := strings.Count(s, `"code":"upstream_stream_interrupted"`); n != 1 {
+		t.Fatalf("断流应补恰好一帧 error，got=%d:\n%s", n, s)
 	}
 	if strings.Contains(s, `"model":"cn:glm-5.2"`) {
-		t.Fatalf("截断终态帧泄露了路由前缀:\n%s", s)
-	}
-	if !strings.Contains(s, `"finish_reason":"length"`) {
-		t.Fatalf("截断终态帧缺少 length:\n%s", s)
+		t.Fatalf("error 帧不该泄露路由前缀:\n%s", s)
 	}
 }
 

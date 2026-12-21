@@ -29,7 +29,7 @@ func IsEmptyStreamError(err error) bool { return errors.Is(err, errEmptyStream) 
 
 // ErrStreamCut 上游在没有任何终态（无 finish_reason、无 data: [DONE]）时断流，
 // 且调用方要求把「断流」交给上层换号（伪流式路径）。普通透传路径不会看到它：
-// continueReader 会把断流降级成 finish_reason=length。
+// continueReader 会把断流收尾成 error 帧（StreamInterruptedPayload）。
 var ErrStreamCut = errors.New("upstream stream cut without terminal")
 
 // HeadVetoError 首帧否决：网关向客户端写出第一个字节**之前**，上游第一帧就是
@@ -73,7 +73,7 @@ func (e *StreamFrameError) Error() string {
 func (e *StreamFrameError) Kind() ErrKind { return FrameKind(e.Payload) }
 
 // TruncationFinishReason 上游没有给出正常收尾时（既无 finish_reason 也无
-// data: [DONE] 就 EOF = 断流）如实上报的截断终态取值。
+// data: [DONE] 就 EOF = 断流）在非流式聚合（Aggregate）里如实上报的截断终态取值。
 //
 // 为什么是 "length"：OpenAI 协议的 finish_reason 词表里没有「上游断流」这一项，
 // 而客户端真正需要知道的事实是「这条输出是残缺的，别当完整结果用」——"length"
@@ -82,11 +82,17 @@ func (e *StreamFrameError) Kind() ErrKind { return FrameKind(e.Payload) }
 //   - responses：response.incomplete + incomplete_details.reason=max_output_tokens；
 //   - messages：stop_reason="max_tokens"。
 //
-// 不给这个取值时，三条路径各自 default 成「正常完成」（空 finish_reason /
-// response.completed / end_turn），客户端把半截内容当完整答案落库——那是静默丢内容。
-// 同一判据（!sawDone）本文件下方处理残缺 tool_calls 时早已在用：代码知道这是截断，
-// 只是此前没让它出现在客户端可见的协议字段里。
+// 流式路径不再用它（issue #418）：流式下补 length 会让客户端把网络断流读成
+// 「输出 token 耗尽」而放弃重试，断流改补 StreamInterruptedPayload。非流式是
+// 整条响应落盘后才回，改报错等于丢掉已生成的内容，故仍用 length 标截断。
 const TruncationFinishReason = "length"
+
+// StreamInterruptedPayload 流式路径补的 error 帧：上游流在正常收尾前断开，且网关
+// 内部续写/重试没能接上。用 error 帧而不是 finish_reason=length —— 后者在 OpenAI
+// 协议里是「模型撞了输出上限」的语义，Agent 客户端收到就当这一轮正常结束、不再
+// 重试；断流是网络故障，得让客户端的重试/退避介入（issue #418）。responses 适配器
+// 把它折成 response.failed，messages 适配器折成 event: error。
+const StreamInterruptedPayload = `{"error":{"message":"Upstream SSE stream failed: connection closed before completion","type":"upstream_error","code":"upstream_stream_interrupted"}}`
 
 // Aggregate 读取完整 SSE 流，聚合 delta.content 为单个 OpenAI chat.completion 响应。
 // 分片/半行由 bufio.Reader.ReadString 处理；遇到 "data: [DONE]" 结束。
@@ -1000,7 +1006,7 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 					continue
 				}
 				// 终态记账：任何带非空 finish_reason 的帧都算「客户端已收到终态」
-				// （含 continue 层合成的 length 截断终态——它同样经此处透传）。
+				// （含 continue 层回放的 length 截断终态——它同样经此处透传）。
 				if fr, _ := c["finish_reason"].(string); fr != "" {
 					finishSeen = true
 				}
@@ -1346,7 +1352,7 @@ readLoop:
 			validFrames++
 		}
 		// 只在「本流一个终态都没发过」时兜底：补了就是一条流两个 finish_reason，
-		// 而后一个会把前一个洗掉——最典型是 continue 层刚补的 length 截断终态被
+		// 而后一个会把前一个洗掉——最典型是 continue 层刚回放的 length 截断终态被
 		// 后补的 tool_calls 覆盖，客户端把中断的回合读成正常收尾。
 		if synthIdx > 0 && !toolFinishSent && !finishSeen {
 			if werr := writeChunk(finishOnlyFrame(map[string]any{}, "tool_calls"), ""); werr != nil {
@@ -1357,22 +1363,23 @@ readLoop:
 	// 截断兜底：上游既没给 finish_reason，也没发 data: [DONE] 就 EOF —— 这是上游连接
 	// 说到一半断了，不是正常收尾。此前这种流只会补一个 [DONE]：chat 客户端看到「内容 +
 	// 结束」但 finish_reason 为空，responses 适配器更直接回 response.completed，Agent 侧
-	// 表现就是「说到一半停了、也不报错」，只能人工接着催。这里补一帧截断终态：chat 侧看到
-	// finish_reason=length（TruncationFinishReason），responses 侧映射成
-	// incomplete(max_output_tokens)，由客户端自己决定续写/重试——网关不再把断流伪装成成功。
-	// 只在本层一个终态都没发过时补（否则两个 finish_reason，后一个会洗掉前一个）；
+	// 表现就是「说到一半停了、也不报错」，只能人工接着催。这里补一条 error 帧
+	// （StreamInterruptedPayload）：客户端据此走请求失败的重试/退避，而不是把残句当答案；
+	// responses / messages 适配器把它折成各自的失败事件（issue #418）。补 length 会让
+	// 客户端误判成「输出额度用尽」直接收尾。
+	// 只在本层一个终态都没发过时补（否则两个终态，后一个会洗掉前一个）；
 	// 已写出 error 帧同样算终态。
 	if !upstreamDone && !finishSeen && !toolFinishSent && !errorSent && validFrames > 0 {
 		// 客户端自己断开时上游只是被动跟随断连，这条不是上游故障——记 WARN 会把
 		// 真正的中断盖掉（错误汇总按类别聚合，噪音会挤掉信噪比）。归因交给 handler
 		// 的 interrupted 观测（499），这里只在客户端还在等时才告警。
 		if o.clientGone == nil || !o.clientGone() {
-			log.Printf("WARN: [server] stream 上游未给终态就结束（无 finish_reason、无 data: [DONE]，%d 个有效帧）→ 按截断收尾", validFrames)
+			log.Printf("WARN: [server] stream 上游未给终态就结束（无 finish_reason、无 data: [DONE]，%d 个有效帧）→ 补 error 帧", validFrames)
 		}
-		if werr := writeChunk(finishOnlyFrame(map[string]any{}, TruncationFinishReason), ""); werr != nil {
+		if werr := writeRaw(StreamInterruptedPayload); werr != nil {
 			return werr
 		}
-		finishSeen = true
+		errorSent = true
 	}
 	// 空流（0 有效帧）：尚未写出任何字节时先走首帧否决（上层换号比补一帧假成功的
 	// error 更有价值）；已经写过注释/心跳行（响应头已提交）则只能照旧兜底——先写一帧

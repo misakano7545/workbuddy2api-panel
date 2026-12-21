@@ -737,7 +737,7 @@ func (r *continueReader) decideNext(sawDone bool, from int) {
 		return
 	}
 	if from > switchContinue {
-		// 续写请求本身失败：降级为截断终态（日志已在失败回调里记过）。
+		// 续写请求本身失败：落到收尾（回放 length 或补 error 帧，日志已在失败回调里记过）。
 	} else if r.canContinue(sawDone) {
 		// 必须是「断流盲重试」还是「length 截断续写」（r.finish 在续写成功后被重置）。
 		blind := !sawDone && r.finish == ""
@@ -766,7 +766,7 @@ func (r *continueReader) decideNext(sawDone bool, from int) {
 				// 本段 usage 快照归零：下一段的思考/正文构成要重新测（见 segCompletion）。
 				r.segCompletion, r.segThink = 0, 0
 			}, func(status int, terr error) {
-				log.Printf("WARN: [continue] acct=%s seg=%d 续写失败（status=%d err=%v）→ 降级为截断终态",
+				log.Printf("WARN: [continue] acct=%s seg=%d 续写失败（status=%d err=%v）→ 收尾（回放 length 或补 error 帧）",
 					logfmt.Label(r.acct.UID, r.acct.Nickname), r.seg+1, status, terr)
 			}) {
 				return
@@ -811,17 +811,20 @@ func (r *continueReader) finishStream(sawDone bool) {
 		// 归因分流：读错误是「客户端先断开」时，上游只是被动跟着断——报成「疑似
 		// 上游断流」会把排障引向错误方向（实测就踩过：189s 那条被当成上游故障，
 		// 实际是客户端 189s 后放弃、上游随之 cancel）。客户端断开也不补截断终态：
-		// 连接已经没人读了，补帧没意义。真正的上游断流才降级为截断终态。
+		// 连接已经没人读了，补帧没意义。真正的上游断流才补 error 帧。
 		if r.clientGone() {
 			log.Printf("INFO: [continue] acct=%s 客户端先断开，段随之结束（非上游故障，不补截断终态）",
 				logfmt.Label(r.acct.UID, r.acct.Nickname))
 		} else {
-			log.Printf("WARN: [continue] acct=%s 段无 finish 结束（疑似上游断流，按截断终态降级）",
+			log.Printf("WARN: [continue] acct=%s 段无 finish 结束（疑似上游断流，补 error 帧）",
 				logfmt.Label(r.acct.UID, r.acct.Nickname))
 			// 有真实输出才补终态：零输出段不能补——否则 StreamHint 的 validEvents 从 0
 			// 变 1，空流本该收敛的 502 观测会被伪装成「有内容的 200」。
+			// 补 error 帧而不是 finish_reason=length：后者是「模型撞了输出上限」的语义，
+			// 客户端据此收下残句、不走重试（issue #418）。上游真给过 length 的收尾不走到
+			// 这里——那段的 finish 帧还在 tail 里，照旧原样回放。
 			if r.text.Len() > 0 || r.reason.Len() > 0 || r.toolSeen {
-				r.emitTruncationTerminal()
+				r.emitStreamInterrupted()
 			}
 		}
 	}
@@ -840,7 +843,7 @@ func (r *continueReader) finishStream(sawDone bool) {
 		r.emit(string(raw))
 	}
 	// 末段上游显式发了 [DONE]（正常收尾）就把它交给下游：StreamHint 只在「没见到 [DONE] 也
-	// 没见到终态」时补截断终态。中间各段的 [DONE] 照旧吞掉（续写接缝），唯独末段这一条是
+	// 没见到终态」时补 error 帧。中间各段的 [DONE] 照旧吞掉（续写接缝），唯独末段这一条是
 	// 「上游说完了」的事实——吞掉它，下游会把每条「没带 finish_reason 的正常流」都当成断流。
 	if sawDone {
 		r.out = append(r.out, "data: [DONE]\n\n"...)
@@ -871,30 +874,15 @@ func (r *continueReader) cutNoFinish(sawDone bool) bool {
 	return !sawDone && r.finish == "" && !r.errSeen
 }
 
-// emitTruncationTerminal 补一条截断终态帧（finish_reason=length）。
+// emitStreamInterrupted 补一条 error 帧（StreamInterruptedPayload）：上游流在正常
+// 收尾前断开、网关的续写/重试也没能接上。不再补 finish_reason=length —— 那是
+// 「模型撞了输出上限」的语义，客户端据此只会收下残句、不走重试（issue #418）。
 //
-// 本层是三条适配器（chat / responses / messages）共用的唯一接缝，所以补在这一处就能
-// 让三边同时如实标截断——它们各自早已把 length 映射正确（responses →
-// response.incomplete + max_output_tokens，messages → stop_reason=max_tokens），此前
-// 缺的只是「这段没正常收尾」这个事实没被说出来。若在三个适配器各写一份，既重复又
-// 迟早漂移。取值口径见 upstream.TruncationFinishReason。
-//
-// 位置：必须在 tail 回放之后、usage 帧之前（OpenAI 惯例：终态帧在前，纯 usage 帧收尾）。
-// 断流分支下 tail 必为空（tail 只在见到 finish 后填充），故顺序天然正确。
-func (r *continueReader) emitTruncationTerminal() {
-	raw, err := json.Marshal(map[string]any{
-		"id":     r.id,
-		"object": "chat.completion.chunk",
-		"model":  bareModelOf(r.body),
-		"choices": []any{map[string]any{
-			"index":         0,
-			"delta":         map[string]any{},
-			"finish_reason": upstream.TruncationFinishReason,
-		}},
-	})
-	if err == nil {
-		r.emit(string(raw))
-	}
+// 本层是三条适配器（chat / responses / messages）共用的唯一接缝：chat 直接看到 error
+// 帧，responses 适配器把它折成 response.failed、messages 适配器折成 event: error。
+// 位置在 tail 回放之后、usage 帧之前（OpenAI 惯例：终态帧在前，纯 usage 帧收尾）。
+func (r *continueReader) emitStreamInterrupted() {
+	r.emit(upstream.StreamInterruptedPayload)
 }
 
 // totalOutput 累计输出 token（跨段求和；mergeUsage 已按段累加 completion_tokens）。
