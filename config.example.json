@@ -169,6 +169,7 @@
     "idle_weight_max": 5.0,
     "prefer_expiring": true,
     "expiring_today_first": false,
+    "expiring_first_days": 1,
     "expiring_soon": "168h",
     "account_priority": {},
     "account_share": {},

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -615,12 +616,17 @@ type Config struct {
 		// 不按到期时间排序、与批次金额无关（issue #101 对齐实现口径）。
 		// 关闭后完全不使用到期信息选号。
 		PreferExpiring bool `json:"prefer_expiring"`
-		// ExpiringTodayFirst 今日到期积分优先清仓（硬路由，默认 false，热生效）。
-		// 开启后选号在可用候选里硬选「今日到期批次最早」的账号，把今天即将过期的
-		// 积分先烧掉；该账号今日桶扣完后切下一个今日到期账号，全部烧完后回退既有
+		// ExpiringTodayFirst 到期积分优先清仓（硬路由总开关，默认 false，热生效）。
+		// 开启后选号在可用候选里硬选「窗口内到期批次最早」的账号，把即将过期的
+		// 积分先烧掉；该账号窗口桶扣完后切下一个窗口内到期账号，全部烧完后回退既有
 		// 加权/策略路由。硬路由期间临时忽略保留积分/积分保底（允许烧穿）并绕过
 		// 会话粘性；禁用/暂停/冷却/模型规则/在途上限/当日积分预算仍然生效。
+		// 窗口由 ExpiringFirstDays 控制（默认 1 = 仅今日，与旧版行为一致）。
 		ExpiringTodayFirst bool `json:"expiring_today_first"`
+		// ExpiringFirstDays 硬路由到期窗口天数（含今天在内的 CST 自然日，1..7，默认 1）：
+		// 1 = 仅今日；2 = 今日+明日；3 = 今日+明日+后天；7 = 今日起 7 天。
+		// 仅在 expiring_today_first 开启时生效；越界/≤0 在 normalize 夹紧到 1..7；热生效。
+		ExpiringFirstDays int `json:"expiring_first_days"`
 		// ExpiringSoon 快过期积分窗口（如 "720h"=30天）：签到/余额刷新时，到期时间在
 		// 此窗口内的批次令账号命中上述加权；窗口开大 → 命中账号变多、
 		// 偏好被稀释。空/0 = 禁用该加权门槛。
@@ -1089,6 +1095,8 @@ func Default() *Config {
 	c.Pool.IdleWeightPerHour = 0.5
 	c.Pool.IdleWeightMax = 5.0
 	c.Pool.PreferExpiring = true
+	// 到期积分硬路由窗口默认 1 天（仅今日，与旧版行为一致）；上限 7 天。
+	c.Pool.ExpiringFirstDays = 1
 	// 快过期窗口默认 30 天。7 天太窄：奖励积分的批次到期日普遍排在 2～4 周后，
 	// 窗口内常常一个号都不命中，加权形同未开（实测三号池最早批次 22/25/27 天后，
 	// credits_expiring 全 0，选号退化成普通加权）。窗口内是相对紧迫度，放宽不会
@@ -1465,6 +1473,11 @@ func applyEnv(c *Config) {
 			c.Pool.ExpiringTodayFirst = b
 		}
 	}
+	if v := os.Getenv("WB2A_EXPIRING_FIRST_DAYS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.Pool.ExpiringFirstDays = n
+		}
+	}
 }
 
 // EnvironmentManagedFields 列出被启动环境变量覆盖的配置字段路径（**值不回传**——
@@ -1493,6 +1506,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_THINKING_OVERRIDE_SCOPE", "thinking.override_scope", ""},
 		{"WB2A_EXPIRING_SOON", "pool.expiring_soon", ""}, {"WB2A_PREFER_EXPIRING", "pool.prefer_expiring", "bool"},
 		{"WB2A_EXPIRING_TODAY_FIRST", "pool.expiring_today_first", "bool"},
+		{"WB2A_EXPIRING_FIRST_DAYS", "pool.expiring_first_days", "int"},
 		{"WB2A_SCHEDULE_JITTER_MINUTES", "schedule.jitter_minutes", "int"},
 		{"WB2A_SCHEDULE_ACCOUNT_SPREAD_MINUTES", "schedule.account_spread_minutes", "int"},
 		{"WB2A_SCHEDULE_ACCOUNT_SPREAD_MIN_GAP_SECONDS", "schedule.account_spread_min_gap_seconds", "int"},
@@ -1604,6 +1618,14 @@ func (c *Config) normalize() error {
 	}
 	if err = c.normalizeThinking(); err != nil {
 		return err
+	}
+	// 到期积分硬路由窗口天数：含今天在内的 CST 自然日，1..7；越界/≤0 夹紧（缺键由
+	// Default() 给 1，显式 0 也按 1 处理——关闭由 expiring_today_first 控制）。
+	if c.Pool.ExpiringFirstDays < 1 {
+		c.Pool.ExpiringFirstDays = 1
+	}
+	if c.Pool.ExpiringFirstDays > pool.MaxExpiringFirstDays {
+		c.Pool.ExpiringFirstDays = pool.MaxExpiringFirstDays
 	}
 	// 入站黑名单逐项校验（issue #244）：写错的条目静默跳过等于假安全——运维以为
 	// 封了，实际一条没生效。宁可保存时就 400 点名第几项。
