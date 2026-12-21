@@ -460,7 +460,8 @@ func mergeToolCallDelta(merged, delta map[string]any) {
 //     键缺失是比空串更安全的形态：`??` 与 truthy 守卫对缺失键必然保留旧值，
 //     而对空串，`??` 会误判为重设并清空工具名。
 //
-// seen 记录每个 index 是否已发过首片（与 name 是否非空无关）；删除是幂等的。
+// seen 记录每个调用是否**已透传过非空 name**；删除是幂等的。首片只有 id/arguments
+// 而没有 name 时不记 seen——后到的 name 不能被当「重复分片」删掉。
 // 键为 index 的文本形式；无 index 字段的上游改用调用 id（见下），无 id 则作为
 // 单一匿名调用处理。
 // 只动 function.name 键，id/type/arguments 原样透传。
@@ -490,16 +491,21 @@ func stripToolCallNames(obj map[string]any, seen map[string]bool) {
 			} else if id, ok := tc["id"].(string); ok && id != "" {
 				key = "id:" + id
 			}
+			fn, _ := tc["function"].(map[string]any)
 			if seen[key] {
-				// 已发过首片：删除本分片的 name 键（存在即删，幂等）。
-				if fn, _ := tc["function"].(map[string]any); fn != nil {
+				// 已发过名字：删除本分片的 name 键（存在即删，幂等）。
+				if fn != nil {
 					delete(fn, "name")
 				}
 				continue
 			}
-			// 首现：保留 name 键原样（上游首片通常带非空 name；空 name 也照发，
-			// 与 OpenAI 对「首帧无 name」的容忍一致），随后分片统一删除。
-			seen[key] = true
+			// 首现：只有真的放出了非空 name 才记 seen——首片只有 id/arguments
+			// （上游残缺形态）时名字在后片到达，照常透传，否则会被当重复分片删掉。
+			if fn != nil {
+				if name, _ := fn["name"].(string); name != "" {
+					seen[key] = true
+				}
+			}
 		}
 	}
 }

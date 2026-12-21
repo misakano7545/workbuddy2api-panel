@@ -854,6 +854,7 @@ type anthTool struct {
 	idx            int
 	block          int
 	id, name       string
+	args           strings.Builder // name 到达前先到的参数片段（与 responses 同口径）
 	opened, closed bool
 }
 
@@ -1191,13 +1192,26 @@ func (w *messagesWriter) onTools(tcs []any) error {
 			}
 			args = asString(fn["arguments"])
 		}
+		if args != "" {
+			acc.args.WriteString(args)
+		}
 		// 无名调用不是合法 tool_use：块一旦开出，content_block_start 里的 name:"" 就
 		// 定死了，客户端拿到也派发不了。等 name 到达再开块（responses 侧对无名调用
 		// 同样直接丢弃）。注释见其 closeOpenItems 的同名守卫。
-		if !acc.opened && acc.name != "" && (acc.id != "" || args != "") {
+		// 开块时把 name 到达前已攒下的参数整段补发，否则前面片段永久丢失（与 responses 同）。
+		if !acc.opened && acc.name != "" && (acc.id != "" || acc.args.Len() > 0) {
 			if err := w.openTool(acc); err != nil {
 				return err
 			}
+			if acc.args.Len() > 0 {
+				if err := w.emit("content_block_delta", map[string]any{
+					"index": acc.block,
+					"delta": map[string]any{"type": "input_json_delta", "partial_json": acc.args.String()},
+				}); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if args != "" && acc.opened {
 			if err := w.emit("content_block_delta", map[string]any{
@@ -1279,6 +1293,14 @@ func (w *messagesWriter) closeAndStop() error {
 		if !acc.opened {
 			if err := w.openTool(acc); err != nil {
 				return err
+			}
+			if acc.args.Len() > 0 {
+				if err := w.emit("content_block_delta", map[string]any{
+					"index": acc.block,
+					"delta": map[string]any{"type": "input_json_delta", "partial_json": acc.args.String()},
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		if !acc.closed {
