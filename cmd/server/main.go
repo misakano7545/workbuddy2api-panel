@@ -1382,6 +1382,16 @@ func restartRequiredFields(current, next *Config) []string {
 	// 面板自动刷新间隔只在装配期读进 Panel.Config（无热改入口），UI 却可改；
 	// 不提示重启的话用户改完以为已生效（审计 L2）。
 	changed("panel.poll_interval_sec", current.Panel.PollIntervalSec, next.Panel.PollIntervalSec)
+	// 以下 6 项同样只在装配期注入（NewHandler/探针启动），saveConfig 不更新，漏列会让
+	// 面板报「已保存」而运行值没变。
+	changed("server.max_payload_bytes", current.Server.MaxPayloadBytes, next.Server.MaxPayloadBytes)
+	changed("server.head_keepalive", current.Server.HeadKeepalive, next.Server.HeadKeepalive)
+	changed("server.pseudo_stream", current.Server.PseudoStream, next.Server.PseudoStream)
+	changed("upstream.restriction_hold_seconds", current.Upstream.RestrictionHoldSeconds, next.Upstream.RestrictionHoldSeconds)
+	if !maps.Equal(current.Upstream.ModelHeaderTimeoutSeconds, next.Upstream.ModelHeaderTimeoutSeconds) {
+		out = append(out, "upstream.model_header_timeout_seconds")
+	}
+	changed("schedule.window_probe_enabled", current.Schedule.WindowProbeEnabled, next.Schedule.WindowProbeEnabled)
 	changed("server.read_timeout", current.Server.ReadTimeout, next.Server.ReadTimeout)
 	changed("server.shutdown_timeout", current.Server.ShutdownTimeout, next.Server.ShutdownTimeout)
 	return out

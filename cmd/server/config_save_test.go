@@ -148,12 +148,12 @@ func TestRestartRequiredIncludesAllAssemblyFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := ParseConfig([]byte(`{"features":{"three_d_auto_token":false},"global":{"enabled":false},"prompt":{"mode":"custom"},"upstream":{"user_agent":"new-agent"},"session_sticky":{"enabled":false},"server":{"read_timeout":"120s"},"upstash":{"url":"https://example.upstash.io","token":"sample"}}`))
+	next, err := ParseConfig([]byte(`{"features":{"three_d_auto_token":false},"global":{"enabled":false},"prompt":{"mode":"custom"},"upstream":{"user_agent":"new-agent","restriction_hold_seconds":60,"model_header_timeout_seconds":{"deepseek-v4.1-flash":30}},"session_sticky":{"enabled":false},"server":{"read_timeout":"120s","max_payload_bytes":134217728,"head_keepalive":"2s","pseudo_stream":true},"schedule":{"window_probe_enabled":false},"upstash":{"url":"https://example.upstash.io","token":"sample"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	fields := restartRequiredFields(current, next)
-	for _, want := range []string{"features.three_d_auto_token", "global.enabled", "prompt.mode", "upstream.user_agent", "session_sticky.enabled", "server.read_timeout", "upstash.url", "upstash.token"} {
+	for _, want := range []string{"features.three_d_auto_token", "global.enabled", "prompt.mode", "upstream.user_agent", "session_sticky.enabled", "server.read_timeout", "upstash.url", "upstash.token", "server.max_payload_bytes", "server.head_keepalive", "server.pseudo_stream", "upstream.restriction_hold_seconds", "upstream.model_header_timeout_seconds", "schedule.window_probe_enabled"} {
 		found := false
 		for _, field := range fields {
 			found = found || field == want
