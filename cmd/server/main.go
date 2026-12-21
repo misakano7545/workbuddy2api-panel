@@ -1379,6 +1379,9 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("logging.request_archive_enabled", current.Logging.RequestArchiveEnabled, next.Logging.RequestArchiveEnabled)
 	changed("logging.request_retention_days", current.Logging.RequestRetentionDays, next.Logging.RequestRetentionDays)
 	changed("logging.request_archive_max_mb", current.Logging.RequestArchiveMaxMB, next.Logging.RequestArchiveMaxMB)
+	// 面板自动刷新间隔只在装配期读进 Panel.Config（无热改入口），UI 却可改；
+	// 不提示重启的话用户改完以为已生效（审计 L2）。
+	changed("panel.poll_interval_sec", current.Panel.PollIntervalSec, next.Panel.PollIntervalSec)
 	changed("server.read_timeout", current.Server.ReadTimeout, next.Server.ReadTimeout)
 	changed("server.shutdown_timeout", current.Server.ShutdownTimeout, next.Server.ShutdownTimeout)
 	return out

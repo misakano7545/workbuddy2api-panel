@@ -16,6 +16,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -423,12 +424,43 @@ var publicPanelPaths = map[string]struct{}{
 // 就是静默公开；这里的失效方向是「忘了登记白名单 → 401」，看得见。
 func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
+	// 跨站写闸：浏览器对任何跨站 POST 必带 Origin（fetch/XHR/表单 text/plain 一样）
+	// 或 Sec-Fetch-Site: cross-site；拦掉即可挡住「空 api_key 部署」下的 CSRF——
+	// 恶意网页用 no-cors POST 也带不上 Authorization，带 key 的部署本就过不了鉴权。
+	// 脚本/curl 不带这些头，照常工作。
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && crossSiteRequest(r) {
+		writeErr(w, http.StatusForbidden, "cross_site_request_blocked")
+		return
+	}
 	if _, ok := publicPanelPaths[r.URL.Path]; !ok && !httpauth.VerifyBearer(r, p.apiKey()) {
 		// 密钥经 livecfg 快照读取：面板里改了 api_key，下一个请求即用新值。
 		writeErr(w, http.StatusUnauthorized, "invalid_api_key")
 		return
 	}
 	p.mux.ServeHTTP(w, r)
+}
+
+// crossSiteRequest 判定是否浏览器跨站写请求：只认浏览器必带的跨站证据
+// （Sec-Fetch-Site / Origin / Referer 与 Host 不符），证据缺失不拦。
+func crossSiteRequest(r *http.Request) bool {
+	if fs := r.Header.Get("Sec-Fetch-Site"); fs != "" && fs != "same-origin" && fs != "same-site" && fs != "none" {
+		return true
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		// sandboxed iframe / file:// 页面会发 "null"：无法与 Host 比对，按跨站处理。
+		if o == "null" {
+			return true
+		}
+		if u, err := url.Parse(o); err == nil && u.Host != "" && u.Host != r.Host {
+			return true
+		}
+	}
+	if ref := r.Header.Get("Referer"); ref != "" {
+		if u, err := url.Parse(ref); err == nil && u.Host != "" && u.Host != r.Host {
+			return true
+		}
+	}
+	return false
 }
 
 // apiKey 当前生效密钥（Live 优先，回落静态字段）。

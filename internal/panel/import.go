@@ -1440,13 +1440,19 @@ func (p *Panel) transferRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	m.RolledBack = true
 	m.RolledBackAt = cst.Now().Format(time.RFC3339)
-	if body, err := json.MarshalIndent(m, "", "  "); err == nil {
-		if err := safefile.Write(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
-			log.Printf("WARN: panel: 回滚 uid 批次 %s 已执行，但标记落盘失败: %v", id, err)
-		}
+	// 标记没写成功时磁盘上仍是「未回滚」：重试会把旧凭据再写回、覆盖期间的新凭据。
+	// 回滚动作本身已完成，所以 ok 仍为 true，但必须把风险带回给调用方。
+	markWarn := ""
+	if body, err := json.MarshalIndent(m, "", "  "); err != nil {
+		markWarn = fmt.Sprintf("已回滚，但回滚标记序列化失败: %v", err)
+	} else if err := safefile.Write(filepath.Join(dir, "manifest.json"), body, 0o600); err != nil {
+		markWarn = fmt.Sprintf("已回滚，但回滚标记落盘失败（重试会覆盖新凭据，请先修好磁盘再动）: %v", err)
+	}
+	if markWarn != "" {
+		log.Printf("WARN: panel: 回滚 uid 批次 %s 已执行，但标记落盘失败: %s", id, markWarn)
 	}
 	log.Printf("panel: transfer rollback backup=%s restored=%d removed=%d", id, restored, removed)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "backup_id": id, "restored": restored, "removed": removed,
+		"ok": true, "backup_id": id, "restored": restored, "removed": removed, "warning": markWarn,
 	})
 }

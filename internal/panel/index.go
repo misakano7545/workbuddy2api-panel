@@ -71,6 +71,9 @@ const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inl
 // setSecurityHeaders 写入面板统一安全响应头（页面与 API 都要，API 也含 JSON 数据）。
 func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", csp)
+	// 面板响应（尤其 /panel/api/config、accounts/export）含密钥/刷新令牌，
+	// 不许任何缓存层留存（页面静态本就 no-store，这里统一兜住 API）。
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff") // 禁 MIME 嗅探
 	// 禁收录：公网部署的面板会被搜索引擎与资产测绘平台当成可发现入口（CSP 管不到抓取）。
 	// 只能挡住此后的抓取，已收录的旧快照要在搜索引擎控制台提交移除。
