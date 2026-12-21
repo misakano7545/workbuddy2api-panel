@@ -1800,6 +1800,7 @@ const start = src.indexOf('const CFG_MAP');
 const end = src.indexOf('/* Go 时长字段即时校验');
 if (start < 0 || end < 0 || end < start) throw new Error('collectConfig region not found');
 const mk = v => ({ type: 'text', value: v });
+const mkSel = v => ({ type: 'select-one', value: v });
 const cfgForm = { elements: {
   listen: mk(''),
   api_key: mk('secret'),
@@ -1808,6 +1809,7 @@ const cfgForm = { elements: {
   checkin_hours: mk(''),
   update_proxy: mk(''),
   update_mirror: mk(''),
+  expiring_first_days: mkSel('2'),
 }};
 const ctx = {
   Date, Number, String, Math, Map, Array, Object, isNaN, URLSearchParams, Set,
@@ -1825,6 +1827,7 @@ process.stdout.write(JSON.stringify([
   has(out.schedule, 'checkin_hours'),
   has(out.update, 'proxy'), (out.update || {}).proxy,
   has(out.update, 'mirror'), (out.update || {}).mirror,
+  typeof (out.pool || {}).expiring_first_days, (out.pool || {}).expiring_first_days,
   out.api_key
 ]));`
 	f, err := os.CreateTemp(t.TempDir(), "cfgc-*.cjs")
@@ -1839,8 +1842,8 @@ process.stdout.write(JSON.stringify([
 	if err != nil {
 		t.Fatalf("collectConfig node test failed: %v\n%s", err, out)
 	}
-	// [user_agent 已发, 其值, prompt.file 已发, 其值, listen 未发, checkin_hours 未发, update.proxy 已发, "", update.mirror 已发, "", api_key]
-	const want = `[true,"",true,"",false,false,true,"",true,"","secret"]`
+	// [user_agent 已发, 其值, prompt.file 已发, 其值, listen 未发, checkin_hours 未发, update.proxy 已发, "", update.mirror 已发, "", expiring_first_days 数值类型+值, api_key]
+	const want = `[true,"",true,"",false,false,true,"",true,"","number",2,"secret"]`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("collectConfig=%s want %s", strings.TrimSpace(string(out)), want)
 	}

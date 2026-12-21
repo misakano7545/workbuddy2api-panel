@@ -1790,11 +1790,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		stickyModel = "global:" + bareModel
 	}
 	stickyUID := ""
-	// 今日到期积分优先清仓（硬路由）开启期间绕过会话粘性：请求每次按池内今日到期
-	// 顺序重新选号（含切号导致的前缀缓存失效），不再把会话钉在旧绑定号上。
-	// 关闭后粘性自动恢复；已存在的绑定保留到 TTL 过期。
-	followExpiringToday := h.cfg.Pool.ExpiringTodayFirst()
-	if stickAllowed && h.cfg.Session != nil && bindKey != "" && !followExpiringToday {
+	// 到期积分优先清仓（硬路由，窗口含今日及未来 N-1 天）开启期间绕过会话粘性：
+	// 请求每次按池内窗口内到期顺序重新选号（含切号导致的前缀缓存失效），不再把
+	// 会话钉在旧绑定号上。关闭后粘性自动恢复；已存在的绑定保留到 TTL 过期。
+	followExpiringFirst := h.cfg.Pool.ExpiringFirstDays() > 0
+	if stickAllowed && h.cfg.Session != nil && bindKey != "" && !followExpiringFirst {
 		// 按模型解析：绑定号在**当前模型**被 6004 限额时视为不可用 → 重新分配，
 		// 而不是钉在限额号上反复失败（"限额后换不动号"的正解）。
 		// 用 routeModel 而非 peek.Model（issue #30）：映射后必须按真实模型的
@@ -1817,7 +1817,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return m
 	}
 	resolveSticky := func() {
-		if !stickAllowed || h.cfg.Session == nil || bindKey == "" || followExpiringToday {
+		if !stickAllowed || h.cfg.Session == nil || bindKey == "" || followExpiringFirst {
 			return
 		}
 		stickyUID = ""
@@ -2832,8 +2832,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.cfg.Pool.BlockModelClear(acct.UID, curModel)
 		// 粘性跟随最终成功号：本轮成功的账号成为该会话的粘性绑定（覆盖旧绑定）。
 		// 若 sticky 号失败、轮换到别的号成功，这里把会话重绑到新号，多轮对话下一跳不再随机抽。
-		// 今日到期硬路由开启期间不写绑定（下次请求仍按池内今日到期顺序选号）。
-		if stickAllowed && bindKey != "" && h.cfg.Session != nil && !followExpiringToday {
+		// 到期积分硬路由开启期间不写绑定（下次请求仍按池内窗口内到期顺序选号）。
+		if stickAllowed && bindKey != "" && h.cfg.Session != nil && !followExpiringFirst {
 			h.cfg.Session.Bind(bindKey, acct.UID)
 		}
 		if peek.Stream && !h.cfg.PseudoStream {

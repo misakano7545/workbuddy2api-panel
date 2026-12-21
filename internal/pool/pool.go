@@ -88,13 +88,17 @@ type Pool struct {
 	// preferExpiring 最早到期优先路由开关（默认 true）。开启且快过期窗口内存在有效
 	// 批次时，选号在成本层内先按最早到期排序；关闭后只使用普通加权路由。
 	preferExpiring bool
-	// expiringTodayFirst 今日到期积分优先清仓（硬路由开关，默认 false）。
-	// 开启时在可用候选里硬选「今日到期桶最早」的账号，把今日即将过期的积分先烧掉；
-	// 该账号今日桶扣完后切下一个今日到期账号，全部烧完后回退既有路由。
+	// expiringFirstEnabled 到期积分优先清仓（硬路由开关，默认 false）。
+	// 开启时在可用候选里硬选「窗口内到期桶最早」的账号，把即将过期的积分先烧掉；
+	// 该窗口桶扣完后切下一个窗口内到期账号，全部烧完后回退既有路由。
 	// 硬路由期间临时忽略保留积分/积分保底等余额保护闸门（允许烧穿），并绕过会话粘性；
 	// 关闭/冷却/模型规则/在途上限/当日预算仍然生效。
 	// 不落 state.json：config 是事实源，重启由 main 重新注入。
-	expiringTodayFirst bool
+	expiringFirstEnabled bool
+	// expiringFirstDays 硬路由到期窗口天数（含今天在内的 CST 自然日，1..MaxExpiringFirstDays，
+	// 默认 1）：1 = 仅今日（与旧版今日清仓完全一致），2 = 今日+明日，7 = 今日起 7 天。
+	// 仅在 expiringFirstEnabled 开启时生效。
+	expiringFirstDays int
 	// balanceWindow 窗口用量调度窗口（issue #112，SetBalanceWindow 注入；默认 1h，
 	// 0 = 关闭）。按 (账号, 模型) 在本窗口内累计的 token 反比降权：只靠 credits
 	// 加权时余额掉几分与烧掉百万 token 在权重上几乎无差别，热点号会一路烧到 6004
@@ -181,6 +185,7 @@ func New(stateFp string) *Pool {
 		idleWeightPerHour:  defaultIdleWeightPerHour,
 		idleWeightMax:      defaultIdleWeightMax,
 		preferExpiring:     true,
+		expiringFirstDays:  1,
 		balanceWindow:      defaultBalanceWindow,
 		degradeThreshold:   defaultDegradeThreshold,
 		degradeCooldown:    defaultDegradeCooldown,
@@ -376,19 +381,57 @@ func (p *Pool) SetPreferExpiring(enabled bool, window time.Duration) {
 	p.expiringWindow = window
 }
 
-// SetExpiringTodayFirst 注入「今日到期积分优先清仓」硬路由开关（main 从 config 注入）。
+// MaxExpiringFirstDays 硬路由到期窗口的最大天数（含今天）：7 = 今日起 7 天。
+const MaxExpiringFirstDays = 7
+
+// clampExpiringFirstDays 把窗口天数夹紧到 1..MaxExpiringFirstDays（非法/越界一律回落）。
+func clampExpiringFirstDays(days int) int {
+	if days < 1 {
+		return 1
+	}
+	if days > MaxExpiringFirstDays {
+		return MaxExpiringFirstDays
+	}
+	return days
+}
+
+// SetExpiringFirst 原子注入「到期积分优先清仓」硬路由开关与窗口天数（main 从 config 注入）。
+// days 超出 1..MaxExpiringFirstDays 会被夹紧；enabled=false 时窗口不生效。
 // 热生效：面板保存后下一次选号即按新值。
+func (p *Pool) SetExpiringFirst(enabled bool, days int) {
+	days = clampExpiringFirstDays(days)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.expiringFirstEnabled = enabled
+	p.expiringFirstDays = days
+}
+
+// SetExpiringTodayFirst 兼容旧调用方：只切换开关，窗口天数保持当前值（默认 1 = 仅今日）。
 func (p *Pool) SetExpiringTodayFirst(enabled bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.expiringTodayFirst = enabled
+	p.expiringFirstEnabled = enabled
+	if p.expiringFirstDays < 1 {
+		p.expiringFirstDays = 1
+	}
 }
 
-// ExpiringTodayFirst 报告硬路由开关当前是否开启（handler 据此决定是否绕过会话粘性）。
+// ExpiringTodayFirst 报告硬路由开关当前是否开启。
 func (p *Pool) ExpiringTodayFirst() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.expiringTodayFirst
+	return p.expiringFirstEnabled
+}
+
+// ExpiringFirstDays 返回硬路由当前生效的窗口天数：关闭时返回 0；开启时返回 1..7。
+// handler 据此决定是否绕过会话粘性（>0 即绕过），pickCost 据此收集候选。
+func (p *Pool) ExpiringFirstDays() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if !p.expiringFirstEnabled {
+		return 0
+	}
+	return clampExpiringFirstDays(p.expiringFirstDays)
 }
 
 // SetBalanceWindow 注入窗口用量调度窗口（issue #112）；d<=0 = 关闭。
