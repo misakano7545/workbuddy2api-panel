@@ -2,11 +2,14 @@
   "listen": "127.0.0.1:7863",
   "api_key": "test_key",
   "state_file": "./data/state.json",
+  "auth_dir": "./auths",
   "dns_servers": [],
   "server": {
     "read_timeout": "300s",
     "shutdown_timeout": "30s",
-    "max_payload_bytes": 67108864
+    "max_payload_bytes": 67108864,
+    "head_keepalive": "1500ms",
+    "pseudo_stream": false
   },
   "panel": {
     "package_detail_limit": 5,
@@ -65,6 +68,8 @@
     "include_disabled_in_tasks": false,
     "balance_refresh_jitter_permill": 0,
     "task_sweep_jitter_permill": 0,
+    "task_sweep_enabled": true,
+    "task_sweep_minutes": 15,
     "makeup_cards_per_round": 0,
     "window_probe_enabled": true
   },
@@ -74,7 +79,9 @@
     "billing_base": ""
   },
   "cn": {
-    "chat_base": ""
+    "chat_base": "",
+    "billing_base": "",
+    "billing_fallback": []
   },
   "upstream": {
     "timeout_seconds": 120,
@@ -131,6 +138,8 @@
     "_comment": "hidden: 不对外暴露的模型黑名单。裸名=两域都藏；\"cn:xxx\"/\"global:xxx\"=只藏该域。/v1/models 列表过滤 + chat 点名拒绝，面板保存后热生效。allowed: 模型白名单（issue #68），条目语法同 hidden；空数组 = 不启用（默认放行全部）；非空时仅白名单内模型可列出与调用，与 hidden 共存取交集。bare_realm: 裸名（不带 cn:/global: 前缀）的域偏好（issue #320），三档：留空/cn=固定走 cn（默认，现状）；global=global 有健康号且该域目录确有这个模型才走，否则回 cn；auto=两域目录都已知时按可接号数取多、平手回 cn。目录未知的域不参与，宁可回 cn 也不打没有该模型的域（上游回请求级 4xx 不换号）。merge_aliases_in_usage: 统计层模型别名归并，默认 false；开启后用量页/模型窗口额度把 aliases 的客户端名并到真实模型（只改报表口径，不动路由），保存即热生效。",
     "hidden": [],
     "allowed": [],
+    "aliases": [],
+    "routes": [],
     "bare_realm": "",
     "merge_aliases_in_usage": false
   },
@@ -176,8 +185,16 @@
     "cost_explore_interval": "30m",
     "balance_window": "1h",
     "credit_floor": 100,
+    "credit_floor_max_rate": 0,
+    "daily_credit_limit": 0,
+    "min_dispatch_interval": "0",
+    "min_dispatch_jitter": "0",
+    "dispatch_max_wait": "2s",
     "model_quota_skip_percent": 0,
     "reserve_credits": 10,
+    "reserve_credits_soft": 0,
+    "reserve_credits_by_realm": {},
+    "reserve_credits_by_uid": {},
     "model_fallback": {},
     "_comment_quotascan": "主动配额扫描：真计费请求（每条线一次最小对话），默认关闭。只扫每个账号近期实测过的模型，每轮最多 quota_scan_batch 条。",
     "quota_scan_enabled": false,
@@ -207,7 +224,16 @@
     "min_healthy_cn": 1,
     "min_healthy_global": 0,
     "pool_pct_threshold": 0,
-    "pool_pct_models": ""
+    "pool_pct_models": "",
+    "breaker_threshold": 0,
+    "clear_ticks": 2,
+    "for_ticks": 2,
+    "interval_seconds": 30,
+    "recover_healthy": 1,
+    "secret": "",
+    "send_resolve": false,
+    "startup_grace_seconds": 30,
+    "timeout_seconds": 5
   },
   "watchdog": {
     "_comment": "上游目录改版监控：定期对 /v1/models 结果取指纹，模型新增/下线或能力字段变动时经 alerting.webhook_url 通知。默认关闭——只在想第一时间知道上游改了目录时开。",
