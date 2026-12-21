@@ -8379,7 +8379,7 @@ function limitRowHtml(row) {
     : (r.has_rate && r.rate !== '' && r.rate != null ? '×' + esc(String(r.rate)) : '<span class="ml-dim">未知</span>');
   const srcCell = (r.source === 'manual'
     ? '<span class="tag warn">手动</span>'
-    : '<span class="tag mute">跟随上游</span>') +
+    : '<span class="tag mute" title="跟随上游只观测：额度到线也不拦截、不改道；只有上游 6004 且配了备用模型才会降级">跟随上游·不拦截</span>') +
     (observe ? ' <span class="tag mute">仅观察</span>' : '');
   const q = r.quota || {};
   const pool = r.pool || {};
