@@ -153,7 +153,8 @@ func Generate(req Request) (Result, error) {
 	case "opencode":
 		res.Files = openCodeFiles(v1, key, model, models)
 		res.Notes = []string{
-			"provider.wb-proxy 整段替换；models 是本次生成的快照，目录变了要重新生成。",
+			"按 OpenCode 2.x 语法生成（providers / package / settings）；顶层 provider + npm + options 的 v1 写法在 2.x 会被静默忽略。",
+			"providers.wb-proxy 整段替换；models 是本次生成的快照，目录变了要重新生成。",
 			"模型名后面挂的 wb 是给选择器搜索用的短标签，不是模型 id 的一部分。",
 		}
 	case "dsh":
@@ -309,17 +310,19 @@ func openCodeFiles(v1, key, model string, models []string) []File {
 		}
 		table[id] = map[string]string{"name": name}
 	}
+	// OpenCode 2.x 语法：顶层 providers（复数）+ package + settings；
+	// v1 的 provider/npm/options 在 2.x 里整段当未知键静默忽略（issue #417）。
 	provider := map[string]any{
-		"npm":     "@ai-sdk/openai-compatible",
-		"name":    providerName,
-		"options": map[string]any{"baseURL": v1, "apiKey": key},
+		"name":     providerName,
+		"package":  "@opencode/ai/providers/openai-compatible",
+		"settings": map[string]any{"baseURL": v1, "apiKey": key},
 	}
 	if len(table) > 0 {
 		provider["models"] = table
 	}
 	doc := map[string]any{
-		"$schema":  "https://opencode.ai/config.json",
-		"provider": map[string]any{providerID: provider},
+		"$schema":   "https://opencode.ai/config.json",
+		"providers": map[string]any{providerID: provider},
 	}
 	if model != "" {
 		doc["model"] = providerID + "/" + model

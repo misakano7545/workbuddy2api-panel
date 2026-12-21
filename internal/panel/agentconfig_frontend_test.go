@@ -94,6 +94,10 @@ func TestAgentConfigFrontendWiring(t *testing.T) {
 		t.Error("btnAcGen 的绑定被写进了 genAgentConfig 函数体内")
 	}
 
+	if !strings.Contains(genBody, "&models=") || !strings.Contains(genBody, "'opencode'") {
+		t.Error("genAgentConfig 没有为 opencode 带上 models 列表（2.x 自定义 provider 需要显式模型段）")
+	}
+
 	if !strings.Contains(src, "navigator.clipboard.writeText") {
 		t.Error("复制按钮没有走 navigator.clipboard")
 	}

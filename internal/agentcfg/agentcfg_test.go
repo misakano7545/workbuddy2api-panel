@@ -147,6 +147,40 @@ func TestGenerateOpenCodeModelLabel(t *testing.T) {
 	}
 }
 
+// TestGenerateOpenCodeV2Shape：OpenCode 2.x 只认顶层 providers + package + settings，
+// v1 的 provider/npm/options 会被静默忽略（issue #417）。
+func TestGenerateOpenCodeV2Shape(t *testing.T) {
+	res, err := Generate(Request{
+		Client: "opencode", BaseURL: "https://gw.example.com/v1", APIKey: "k",
+		Model: "glm-5.2", Models: []string{"glm-5.2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(res.Files[0].Content), &doc); err != nil {
+		t.Fatalf("content 不是合法 JSON：%v\n%s", err, res.Files[0].Content)
+	}
+	if _, has := doc["provider"]; has {
+		t.Error("仍写了 v1 的顶层 provider")
+	}
+	providers, _ := doc["providers"].(map[string]any)
+	p, ok := providers["wb-proxy"].(map[string]any)
+	if !ok {
+		t.Fatalf("缺少 providers.wb-proxy：\n%s", res.Files[0].Content)
+	}
+	if p["package"] != "@opencode/ai/providers/openai-compatible" {
+		t.Errorf("package = %v", p["package"])
+	}
+	settings, _ := p["settings"].(map[string]any)
+	if settings["baseURL"] != "https://gw.example.com/v1" || settings["apiKey"] != "k" {
+		t.Errorf("settings = %v", p["settings"])
+	}
+	if _, has := p["npm"]; has {
+		t.Error("仍写了 v1 的 npm")
+	}
+}
+
 func TestGenerateNoKeyUsesPlaceholder(t *testing.T) {
 	res, err := Generate(Request{Client: "hermes", BaseURL: "https://gw.example.com"})
 	if err != nil {

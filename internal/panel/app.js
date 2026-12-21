@@ -9261,6 +9261,11 @@ async function genAgentConfig() {
   const model = $('acModel') ? $('acModel').value.trim() : '';
   if (base) q += '&base_url=' + encodeURIComponent(base);
   if (model) q += '&model=' + encodeURIComponent(model);
+  // OpenCode 2.x 的自定义 provider 只能在 models 段列模型，不给就是空 provider（issue #417）。
+  if (client === 'opencode') {
+    if (!mdAll.length) { try { const md = await api('models'); mdAll = md.models || []; } catch (e) { /* 拿不到就只列默认模型 */ } }
+    if (mdAll.length) q += '&models=' + encodeURIComponent(mdAll.map(m => m.id).filter(Boolean).join(','));
+  }
   if (note) note.textContent = '生成中…';
   try {
     const d = await api('agent_config?' + q);
