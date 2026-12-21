@@ -17,13 +17,17 @@ package balance
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 )
 
 const (
@@ -83,6 +87,9 @@ type Recorder struct {
 	path   string
 	points []Point // 按 TS 升序维护（Add 时追加，采样本身即时间递增）
 	dirty  bool
+	// flushMu 串行化落盘（快照→写盘→rename 整段）：后台 ticker 与面板 Save() 可并发进
+	// flush，没有它时旧快照会盖掉新快照。锁序：先 flushMu 后 mu。
+	flushMu sync.Mutex
 
 	// 每账号的上次采样时刻，用于「距上次不足 sampleInterval 则跳过」的节流
 	// （防止高频调用把曲线打成锯齿）。
@@ -287,9 +294,10 @@ func (r *Recorder) pruneDaysLocked(now time.Time) {
 // ---------------------------------------------------------------- 持久化 ----
 
 func (r *Recorder) load() error {
-	raw, err := os.ReadFile(r.path)
+	// safefile.Read：正文坏（掉电留全 0/被截断）时回退 .bak，不把唯一历史当成空。
+	raw, err := safefile.Read(r.path, nil)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil // 首次启动：空历史
 		}
 		return err
@@ -329,6 +337,8 @@ func (r *Recorder) flush(force bool) {
 	if r == nil || r.path == "" {
 		return
 	}
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
 	r.mu.Lock()
 	if !r.dirty && !force {
 		r.mu.Unlock()
@@ -339,21 +349,18 @@ func (r *Recorder) flush(force bool) {
 	r.mu.Unlock()
 
 	raw, err := json.Marshal(snap)
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(r.path), 0o755)
+	}
+	if err == nil {
+		err = safefile.WriteKeep(r.path, raw, 0o600)
+	}
 	if err != nil {
-		log.Printf("[balance] 序列化失败: %v", err)
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(r.path), 0o755); err != nil {
-		log.Printf("[balance] 建目录失败: %v", err)
-		return
-	}
-	tmp := r.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		log.Printf("[balance] 写临时文件失败: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, r.path); err != nil {
-		log.Printf("[balance] 原子替换失败: %v", err)
+		// 写失败恢复 dirty：否则要等下一条采样才再试，期间崩溃即丢。
+		log.Printf("[balance] 落盘失败: %v", err)
+		r.mu.Lock()
+		r.dirty = true
+		r.mu.Unlock()
 	}
 }
 

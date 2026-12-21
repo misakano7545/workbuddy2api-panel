@@ -103,6 +103,9 @@ type Recorder struct {
 	stopOnce sync.Once
 	stop     chan struct{}
 	done     chan struct{}
+	// flushMu 串行化落盘（快照→写盘→rename 整段）：后台 ticker 与面板 Save() 可并发进
+	// flush，没有它时旧快照会盖掉新快照并把 dirty 清掉。锁序：先 flushMu 后 mu。
+	flushMu sync.Mutex
 
 	// aliasMerge 统计层模型别名归并（默认关，见 SetAliasMerge）：聚合时把
 	// models.aliases 里的客户端名并到它指向的真实模型。只影响报表口径，
@@ -351,6 +354,8 @@ func (r *Recorder) flush(force bool) {
 	if r == nil || r.path == "" {
 		return
 	}
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
 	r.mu.Lock()
 	if !r.dirty && !force {
 		r.mu.Unlock()

@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 )
 
 // policyVersion 是策略文件格式版本。加字段不用升版本（读到零值即「未设置」），
@@ -29,7 +31,8 @@ func LoadPolicy(path string) (Policy, error) {
 	if path == "" {
 		return DefaultPolicy(), nil
 	}
-	b, err := os.ReadFile(path)
+	// safefile.Read：正文坏时回退 .bak，不把唯一策略当默认覆盖。
+	b, err := safefile.Read(path, nil)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return DefaultPolicy(), nil
@@ -75,13 +78,9 @@ func SavePolicy(path string, p Policy) error {
 		return fmt.Errorf("序列化模型限流映射策略: %w", err)
 	}
 	b = append(b, ' ')
-	tmp := path + ".tmp"
 	// 0o600：策略里含运营的预算口径，不是秘密但也不必外泄。
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return fmt.Errorf("写入策略临时文件 %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	// safefile.WriteKeep：唯一临时名 + fsync + 留 .bak（并发保存不再共用 path+".tmp"）。
+	if err := safefile.WriteKeep(path, b, 0o600); err != nil {
 		return fmt.Errorf("替换策略文件 %s: %w", path, err)
 	}
 	return nil

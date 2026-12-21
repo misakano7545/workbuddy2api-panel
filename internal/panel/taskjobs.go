@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 )
 
 const (
@@ -592,52 +594,29 @@ func (m *taskJobManager) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(m.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(m.path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".task-jobs-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, m.path); err != nil {
-		return err
-	}
-	if err := os.Chmod(m.path, 0o600); err != nil {
-		return err
-	}
-	return nil
+	// safefile.WriteKeep：唯一临时名 + fsync + .bak，坏文件替换前另存 .bad。
+	return safefile.WriteKeep(m.path, raw, 0o600)
 }
 
 func readTaskJobs(path string) (map[string]TaskJob, error) {
 	jobs := make(map[string]TaskJob)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	// safefile.Read：主文件坏时回退 .bak。
+	raw, err := safefile.Read(path, nil)
+	if errors.Is(err, fs.ErrNotExist) {
 		return jobs, nil
 	}
 	if err != nil {
-		return nil, err
+		// 坏文件不该让网关起不来：从空开始，原文件留给下次落盘另存 .bad（safefile.WriteKeep）。
+		log.Printf("WARN: [taskjobs] 任务状态读取失败，按空起步: %v", err)
+		return jobs, nil
 	}
 	var file taskJobFile
 	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, fmt.Errorf("decode task jobs: %w", err)
+		log.Printf("WARN: [taskjobs] 任务状态解析失败，按空起步: %v", err)
+		return jobs, nil
 	}
 	for _, job := range file.Jobs {
 		if job.UID == "" || job.ID == "" {

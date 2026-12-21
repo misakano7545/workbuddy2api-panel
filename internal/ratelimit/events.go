@@ -263,6 +263,8 @@ func (t *Tracker) SetAccountQuota(realm, model, uid string, quota int64) (Policy
 	if t == nil {
 		return DefaultPolicy(), fmt.Errorf("模型限流映射未启用")
 	}
+	t.opMu.Lock()
+	defer t.opMu.Unlock()
 	realm = normalizeRealm(realm)
 	model = strings.TrimSpace(model)
 	uid = strings.TrimSpace(uid)
@@ -297,7 +299,7 @@ func (t *Tracker) SetAccountQuota(realm, model, uid string, quota int64) (Policy
 			out = append(out, AccountOverride{UID: uid, Token: quota})
 		}
 		p.Overrides[i].AccountOverrides = out
-		return t.Save(p)
+		return t.save(p)
 	}
 	if quota <= 0 {
 		return p, nil
@@ -307,5 +309,5 @@ func (t *Tracker) SetAccountQuota(realm, model, uid string, quota int64) (Policy
 		Model:            model,
 		AccountOverrides: []AccountOverride{{UID: uid, Token: quota}},
 	}))
-	return t.Save(p)
+	return t.save(p)
 }
