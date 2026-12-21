@@ -127,4 +127,20 @@ func TestRingPersistenceFailureStillRetainsLogs(t *testing.T) {
 	if data.ArchiveError == "" {
 		t.Fatal("archive error was hidden from the panel API")
 	}
+	// 落盘失败后 dirty 必须保留：修好路径后再次 Flush 才能把这条任务行落下去（此前先清
+	// dirty，失败后不会重试，这条任务日志就此丢失）。
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
+	r.Flush()
+	if r.ArchiveError() != "" {
+		t.Fatalf("archive error after retry=%q", r.ArchiveError())
+	}
+	restored := NewRing(3)
+	if err := restored.SetTaskArchive(archive); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.Snapshot()) != 1 {
+		t.Fatalf("task line was lost after a failed flush: %v", restored.Snapshot())
+	}
 }

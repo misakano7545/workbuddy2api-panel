@@ -86,7 +86,8 @@ type Ring struct {
 	cap          int
 	taskArchive  string
 	archiveError string
-	taskDirty    bool // 有未落盘的任务行
+	taskDirty    bool   // 有未落盘的任务行
+	taskSeq      uint64 // 任务行累积序号：落盘成功且序号未变才清 taskDirty（落盘期间新来的行不丢）
 
 	// store 全频道按天落盘（见 logstore.go）。nil = 未启用（纯内存）。
 	store        *LogStore
@@ -233,9 +234,9 @@ func (r *Ring) Flush() {
 	q, store := r.storeQ, r.store
 	r.storeQ = nil
 	path, writeTasks := r.taskArchive, r.taskDirty
+	seq := r.taskSeq
 	var tasks []LogEntry
 	if writeTasks {
-		r.taskDirty = false
 		tasks = make([]LogEntry, 0, r.cap)
 		for _, entry := range r.entries {
 			if entry.Ch == ChTask {
@@ -255,6 +256,9 @@ func (r *Ring) Flush() {
 	r.archiveError = ""
 	if err != nil {
 		r.archiveError = err.Error()
+	} else if r.taskSeq == seq {
+		// 只有落盘期间没有新任务行才清 dirty；否则保住脏位留给下一轮（失败同样保留）。
+		r.taskDirty = false
 	}
 	r.mu.Unlock()
 }
@@ -292,7 +296,10 @@ func (r *Ring) Write(p []byte) (int, error) {
 		channel := classifyLine(text)
 		entry := LogEntry{TS: now, Ch: channel, Text: text}
 		r.appendLocked(entry)
-		r.taskDirty = r.taskDirty || channel == ChTask && r.taskArchive != ""
+		if channel == ChTask && r.taskArchive != "" {
+			r.taskDirty = true
+			r.taskSeq++
+		}
 		if r.store != nil {
 			if len(r.storeQ) < storeQueueMax {
 				r.storeQ = append(r.storeQ, entry)
