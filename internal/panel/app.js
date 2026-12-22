@@ -2087,6 +2087,8 @@ async function saveGatewayEffort(sel) {
   } finally { sel.disabled = false; }
 }
 
+// 行内「复制模型 ID」：图标按钮委托到表体，走 copyText（远程 http 面板降级 execCommand）；
+// 命中即 return，不落入下面的「测」分支。
 // 行内「测」（issue #334）：点一下出「账号下拉 + 发」，选中的账号发一条最小对话。
 // 服务端是旁路观测——不动选号、冷却、权重，所以这次失败不会影响真实流量。
 $('mdBody').addEventListener('click', async ev => {
@@ -2094,7 +2096,7 @@ $('mdBody').addEventListener('click', async ev => {
   if (cp) {
     const id = cp.dataset.copyId;
     try { await copyText(id); toast('已复制模型 ID：' + id, 'ok'); }
-    catch (e) { toast('复制失败：' + (e.message || e), 'err'); }
+    catch (e) { toast('复制失败，请手动选择模型 ID：' + id, 'err'); }
     return;
   }
   const btn = ev.target.closest('button[data-test-id]');

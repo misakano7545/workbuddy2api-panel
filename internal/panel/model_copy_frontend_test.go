@@ -42,31 +42,10 @@ const copyIdx = html.indexOf('data-copy-id="global:gpt-6.2-sol"');
 const availIdx = html.indexOf('md-avail');
 const tricky = rowCtx.mdRowHtml({ id: 'cn:a"b&c', name: '', supported_efforts: [], image_generation: false }, null);
 
-// 2) 点击处理：从 mdBody 的 click 监听里按大括号配对截出 async ev => { ... }。
-function extractHandler(source, marker) {
-  const m = source.indexOf(marker);
-  if (m < 0) throw new Error('marker not found: ' + marker);
-  const open = source.indexOf('{', m);
-  let depth = 0, quote = '', escaped = false, line = false, block = false;
-  for (let i = open; i < source.length; i++) {
-    const c = source[i], n = source[i + 1];
-    if (line) { if (c === '\n') line = false; continue; }
-    if (block) { if (c === '*' && n === '/') { block = false; i++; } continue; }
-    if (quote) {
-      if (escaped) { escaped = false; continue; }
-      if (c === '\\') { escaped = true; continue; }
-      if (c === quote) quote = '';
-      continue;
-    }
-    if (c === '/' && n === '/') { line = true; i++; continue; }
-    if (c === '/' && n === '*') { block = true; i++; continue; }
-    if (c === "'" || c === '"' || c === '\x60') { quote = c; continue; }
-    if (c === '{') depth++;
-    else if (c === '}' && --depth === 0) return source.slice(open, i + 1);
-  }
-  throw new Error('unbalanced click handler');
-}
-const body = extractHandler(src, "$('mdBody').addEventListener('click'");
+// 2) 点击处理：与行渲染同口径，按两个标记切出 mdBody 的 click 监听整条语句直接执行。
+const cs = src.indexOf("$('mdBody').addEventListener('click'");
+const ce = src.indexOf('function resetModelFilter');
+if (cs < 0 || ce < 0) throw new Error('mdBody click listener not found');
 let handler = null;
 const calls = { copy: [], toast: [] };
 let copyImpl = async text => { calls.copy.push(text); };
@@ -80,7 +59,7 @@ const ctx = {
   api: async () => { throw new Error('unexpected api call'); },
 };
 vm.createContext(ctx);
-vm.runInContext("'use strict';\n$('mdBody').addEventListener('click', async ev => " + body + ");", ctx);
+vm.runInContext("'use strict';\n" + src.slice(cs, ce), ctx);
 if (!handler) throw new Error('click handler not bound');
 
 async function run() {
@@ -105,6 +84,16 @@ async function run() {
     calls.toast[calls.toast.length - 1].cls === 'err' &&
     calls.toast[calls.toast.length - 1].msg.includes('复制失败');
 
+  // 「测」按钮必须仍进入原分支并读取账号列表；api 返回空号池，处理函数在创建 DOM 前返回。
+  const copiesBefore = calls.copy.length;
+  let apiPath = '';
+  ctx.api = async path => { apiPath = path; return { accounts: [] }; };
+  const cell = { querySelector: () => null };
+  const testBtn = { dataset: { testId: 'global:gpt-6.2-sol' },
+    closest: sel => sel === 'button[data-test-id]' ? testBtn : sel === 'td.vis' ? cell : null };
+  await handler({ target: testBtn });
+  const testPathKept = apiPath === 'overview' && calls.copy.length === copiesBefore;
+
   process.stdout.write(JSON.stringify({
     hasCopy: copyIdx >= 0,
     afterMid: midEnd >= 0 && copyIdx > midEnd,
@@ -113,7 +102,7 @@ async function run() {
     hasTitle: html.includes('title="复制模型 ID"'),
     hasAria: html.includes('aria-label="复制模型 ID global:gpt-6.2-sol"'),
     escaped: tricky.includes('data-copy-id="cn:a&quot;b&amp;c"') && !tricky.includes('data-copy-id="cn:a"b'),
-    copyOk, toastOk, nonCopyIgnored, failToast,
+    copyOk, toastOk, nonCopyIgnored, failToast, testPathKept,
   }));
 }
 run().catch(e => { console.error(e); process.exit(1); });`
@@ -125,15 +114,18 @@ run().catch(e => { console.error(e); process.exit(1); });`
 		t.Fatal(err)
 	}
 	f.Close()
-	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	out, err := exec.Command(node, f.Name(), "app.js").Output()
 	if err != nil {
-		t.Fatalf("model copy node test failed: %v\n%s", err, out)
+		if exit, ok := err.(*exec.ExitError); ok {
+			t.Fatalf("model copy node test failed: %v\n%s", err, exit.Stderr)
+		}
+		t.Fatalf("model copy node test failed: %v", err)
 	}
 	var got map[string]bool
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("解析 node 输出失败: %v\n%s", err, out)
 	}
-	for _, k := range []string{"hasCopy", "afterMid", "beforeAvail", "hasSvg", "hasTitle", "hasAria", "escaped", "copyOk", "toastOk", "nonCopyIgnored", "failToast"} {
+	for _, k := range []string{"hasCopy", "afterMid", "beforeAvail", "hasSvg", "hasTitle", "hasAria", "escaped", "copyOk", "toastOk", "nonCopyIgnored", "failToast", "testPathKept"} {
 		if !got[k] {
 			t.Errorf("模型 ID 复制按钮检查未通过：%s=false，输出=%s", k, strings.TrimSpace(string(out)))
 		}
