@@ -283,6 +283,12 @@ func loginDeviceToken() string {
 type loginRoute struct {
 	pool    *proxypool.Manager
 	proxyID string
+	// auto 绑定写成 fixed + auto=true（自动挑选/按地区分配），开启 rebind_minutes 时
+	// 才允许被自动改绑；手动指定节点的绑定为 false。
+	auto bool
+	// region 非空 = 这次登录用户选了「固定地区」：落盘为 region 绑定，节点故障时
+	// 只在本地区内自动换节点。
+	region string
 }
 
 // do 发一次登录请求：没钉节点就走 loginHTTP 的直连传输，否则经指定节点。
@@ -314,7 +320,43 @@ func (p *Panel) pickLoginRoute() loginRoute {
 		log.Printf("panel: 号池没有启用中的出口，本次登录走直连（先用面板加节点可避免）")
 		return loginRoute{}
 	}
-	return loginRoute{pool: p.cfg.ProxyPool, proxyID: id}
+	return loginRoute{pool: p.cfg.ProxyPool, proxyID: id, auto: true}
+}
+
+// pickLoginRouteFor 按加号时用户选的出口决定这条登录的路线。
+//
+// choice 取值：空/"auto"/"random" = 沿用随机挑一条；"direct" = 显式直连；
+// "region:<地区键>" = 同地区绑号最少的可用代理；其余按节点 ID 钉住（必须存在且启用）。
+// 显式选择优先于 login_bind_proxy 开关：那个开关管的是「自动挑」，手动指定/直连
+// 是用户这次的明确意图。
+// 第二个返回值只在显式选 direct 时为 true，账号落盘后写成 direct 绑定。
+func (p *Panel) pickLoginRouteFor(choice string) (loginRoute, bool, error) {
+	choice = strings.TrimSpace(choice)
+	switch choice {
+	case "", "auto", "random":
+		return p.pickLoginRoute(), false, nil
+	case "direct":
+		return loginRoute{}, true, nil
+	}
+	if p.cfg.ProxyPool == nil {
+		return loginRoute{}, false, errors.New("proxy pool not available")
+	}
+	if strings.HasPrefix(choice, "region:") {
+		region := strings.TrimSpace(strings.TrimPrefix(choice, "region:"))
+		if region == "" {
+			return loginRoute{}, false, errors.New("region is required")
+		}
+		id, err := p.cfg.ProxyPool.PickForLoginRegion(region)
+		if err != nil {
+			return loginRoute{}, false, err
+		}
+		return loginRoute{pool: p.cfg.ProxyPool, proxyID: id, auto: true, region: region}, false, nil
+	}
+	id := strings.TrimSpace(choice)
+	if err := p.cfg.ProxyPool.ValidateLoginProxy(id); err != nil {
+		return loginRoute{}, false, err
+	}
+	return loginRoute{pool: p.cfg.ProxyPool, proxyID: id}, false, nil
 }
 
 // loginBindEnabled 加号是否绑定号池出口（features.login_bind_proxy，缺省 true）。
@@ -343,9 +385,17 @@ func (p *Panel) loginRouteLabel(r loginRoute) string {
 //
 // 失败只记日志、不判登录失败：凭据已经落盘，号是可用的；绑定失败最多让它按
 // realm 默认出网，用户还能在面板里手动补一次。
-func bindLoginProxy(m *proxypool.Manager, uid, proxyID string) error {
+func bindLoginProxy(m *proxypool.Manager, uid, proxyID string, auto bool, region string) error {
 	if m == nil || uid == "" || proxyID == "" {
 		return nil
+	}
+	if region != "" {
+		return m.BindAutoRegionProxy(uid, region, proxyID)
+	}
+	if auto {
+		// Bind 会把 Auto 清掉（手工绑定语义）；自动分配/随机挑选的选择要保留 Auto，
+		// 所以走 BindAutoProxy 直接写带 Auto 的固定绑定。
+		return m.BindAutoProxy(uid, proxyID)
 	}
 	return m.Bind(uid, proxypool.Binding{Mode: "fixed", ProxyID: proxyID})
 }
@@ -356,12 +406,15 @@ func bindLoginProxy(m *proxypool.Manager, uid, proxyID string) error {
 // state 会话记站点，poll 用同一站点取 token/落盘。
 func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	site := siteOrDefault("")
+	proxyChoice := ""
 	if r.Body != nil {
 		var reqBody struct {
 			Realm string `json:"realm"`
 			Site  string `json:"site"`
+			Proxy string `json:"proxy"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&reqBody); err == nil {
+			proxyChoice = reqBody.Proxy
 			if reqBody.Site != "" {
 				// site 显式优先（官方国际站走 site=intl）。
 				site = siteOrDefault(strings.ToLower(strings.TrimSpace(reqBody.Site)))
@@ -373,7 +426,11 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	epState, _, _, _ := loginEndpointsFor(site)
 	// 出口先定下来：auth/state 就是加号的第一个出站，直连与经代理在这里分岔，
 	// 后面 token/account 必须与它同一条（见 loginRoute）。
-	route := p.pickLoginRoute()
+	route, explicitDirect, err := p.pickLoginRouteFor(proxyChoice)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "proxy: "+err.Error())
+		return
+	}
 	// auth/state：真机带 x-device-token（取到才发）+ x-custom-channel-id + 四个 x-no-*。
 	data, status, err := doJSON(route, http.MethodPost, epState, stateHeaders(site, loginDeviceToken()), []byte("{}"), site)
 	if err != nil {
@@ -397,7 +454,8 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			delete(p.logins, s)
 		}
 	}
-	p.logins[st.State] = loginSession{created: time.Now(), realm: site.Realm, site: site.ID, proxyID: route.proxyID}
+	p.logins[st.State] = loginSession{created: time.Now(), realm: site.Realm, site: site.ID,
+		proxyID: route.proxyID, proxyDirect: explicitDirect, proxyAuto: route.auto, proxyRegion: route.region}
 	p.loginMu.Unlock()
 	log.Printf("panel: 发起 OAuth 添加账号 realm=%s site=%s 出口=%s（state=%s...）",
 		site.Realm, site.ID, p.loginRouteLabel(route), st.State[:min(8, len(st.State))])
@@ -463,7 +521,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	_, epToken, epAcct, _ := loginEndpointsFor(pollSite)
 	// 与 loginStart 同一条出口：auth/state 在 A 出口签发、token/account 从 B 出口取，
 	// 在上游看来是两次无关的访问（同一 state 换了来源 IP）。
-	route := loginRoute{pool: p.cfg.ProxyPool, proxyID: sess.proxyID}
+	route := loginRoute{pool: p.cfg.ProxyPool, proxyID: sess.proxyID, region: sess.proxyRegion}
 
 	// auth/token 是权威登录状态端点。官方码表语义：
 	//   11217（RetryFetchToken）→ 还没登完，继续轮询；
@@ -586,8 +644,20 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// 余额刷新以及之后的一切任务都跟着它走。顺序不能挪到这些调用之后——它们本身就
 	// 是出站请求，晚一步就等于「登录藏了 IP、紧接着用机房 IP 做第一件事」。
 	bound := ""
-	if route.proxyID != "" {
-		if err := bindLoginProxy(p.cfg.ProxyPool, acct.UID, route.proxyID); err != nil {
+	if sess.proxyDirect {
+		// 用户加号时显式选了直连：写成 direct 绑定，压过 realm 默认与随机池——
+		// 否则「我加了直连号」却会被分区默认出口改道。
+		if p.cfg.ProxyPool != nil {
+			if err := p.cfg.ProxyPool.Bind(acct.UID, proxypool.Binding{Mode: "direct"}); err != nil {
+				log.Printf("panel: 登录出口绑定失败 uid=%s proxy=direct: %v", acct.UID, err)
+			} else {
+				bound = "直连"
+			}
+		} else {
+			bound = "直连"
+		}
+	} else if route.proxyID != "" {
+		if err := bindLoginProxy(p.cfg.ProxyPool, acct.UID, route.proxyID, sess.proxyAuto, sess.proxyRegion); err != nil {
 			log.Printf("panel: 登录出口绑定失败 uid=%s proxy=%s: %v", acct.UID, route.proxyID, err)
 		} else {
 			bound = p.loginRouteLabel(route)

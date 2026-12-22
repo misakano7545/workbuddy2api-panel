@@ -120,7 +120,7 @@
     "redact_words": [],
     "redact_allow": [],
     "login_bind_proxy": true,
-    "proxy_exit_lookup": false,
+    "proxy_exit_lookup": true,
     "embeddings_enabled": false,
     "tts_enabled": false,
     "asr_enabled": false,

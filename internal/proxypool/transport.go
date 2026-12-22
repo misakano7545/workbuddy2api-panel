@@ -448,18 +448,23 @@ func (m *Manager) Probe(ctx context.Context, id string) error {
 	if message == "" {
 		h.failures = 0
 		h.successes++
+		h.downSince = time.Time{}
 		if h.status != "unhealthy" || h.successes >= settings.SuccessThreshold {
 			h.status = "healthy"
 		}
 	} else {
 		h.successes = 0
 		h.failures++
+		if h.downSince.IsZero() {
+			h.downSince = time.Now()
+		}
 		if h.failures >= settings.FailureThreshold {
 			h.status = "unhealthy"
 			tr.CloseIdleConnections()
 		}
 	}
 	m.health[id] = h
+	m.rebindLocked(time.Now())
 	return nil
 }
 

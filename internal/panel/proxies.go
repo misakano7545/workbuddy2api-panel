@@ -175,6 +175,15 @@ func (p *Panel) accountProxy(w http.ResponseWriter, r *http.Request) {
 	if !proxyBody(w, r, &body) {
 		return
 	}
+	if body.Mode == "region" {
+		id, err := p.cfg.ProxyPool.BindAutoByRegion(uid, body.Region)
+		if err != nil {
+			proxyError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proxy_id": id})
+		return
+	}
 	if err := p.cfg.ProxyPool.Bind(uid, body); err != nil {
 		proxyError(w, err)
 		return
