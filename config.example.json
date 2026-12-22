@@ -12,6 +12,7 @@
     "pseudo_stream": false
   },
   "panel": {
+    "path": "/panel",
     "package_detail_limit": 5,
     "poll_interval_sec": 0
   },

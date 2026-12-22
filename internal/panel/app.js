@@ -149,7 +149,7 @@ async function api(path, opts = {}) {
   const k = localStorage.getItem(LS_KEY);
   if (k) h['Authorization'] = 'Bearer ' + k;
   if (opts.body) h['Content-Type'] = 'application/json';
-  const r = await fetch('/panel/api/' + path, Object.assign({}, opts, { headers: h }));
+  const r = await fetch('api/' + path, Object.assign({}, opts, { headers: h }));
   // status 挂到错误上：调用方靠它区分「可重试的抖动」与「重试无意义的终态」
   // （登录轮询据此决定继续等 OAuth 还是提示重新发起）。
   if (r.status === 401) { openKey(); const e = new Error('密钥无效或未填写'); e.status = 401; throw e; }
@@ -1493,7 +1493,7 @@ $('btnAccExport').onclick = async () => {
     const h = {};
     const k = localStorage.getItem(LS_KEY);
     if (k) h['Authorization'] = 'Bearer ' + k;
-    const r = await fetch('/panel/api/accounts/export', { headers: h });
+    const r = await fetch('api/accounts/export', { headers: h });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('HTTP ' + r.status)); }
     const url = URL.createObjectURL(await r.blob());
     const a = document.createElement('a');
@@ -2588,7 +2588,7 @@ function fmtBytes(bytes) {
  * 所以先 HEAD 一次拿状态码，非 2xx 就读回错误文案弹出来。 */
 $('btnLogExport').onclick = async () => {
   const days = $('logExportDays').value || '3';
-  const url = '/panel/api/logs/export?days=' + encodeURIComponent(days);
+  const url = 'api/logs/export?days=' + encodeURIComponent(days);
   try {
     const resp = await fetch(url, {method: 'HEAD'});
     if (!resp.ok) {
@@ -3181,7 +3181,7 @@ function postImport(dryRun) {
   const h = {};
   const k = localStorage.getItem(LS_KEY);
   if (k) h['Authorization'] = 'Bearer ' + k;
-  return fetch('/panel/api/import/cockpit', { method: 'POST', body: fd, headers: h })
+  return fetch('api/import/cockpit', { method: 'POST', body: fd, headers: h })
     .then(async r => {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));

@@ -22,6 +22,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
+	"github.com/misakano7545/workbuddy2api-panel/internal/server"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -38,6 +39,9 @@ type Config struct {
 	DNSServers []string `json:"dns_servers,omitempty"`
 
 	Panel struct {
+		// Path 面板对外访问路径（x-ui 风格隐藏入口）：只改外层挂载前缀，面板内部
+		// 路由仍是 /panel/*。缺省 "/panel"；改了需重启。鉴权不变，隐藏不等于凭据。
+		Path string `json:"path"`
 		// PackageDetailLimit 积分构成页单账号默认展示的最近到期包数；<=0 回落 5。
 		PackageDetailLimit int `json:"package_detail_limit"`
 		// PollIntervalSec 面板自动刷新间隔（秒）。0 = 用前端缺省（5s）；
@@ -1011,6 +1015,7 @@ func Default() *Config {
 	c.Server.ShutdownTimeout = "30s"
 	c.Server.MaxPayloadBytes = 64 << 20
 	c.Upstream.RestrictionHoldSeconds = 1800
+	c.Panel.Path = "/panel"
 	c.Panel.PackageDetailLimit = 5
 	c.Update.AutoTime = "04:00"
 	// 账号目录热重载（issue #199）：默认 10s 轮询、连续 2 次确认才删。
@@ -1643,6 +1648,12 @@ func (c *Config) normalize() error {
 	if c.Panel.PackageDetailLimit <= 0 {
 		c.Panel.PackageDetailLimit = 5
 	}
+	// 面板路径写错要保存时就点名，不能静默回落默认路径让用户以为藏起来了。
+	pp, err := server.NormalizePanelPath(c.Panel.Path)
+	if err != nil {
+		return err
+	}
+	c.Panel.Path = pp
 	if c.Watchdog.IntervalSeconds <= 0 {
 		c.Watchdog.IntervalSeconds = 3600
 	}

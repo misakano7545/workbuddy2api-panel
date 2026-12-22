@@ -27,7 +27,7 @@ func TestListenBannerReportsKeySource(t *testing.T) {
 	const key = "gZb95oiQqT-A7VdssgI27FO"
 	t.Setenv("WB2A_API_KEY", "")
 
-	got := listenBanner("127.0.0.1:7863", "/etc/wb/config.json", key)
+	got := listenBanner("127.0.0.1:7863", "/etc/wb/config.json", key, "/panel")
 	want := "workbuddy2api listening on 127.0.0.1:7863 (api_key=gZ" + strings.Repeat("*", len(key)-4) +
 		"FO, 来源 配置文件 /etc/wb/config.json)，控制台 http://127.0.0.1:7863/panel/"
 	if got != want {
@@ -43,14 +43,14 @@ func TestListenBannerReportsKeySource(t *testing.T) {
 
 	// env 非空即覆盖文件（同 applyEnv）：来源必须改口。
 	t.Setenv("WB2A_API_KEY", "env-key-12345678")
-	got = listenBanner(":7863", "/etc/wb/config.json", "env-key-12345678")
+	got = listenBanner(":7863", "/etc/wb/config.json", "env-key-12345678", "/panel")
 	if !strings.Contains(got, "来源 环境变量 WB2A_API_KEY") {
 		t.Fatalf("env 覆盖时来源仍报文件，issue #155 的困惑照旧：%q", got)
 	}
 
 	// 目录只读、自动生成失败 → 退回默认+env：来源不许继续写那份没读到的路径。
 	t.Setenv("WB2A_API_KEY", "")
-	got = listenBanner(":7863", "", "abc")
+	got = listenBanner(":7863", "", "abc", "/panel")
 	if !strings.Contains(got, "来源 内置默认值") || strings.Contains(got, "配置文件") {
 		t.Fatalf("退回默认时来源应报内置默认值、且不许再提配置文件：%q", got)
 	}

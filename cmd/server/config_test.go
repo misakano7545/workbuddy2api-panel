@@ -1341,3 +1341,21 @@ func TestNormalizeModelRoutes(t *testing.T) {
 		}
 	}
 }
+
+// TestPanelPathNormalize 面板路径：缺省 /panel、尾斜杠归一去重，写错（没 / 开头、
+// 非法字符、撞既有顶层路由）保存时就报错——不能静默回落默认路径。
+func TestPanelPathNormalize(t *testing.T) {
+	c := Default()
+	if err := c.normalize(); err != nil || c.Panel.Path != "/panel" {
+		t.Fatalf("缺省 path=%q err=%v want /panel", c.Panel.Path, err)
+	}
+	c, err := ParseConfig([]byte(`{"panel":{"path":"/secret-x/"}}`))
+	if err != nil || c.Panel.Path != "/secret-x" {
+		t.Fatalf("path=%q err=%v want /secret-x", c.Panel.Path, err)
+	}
+	for _, bad := range []string{"/", "secret", "/v1", "/admin", "/a b", "/a:b"} {
+		if _, err := ParseConfig([]byte(`{"panel":{"path":"` + bad + `"}}`)); err == nil {
+			t.Fatalf("panel.path %q 应被拒绝", bad)
+		}
+	}
+}
