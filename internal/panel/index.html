@@ -297,27 +297,27 @@ body {
 .view[hidden] { display: none; }
 
 /* ── 控件 ─────────────────────────────────────────────────────────── */
-button {
+button, a.icon {
   font: inherit; color: var(--ink); background: var(--surface-2);
   border: 1px solid var(--line); border-radius: 8px; padding: 7px 13px; cursor: pointer;
   transition: border-color .14s, background .14s, transform .08s, box-shadow .14s;
 }
-button:hover:not(:disabled) { border-color: var(--accent); background: var(--surface); }
-button:active:not(:disabled) { transform: translateY(.5px); }
+button:hover:not(:disabled), a.icon:hover { border-color: var(--accent); background: var(--surface); }
+button:active:not(:disabled), a.icon:active { transform: translateY(.5px); }
 button:disabled { opacity: .48; cursor: default; }
 button.primary {
   background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600;
   box-shadow: 0 2px 10px -4px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 button.primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--accent); }
-button.ghost { background: transparent; border-color: var(--line); }
+button.ghost, a.ghost { background: transparent; border-color: var(--line); }
 button.danger { color: var(--bad); }
 button.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-soft); }
 button.xs, select.xs {
   height: 28px; padding: 0 10px; font-size: 12.5px; border-radius: 6px;
 }
 select.xs { width: auto; cursor: pointer; }
-button.icon { padding: 7px 9px; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; }
+button.icon, a.icon { padding: 7px 9px; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; text-decoration: none; }
 input, select {
   font: inherit; color: var(--ink); background: var(--surface-2);
   border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; width: 100%;
@@ -724,7 +724,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .nav .sig .row { white-space: nowrap; }
   body.nav-open { overflow: hidden; }
   .topbar { flex-wrap: wrap; gap: 8px 8px; padding: 10px 14px; }
-  .topbar button { padding: 7px 9px; }
+  .topbar button, .topbar a.icon { padding: 7px 9px; }
   .topbar h2, .topbar .sep, .topbar .meta { white-space: nowrap; }
   .topbar .grow { display: none; }
   .view { padding: 14px 12px 60px; }
