@@ -735,6 +735,23 @@ type Config struct {
 		// MaxMessages 消息条数超过该值的请求不参与粘性绑定（池内轮换），默认 0 = 不限。
 		// 只给「超大 body 稳定复现断连」的部署用；开启后这类对话每轮 miss 前缀缓存。
 		MaxMessages int `json:"max_messages"`
+		// SmartTTL 智能设定会话粘性：按模型缓存时间统计自动应用建议 TTL，默认 true。
+		// 关闭后停止自动更新，TTL 按「手动 model_ttl > 上一次生效值 > 全局 ttl」解析。
+		SmartTTL bool `json:"smart_ttl"`
+		// ModelTTL 手动按模型覆盖的粘性 TTL（键 "cn:x"/"global:x" 或裸名 → 时长串）。
+		// 裸名同时作用于 cn 与 global；手动值始终优先于自动值。
+		ModelTTL map[string]string `json:"model_ttl"`
+		// AutoApplyInterval 自动调整的最小间隔，默认 "6h"。
+		AutoApplyInterval string `json:"auto_apply_interval"`
+		// EvalInterval 后台评估/落盘节拍，默认 "5m"。只影响统计刷新频率，
+		// 改参频率仍受 auto_apply_interval 与 change_threshold_percent 限制。
+		EvalInterval string `json:"eval_interval"`
+		// SampleWindow 统计样本窗口，默认 "72h"。
+		SampleWindow string `json:"sample_window"`
+		// MinSamples 建议值生效所需的最少有效样本数，默认 20。
+		MinSamples int `json:"min_samples"`
+		// ChangeThresholdPercent 建议值相对当前生效值变化超过该百分比才改动，默认 20。
+		ChangeThresholdPercent int `json:"change_threshold_percent"`
 	} `json:"session_sticky"`
 
 	// Jitter 在 schedule 里。下面几段缺省关闭，旧配置行为不变。
@@ -791,6 +808,11 @@ type Config struct {
 	DegradeCooldownMaxD    time.Duration `json:"-"`
 	SessionTTL             time.Duration `json:"-"`
 	SessionGCInterval      time.Duration `json:"-"`
+	SessionAutoInterval    time.Duration `json:"-"`
+	SessionEvalInterval    time.Duration `json:"-"`
+	SessionSampleWindow    time.Duration `json:"-"`
+	// SessionModelTTL 解析并归一化后的手动按模型 TTL（键 "cn:x"/"global:x"）。
+	SessionModelTTL map[string]time.Duration `json:"-"`
 	BalanceRefreshInterval time.Duration `json:"-"` // 0 = 不启动（enabled=false）
 	TaskSweepInterval      time.Duration `json:"-"` // 0 = 不启动（task_sweep_enabled=false）
 	ExpiringSoonDur        time.Duration `json:"-"`
@@ -1119,6 +1141,13 @@ func Default() *Config {
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
+	// 智能设定会话粘性：默认开启；按模型缓存时间统计自动应用建议值。
+	c.SessionSticky.SmartTTL = true
+	c.SessionSticky.AutoApplyInterval = "6h"
+	c.SessionSticky.EvalInterval = "5m"
+	c.SessionSticky.SampleWindow = "72h"
+	c.SessionSticky.MinSamples = 20
+	c.SessionSticky.ChangeThresholdPercent = 20
 	// 每会话保留 3 个候选号（暖号复用）；超长不钉默认关（0）。
 	c.SessionSticky.HistoryDepth = 3
 	// 连接池按凭据隔离默认开启：这是身份隔离的一部分，不是性能调优。
@@ -1800,6 +1829,59 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionGCInterval, err = time.ParseDuration(c.SessionSticky.GCInterval); err != nil {
 		return fmt.Errorf("session_sticky.gc_interval: %w", err)
+	}
+	// 智能设定会话粘性（按模型缓存时间统计自动调参）：时长与阈值校验。
+	if c.SessionAutoInterval, err = time.ParseDuration(c.SessionSticky.AutoApplyInterval); err != nil {
+		return fmt.Errorf("session_sticky.auto_apply_interval: %w", err)
+	}
+	if c.SessionAutoInterval <= 0 {
+		return fmt.Errorf("session_sticky.auto_apply_interval: 必须大于 0")
+	}
+	if c.SessionEvalInterval, err = time.ParseDuration(c.SessionSticky.EvalInterval); err != nil {
+		return fmt.Errorf("session_sticky.eval_interval: %w", err)
+	}
+	if c.SessionEvalInterval <= 0 {
+		return fmt.Errorf("session_sticky.eval_interval: 必须大于 0")
+	}
+	if c.SessionSampleWindow, err = time.ParseDuration(c.SessionSticky.SampleWindow); err != nil {
+		return fmt.Errorf("session_sticky.sample_window: %w", err)
+	}
+	if c.SessionSampleWindow <= 0 {
+		return fmt.Errorf("session_sticky.sample_window: 必须大于 0")
+	}
+	if c.SessionSticky.MinSamples <= 0 {
+		c.SessionSticky.MinSamples = 20
+	}
+	if c.SessionSticky.ChangeThresholdPercent < 0 || c.SessionSticky.ChangeThresholdPercent > 90 {
+		return fmt.Errorf("session_sticky.change_threshold_percent: 合法区间 0~90")
+	}
+	if c.SessionSticky.ChangeThresholdPercent == 0 {
+		c.SessionSticky.ChangeThresholdPercent = 20
+	}
+	// 手动按模型 TTL：裸名展开为 cn/global 两域（与 models.hidden 同规则）。
+	c.SessionModelTTL = nil
+	if len(c.SessionSticky.ModelTTL) > 0 {
+		out := make(map[string]time.Duration, len(c.SessionSticky.ModelTTL)*2)
+		for k, v := range c.SessionSticky.ModelTTL {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "" {
+				return fmt.Errorf("session_sticky.model_ttl: 模型名为空")
+			}
+			d, derr := time.ParseDuration(strings.TrimSpace(v))
+			if derr != nil {
+				return fmt.Errorf("session_sticky.model_ttl[%s]: %w", k, derr)
+			}
+			if d <= 0 {
+				return fmt.Errorf("session_sticky.model_ttl[%s]: 必须大于 0", k)
+			}
+			if strings.HasPrefix(key, "cn:") || strings.HasPrefix(key, "global:") {
+				out[key] = d
+			} else {
+				out["cn:"+key] = d
+				out["global:"+key] = d
+			}
+		}
+		c.SessionModelTTL = out
 	}
 	// 负值视为「用默认」：HistoryDepth 0/负 → session.New 内取 3；MaxMessages 负 → 不限。
 	if c.SessionSticky.HistoryDepth < 0 {
