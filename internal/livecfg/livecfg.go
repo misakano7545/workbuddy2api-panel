@@ -82,6 +82,29 @@ type Snapshot struct {
 	// IPBlacklist 入站 IP 黑名单（config security.ip_blacklist，issue #244）。
 	// 已归一化为前缀列表；零值 = 不拦。
 	IPBlacklist IPBlacklist
+	// SessionTuning 会话粘性按模型自动调参（config session_sticky 节）的热配置。
+	// 由 cachestat.Tuner 读取；修改后保存即生效。
+	SessionTuning SessionTuning
+}
+
+// SessionTuning 会话粘性 TTL 的运行期设置。
+type SessionTuning struct {
+	// SmartTTL 智能设定会话粘性（自动应用缓存时间统计的建议值），默认 true。
+	SmartTTL bool
+	// GlobalTTL 全局兜底 TTL（session_sticky.ttl，默认 30m）：数据不足/无模型值时使用。
+	GlobalTTL time.Duration
+	// ModelTTL 手动按模型覆盖（已归一化键 "cn:x"/"global:x"）。
+	ModelTTL map[string]time.Duration
+	// AutoInterval 自动调整的最小间隔（默认 6h）。
+	AutoInterval time.Duration
+	// EvalInterval 后台评估/落盘节拍（默认 5m）。
+	EvalInterval time.Duration
+	// SampleWindow 统计样本窗口（默认 72h）。
+	SampleWindow time.Duration
+	// MinSamples 建议值生效所需的最少有效样本数（默认 20）。
+	MinSamples int
+	// ChangeThresholdPercent 触发改动的相对阈值（默认 20%）。
+	ChangeThresholdPercent int
 }
 
 // ModelRoute 一条模型路由：客户端发的裸模型名匹配 Match（只认 * / ? 通配，大小写
