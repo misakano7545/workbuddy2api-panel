@@ -2918,7 +2918,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 到期硬路由绕过粘性解析期间也照常记录（不影响硬路由选号；窗口桶烧完后粘性可
 		// 直接接回最近成功的暖号，且面板「粘性会话」计数反映真实绑定）。
 		if stickAllowed && bindKey != "" && h.cfg.Session != nil {
-			h.cfg.Session.Bind(bindKey, acct.UID)
+			// 按模型绑定：entry 记录本会话最近成功的模型，过期判定用该模型的粘性 TTL。
+			h.cfg.Session.BindForModel(bindKey, acct.UID, stickyModelFor(curModel))
 		}
 		if peek.Stream && !h.cfg.PseudoStream {
 			// 流式：透传结束后立即关闭上游 body，避免 defer 在轮转场景下堆积 fd。

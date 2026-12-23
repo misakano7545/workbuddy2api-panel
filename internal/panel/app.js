@@ -2849,6 +2849,14 @@ const CFG_MAP = {
   quota_scan_max_fails: ['pool', 'quota_scan_max_fails'],
   quota_scan_models: ['pool', 'quota_scan_models'],
   ttl: ['session_sticky', 'ttl'],
+  // 智能设定会话粘性（按模型缓存时间统计自动调参）与手动按模型 TTL。
+  session_smart_ttl: ['session_sticky', 'smart_ttl'],
+  session_model_ttl: ['session_sticky', 'model_ttl'],
+  session_auto_apply_interval: ['session_sticky', 'auto_apply_interval'],
+  session_eval_interval: ['session_sticky', 'eval_interval'],
+  session_sample_window: ['session_sticky', 'sample_window'],
+  session_min_samples: ['session_sticky', 'min_samples'],
+  session_change_threshold_percent: ['session_sticky', 'change_threshold_percent'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'],
@@ -2930,7 +2938,62 @@ async function loadConfig() {
     $('cfgKey').title = d.api_key_env_managed ? '访问密钥由启动环境变量设置，请在部署配置中修改。' : '';
     $('cfgNote').textContent = managed.length ? '由启动环境管理：' + managed.join('、') : '';
     refreshEffortDowngradeNote(); // 回填后按当前值算一次降级提示
+    loadCacheStats(); // 配置页顺带刷新模型缓存时间统计（失败不影响配置回填）
   } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
+}
+
+/* 模型缓存时间统计（/panel/api/cache_stats）：每模型样本数、P90/P10、建议 TTL 与当前生效值。
+   只读展示；自动应用开关与参数在配置表单里（保存即热生效）。 */
+function fmtDurMs(ms) {
+  if (!ms || ms <= 0) return '—';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + 's';
+  const m = s / 60;
+  if (m < 60) return (Math.round(m * 10) / 10) + 'm';
+  const h = m / 60;
+  if (h < 48) return (Math.round(h * 10) / 10) + 'h';
+  return (Math.round(h / 24 * 10) / 10) + 'd';
+}
+const CACHE_STAT_SOURCE = { manual: '手动', auto: '自动', last_auto: '上一次生效', global: '全局' };
+function fmtIsoShort(s) {
+  if (!s) return '—';
+  const t = new Date(s);
+  if (isNaN(t.getTime())) return String(s);
+  const p = n => String(n).padStart(2, '0');
+  return p(t.getMonth() + 1) + '-' + p(t.getDate()) + ' ' + p(t.getHours()) + ':' + p(t.getMinutes());
+}
+async function loadCacheStats() {
+  const box = $('cacheStatsBox');
+  if (!box) return;
+  try {
+    const d = await api('cache_stats');
+    const s = d.data || {};
+    const rows = (s.models || []).map(m => {
+      const up = m.has_upper ? fmtDurMs(m.invalid_p25_ms) : '—';
+      const sug = m.suggestion_ms ? fmtDurMs(m.suggestion_ms)
+        : (m.insufficient ? esc(m.insufficient) : '—');
+      const activeTip = m.active_valid_samples ? ' title="另有 ' + m.active_valid_samples + ' 次任务内短间隔命中未计入"' : '';
+      return '<tr><td>' + esc(m.model) + '</td><td' + activeTip + '>' + (m.valid_samples || 0) + '</td><td>' +
+        fmtIsoShort(m.last_valid) + '</td><td>' +
+        (m.invalid_samples || 0) + '</td><td>' + fmtIsoShort(m.last_invalid) + '</td><td>' +
+        fmtDurMs(m.valid_max_ms) + '</td><td>' + up +
+        '</td><td>' + sug + '</td><td>' + fmtDurMs(m.effective_ms) + '</td><td>' +
+        esc(CACHE_STAT_SOURCE[m.source] || m.source || '') + '</td><td>' +
+        esc(m.next_change_at || '—') + '</td></tr>';
+    }).join('');
+    box.innerHTML = '<div class="hint" style="margin-bottom:6px">智能设定：' + (s.smart_ttl ? '开启' : '关闭') +
+      '；全局 TTL ' + fmtDurMs(s.global_ttl_ms) + '；样本窗口 ' + fmtDurMs(s.sample_window_ms) +
+      '；最少有效样本 ' + (s.min_samples || 0) + '；改动阈值 ' + (s.change_threshold_percent || 0) + '%' +
+      '；自动调整间隔 ' + fmtDurMs(s.auto_apply_interval_ms) +
+      '；评估节拍 ' + fmtDurMs(s.eval_interval_ms) + '（更新于 ' + esc(s.updated_at || '') + '）</div>' +
+      (rows ? '<table class="acc"><thead><tr><th>模型</th><th>有效样本</th><th>最近有效</th><th>失效样本</th><th>最近失效</th>' +
+        '<th>有效最大</th><th>失效 P25</th><th>建议 TTL</th><th>生效 TTL</th><th>来源</th><th>下次可调整</th></tr></thead><tbody>' +
+        rows + '</tbody></table>'
+        : '<div class="hint">还没有模型样本：通过网关发起多轮对话（同账号同会话，上游返回缓存命中/未命中）后会自动出现；' +
+          '建议值需要该模型累计 ≥' + (s.min_samples || 0) + ' 个有效样本才会显示。</div>');
+  } catch (e) {
+    box.innerHTML = '<div class="hint">统计不可用：' + esc(e.message) + '</div>';
+  }
 }
 
 /* 默认网关档位不支持提示：选中档位若高于/低于某些模型的支持范围，网关会按
@@ -2996,6 +3059,17 @@ function collectConfig() {
       else if (name === 'redact_words' || name === 'redact_allow') v = raw.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
       // 模型映射（issue #30）："客户端名=真实名" 条目数组，同列表语义；空数组照发 = 清空。
       else if (name === 'models_aliases') v = raw.split(/[,，]+/).map(s => s.trim()).filter(Boolean);
+      // 手动按模型 TTL：每行「模型=时长」→ 对象；空 = 显式清空（发 null，后端归一化为空）。
+      else if (name === 'session_model_ttl') {
+        const o = {};
+        for (const line of raw.split(/\n+/)) {
+          const t = line.trim();
+          if (!t) continue;
+          const i = t.indexOf('=');
+          if (i > 0) o[t.slice(0, i).trim().toLowerCase()] = t.slice(i + 1).trim();
+        }
+        v = Object.keys(o).length ? o : null;
+      }
       // 覆盖型字段空串照发（见 CLEARABLE_CFG）；其余空 = 不下发。
       else if (raw === '') v = CLEARABLE_CFG.has(name) ? '' : undefined;
       else if (name.endsWith('_hours')) v = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
@@ -3019,6 +3093,8 @@ function collectConfig() {
 const DURATION_RE = /^(0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+)$/;
 const DURATION_FIELDS = ['soft_rate', 'soft_rate_max', 'breaker_cooldown', 'breaker_cooldown_max',
   'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'balance_window', 'expiring_soon', 'ttl',
+  'session_auto_apply_interval', 'session_sample_window',
+  'session_eval_interval',
   'keepalive_refresh_window', 'min_dispatch_interval', 'min_dispatch_jitter', 'dispatch_max_wait'];
 const DURATION_TIP = '格式应为 Go 时长：30m / 2h / 600s / 1h30m';
 function durationBad(name) {
@@ -3051,6 +3127,7 @@ $('btnEye').onclick = () => {
   $('btnEye').textContent = show ? '隐藏' : '显示';
 };
 $('btnCfgReload').onclick = loadConfig;
+if ($('btnCacheStatsRefresh')) $('btnCacheStatsRefresh').onclick = loadCacheStats;
 // cfgRealmFilter 配置页分域切换：all 显示全部；cn/global 仅显示该域专属字段
 // （data-realm 标记）。共享配置（无 data-realm）始终显示。保存时仍回传整份配置，
 // 故切换仅控制可见性、不丢字段。域名 base 等各域独立配置由此分开关，与账号池

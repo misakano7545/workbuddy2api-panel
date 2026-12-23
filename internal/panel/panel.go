@@ -78,6 +78,9 @@ type Config struct {
 
 	// StickyCount 返回粘性会话绑定数；nil 时报告 0。
 	StickyCount func() int
+	// CacheStats 返回模型缓存时间统计快照（internal/cachestat.Tuner.Snapshot）；
+	// nil 时 /panel/api/cache_stats 返回 501。
+	CacheStats func() any
 
 	// Tasks 任务历史读取源（见 internal/taskhist）；nil 时 /panel/api/tasks 返回 501。
 	// 只读：写入在 scheduler，面板只管展示。
@@ -420,6 +423,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.modelProbes)
 	p.mux.HandleFunc("GET /panel/api/config", p.getConfig)
 	p.mux.HandleFunc("POST /panel/api/config", p.saveConfig)
+	// 模型缓存时间统计（辅助设置会话粘性）：每模型样本统计与建议 TTL。
+	p.mux.HandleFunc("GET /panel/api/cache_stats", p.cacheStats)
 	// 客户端接入：只生成「路径 + 片段」，不写盘（面板可能在容器里，碰不到客户端机器）。
 	p.mux.HandleFunc("GET /panel/api/agent_config", p.agentConfig)
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)

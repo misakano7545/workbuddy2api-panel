@@ -209,7 +209,14 @@
     "ttl": "30m",
     "gc_interval": "5m",
     "history_depth": 3,
-    "max_messages": 0
+    "max_messages": 0,
+    "smart_ttl": true,
+    "model_ttl": {},
+    "auto_apply_interval": "6h",
+    "eval_interval": "5m",
+    "sample_window": "72h",
+    "min_samples": 20,
+    "change_threshold_percent": 20
   },
   "admin": {
     "enabled": false,

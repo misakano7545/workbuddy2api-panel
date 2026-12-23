@@ -28,6 +28,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/alert"
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/balance"
+	"github.com/misakano7545/workbuddy2api-panel/internal/cachestat"
 	"github.com/misakano7545/workbuddy2api-panel/internal/credithist"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/panel"
@@ -508,6 +509,8 @@ func main() {
 		MergeAliasesInUsage: cfg.Models.MergeAliasesInUsage,
 		// 入站 IP 黑名单（security.ip_blacklist，issue #244）：命中即在入口 403。
 		IPBlacklist: livecfg.NormalizeIPBlacklist(cfg.Security.IPBlacklist),
+		// 会话粘性按模型自动调参（config session_sticky 节）。
+		SessionTuning: sessionTuningOf(cfg),
 		// 模型降级路由表（pool.model_fallback）：6004 限流时同账号改用等价模型。
 		ModelFallback: cfg.Pool.ModelFallback,
 		// 思考档位策略镜像：面板「模型与档位」页的「网关档位」列据此显示当前生效值。
@@ -565,6 +568,33 @@ func main() {
 		log.Printf("[reqlog] 请求指标已启用；JSONL 归档已关闭")
 	}
 
+	// 模型缓存时间统计：从实时请求事件推断每个模型的前缀缓存存活时长，给出会话
+	// 粘性 TTL 建议值；smart_ttl 开启时自动应用（按间隔与变化阈值节流）。
+	cacheStats := cachestat.New(cachestat.Config{
+		Path: stateSibling(cfg.StateFile, "cache-stats.json"),
+		Settings: func() cachestat.Settings {
+			st := live.Load().SessionTuning
+			return cachestat.Settings{
+				SmartTTL:               st.SmartTTL,
+				GlobalTTL:              st.GlobalTTL,
+				ModelTTL:               st.ModelTTL,
+				AutoInterval:           st.AutoInterval,
+				EvalInterval:           st.EvalInterval,
+				SampleWindow:           st.SampleWindow,
+				MinSamples:             st.MinSamples,
+				ChangeThresholdPercent: st.ChangeThresholdPercent,
+			}
+		},
+	})
+	requestLog.SetObserver(cacheStats.Observe)
+	if sessRouter != nil {
+		sessRouter.SetTTLFor(cacheStats.TTLFor)
+	}
+	cacheStats.Start()
+	defer cacheStats.Stop()
+	log.Printf("[cachestat] 模型缓存时间统计已启用: %s（智能设定会话粘性=%v）",
+		stateSibling(cfg.StateFile, "cache-stats.json"), cfg.SessionSticky.SmartTTL)
+
 	var gw *server.Handler
 	// configSaveMu 串行化面板配置保存（并发两次保存会在读-改-写文件与热应用之间互踩）。
 	var configSaveMu sync.Mutex
@@ -613,6 +643,8 @@ func main() {
 		APIKey:           cfg.APIKey,
 		RedisMode:        redisMode,
 		StickyCount:      sessCount,
+		// 模型缓存时间统计快照（面板「配置」页展示）。
+		CacheStats: func() any { return cacheStats.Snapshot() },
 		RescueToday:      server.RescueToday,
 		// 一键解除 11140 连坐暂停（gate 在 gateway Handler 里，面板只拿闭包）。
 		ReleaseRestriction: func() map[string]string {
@@ -1047,7 +1079,10 @@ func configureThreeDCredentials(up *upstream.Client, cfg *Config) *upstream.Stat
 //   - schedule.* → scheduler.Reconfigure/SetBalanceInterval/SetExpiringSoonWindow
 //
 // 需重启（涉及监听地址、HTTP client 超时、auth_dir 等装配期依赖）：
-//   - listen / auth_dir / state_file / upstream.* / upstash.* / session_sticky.*（TTL 类）
+//   - listen / auth_dir / state_file / upstream.* / upstash.* / session_sticky.enabled /
+//     session_sticky.gc_interval / session_sticky.history_depth / session_sticky.max_messages
+//   - 会话粘性 TTL 与按模型自动调参字段（ttl / smart_ttl / model_ttl / auto_apply_interval /
+//     sample_window / min_samples / change_threshold_percent）已热生效，不再需要重启。
 //
 // 落盘用"先写 tmp 再 rename"原子替换，且优先保留磁盘上的原始 JSON 结构（只改
 // 面板表单覆盖到的键），避免把用户手写的注释性字段/未知键洗掉——这里直接整体
@@ -1134,6 +1169,16 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	if err := json.Unmarshal(raw, &incoming); err != nil {
 		return nil, fmt.Errorf("parse submitted config: %w", err)
 	}
+	// session_sticky.model_ttl 是用户可编辑的映射：面板提交即整体替换（删掉某个模型
+	// 要真正生效）。mergeConfigMaps 对嵌套对象做深合并，会保留被删掉的键，故先清掉
+	// 磁盘上的旧值再合并（null / 空对象都得到空配置）。
+	if incomingSS, ok := incoming["session_sticky"].(map[string]any); ok {
+		if _, has := incomingSS["model_ttl"]; has {
+			if curSS, ok := cur["session_sticky"].(map[string]any); ok {
+				delete(curSS, "model_ttl")
+			}
+		}
+	}
 	merged := mergeConfigMaps(cur, incoming)
 
 	// 2) 校验（与启动同一套 Default+normalize），失败直接返回、不落盘。
@@ -1207,6 +1252,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		ModelRoutes: newCfg.Models.Routes,
 		// 统计层模型别名归并开关（聚合时读快照，保存即生效）。
 		MergeAliasesInUsage: newCfg.Models.MergeAliasesInUsage,
+		// 会话粘性按模型自动调参（session_sticky 节）：保存即生效。
+		SessionTuning: sessionTuningOf(newCfg),
 		// 入站 IP 黑名单（issue #244）：面板保存即热生效。
 		IPBlacklist: livecfg.NormalizeIPBlacklist(newCfg.Security.IPBlacklist),
 		// 思考档位策略镜像：与 up.SetEffortPolicy 同批热更新，面板立即回显新生效值。
@@ -1300,6 +1347,21 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	return restartRequiredFields(baseline, newCfg), nil
 }
 
+// sessionTuningOf 把 session_sticky 节的解析结果映射成 livecfg 的会话粘性热配置。
+// 供初始快照与面板保存后热替换共用，避免两处字段漂移。
+func sessionTuningOf(c *Config) livecfg.SessionTuning {
+	return livecfg.SessionTuning{
+		SmartTTL:               c.SessionSticky.SmartTTL,
+		GlobalTTL:              c.SessionTTL,
+		ModelTTL:               c.SessionModelTTL,
+		AutoInterval:           c.SessionAutoInterval,
+		EvalInterval:           c.SessionEvalInterval,
+		SampleWindow:           c.SessionSampleWindow,
+		MinSamples:             c.SessionSticky.MinSamples,
+		ChangeThresholdPercent: c.SessionSticky.ChangeThresholdPercent,
+	}
+}
+
 // applyCNChatBase 把 config cn.chat_base / cn.billing_base 装配进上游 client；
 // 空则保留内置默认，老配置（无 cn 段）行为不变。
 func applyCNChatBase(up *upstream.Client, cfg *Config) {
@@ -1360,7 +1422,6 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("upstash.url", current.Upstash.URL, next.Upstash.URL)
 	changed("upstash.token", current.Upstash.Token, next.Upstash.Token)
 	changed("session_sticky.enabled", current.SessionSticky.Enabled, next.SessionSticky.Enabled)
-	changed("session_sticky.ttl", current.SessionTTL, next.SessionTTL)
 	changed("session_sticky.gc_interval", current.SessionGCInterval, next.SessionGCInterval)
 	// 这两项只在装配期读取（session.New / NewHandler），热更新不会生效，必须提示重启。
 	changed("session_sticky.history_depth", current.SessionSticky.HistoryDepth, next.SessionSticky.HistoryDepth)

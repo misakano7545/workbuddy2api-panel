@@ -22,7 +22,7 @@ func TestTouchDoesNotReviveRacedBinding(t *testing.T) {
 	setBindsBefore := st.setBinds
 	st.mu.Unlock()
 	r.Unbind("k")
-	r.touch("k", "a1", now)
+	r.touch("k", "a1", now, "")
 	r.mu.RLock()
 	_, exists := r.entries["k"]
 	r.mu.RUnlock()
@@ -35,7 +35,7 @@ func TestTouchDoesNotReviveRacedBinding(t *testing.T) {
 	r2 := routerWith(st2, []string{"a1", "a2"}, time.Minute)
 	r2.Bind("k", "a1")
 	r2.Bind("k", "a2") // 粘性跟随最终成功号
-	r2.touch("k", "a1", now)
+	r2.touch("k", "a1", now, "")
 	r2.mu.RLock()
 	uid, bound := r2.entries["k"]
 	r2.mu.RUnlock()
@@ -44,7 +44,7 @@ func TestTouchDoesNotReviveRacedBinding(t *testing.T) {
 	}
 
 	// 场景 3：绑定未变时 touch 正常滚动（快路径语义不受影响）。
-	r2.touch("k", "a2", now)
+	r2.touch("k", "a2", now, "")
 	r2.mu.RLock()
 	uid, bound = r2.entries["k"]
 	r2.mu.RUnlock()
