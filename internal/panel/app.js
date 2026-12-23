@@ -2235,8 +2235,7 @@ async function loadLogs() {
       return;
     }
     if (logTab === 'errors') {
-      const errSum = await api('error_summary').catch(() => null);
-      renderErrorSummary(errSum);
+      await loadErrorSummary();
       return;
     }
     await loadSysLogs();
@@ -2290,43 +2289,205 @@ async function loadSysLogs() {
     : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行';
 }
 
-/* 错误汇总（后端 /panel/api/error_summary 已聚合+排序）：只渲染，不在这里再算。
-   「已读」标记存本机 localStorage（issue #288）：按 last_unix 比较而不是 last（HH:MM:SS
-   跨天不可比）。历史错误一直挂在表里时，靠它把「这次新增的」挑出来。 */
-function renderErrorSummary(d) {
-  const rows = (d && d.rows) || [];
-  let readAt = 0, hideRead = false;
-  try {
-    readAt = Number(localStorage.getItem('wb2api.errReadAt')) || 0;
-    hideRead = localStorage.getItem('wb2api.errHideRead') === '1';
-  } catch (e) { /* 隐私模式 / 无 localStorage：一律当未读，全部显示 */ }
-  const isRead = r => readAt > 0 && r.last_unix > 0 && r.last_unix <= readAt;
-  const readN = rows.filter(isRead).length;
-  const unreadN = rows.length - readN;
-  const tabBadge = $('errTabBadge');
-  if (tabBadge) {
-    tabBadge.textContent = String(unreadN);
-    tabBadge.hidden = unreadN <= 0;
+/* 错误汇总（后端 /panel/api/error_summary?window= 已按时间窗口聚合+排序）：
+   主表按「类型」汇总、可展开到账号×模型明细；info 类折叠在下方独立区块。
+   「确认」存服务端文件（见 errorack.go），按 key 记确认时刻，再次发生自动回到未确认。 */
+let errData = null;
+let errWindow = '24h';
+let errLevel = 'all';
+let errScope = '';
+let errSearch = '';
+let errOnlyUnacked = false;
+const errOpen = new Set();
+try {
+  const w = localStorage.getItem('wb2api.errWindow');
+  if (['1h', '6h', '24h', '7d'].indexOf(w) >= 0) errWindow = w;
+} catch (e) { /* 隐私模式 */ }
+
+async function loadErrorSummary() {
+  const d = await api('error_summary?window=' + encodeURIComponent(errWindow)).catch(() => null);
+  renderErrorSummary(d);
+}
+
+function errSevLabel(sev) { return sev === 'bad' ? '严重' : sev === 'warn' ? '警告' : '提示'; }
+function errSevCls(sev) { return sev === 'bad' ? 'lv-e' : sev === 'warn' ? 'lv-w' : 'lv-i'; }
+function errSpark(buckets) {
+  const b = buckets || [];
+  if (!b.length) return '—';
+  const max = Math.max.apply(null, b.concat([1]));
+  return '<span class="err-spark">' + b.map(n =>
+    '<i style="height:' + Math.round(n / max * 100) + '%" title="' + n + '"></i>').join('') + '</span>';
+}
+function errTrend(count, prev) {
+  if (!prev) return '新增';
+  if (count > prev) return '↑ +' + (count - prev);
+  if (count < prev) return '↓ −' + (prev - count);
+  return '持平';
+}
+function errEmptyText(d) {
+  if (d.source === 'ring') {
+    return '日志落盘未开启：仅内存环' + (d.covered_from_at ? '（覆盖自 ' + d.covered_from_at + '）' : '（窗口内没有日志）');
   }
-  const show = hideRead ? rows.filter(r => !isRead(r)) : rows;
-  $('errBody').innerHTML = show.length ? show.map(r =>
-    '<tr class="' + (isRead(r) ? 'is-read ' : '') + (r.sev === 'bad' ? 'lv-e' : r.sev === 'warn' ? 'lv-w' : '') + '">' +
-    '<td>' + esc(remarkLabel(r.account || '—')) + '</td>' +
-    '<td>' + esc(r.kind) + '</td>' +
-    '<td>' + esc(r.code || '—') + '</td>' +
-    '<td>' + esc(r.model || '—') + '</td>' +
-    '<td class="num">' + r.count + '</td>' +
-    '<td>' + esc(r.last || '—') + '</td>' +
-    '<td>' + esc(r.until || '—') + '</td>' +
-    '<td class="sample" title="' + esc(r.sample_full || r.sample || '') + '">' + esc(r.sample || '') + '</td></tr>'
-  ).join('') : '<tr><td colspan="8" style="color:var(--ink-3)">' +
-    (readN ? '没有未读错误（' + readN + ' 条已读被隐藏）' : '窗口内没有 WARN/ERR') + '</td></tr>';
-  $('errNote').textContent = d
-    ? '扫描 ' + (d.scanned || 0) + ' 行 · ' + rows.length + ' 类' +
-      (readN ? ' · 已读 ' + readN : '') +
-      (hideRead ? ' · 隐藏已读' : '') +
-      ' · 截至 ' + (d.updated_at || '—')
+  if (!d.scanned) return '窗口内没有日志';
+  return '窗口内没有 WARN/ERR';
+}
+function errKeysOf(rows, kind, unacked) {
+  return rows.filter(r => r.kind === kind && (unacked ? !r.acked : r.acked)).map(r => r.key).join('\n');
+}
+function errGroupHTML(g, rows) {
+  const open = errOpen.has(g.kind);
+  const inv = (g.accounts || g.models)
+    ? (g.accounts || 0) + ' 账号' + (g.models ? ' · ' + g.models + ' 模型' : '')
     : '—';
+  const cls = 'err-group ' + errSevCls(g.sev) + (g.active ? ' is-active' : '') +
+    (g.unacked === 0 ? ' is-acked' : '');
+  let html =
+    '<tr class="' + cls + '" data-kind="' + esc(g.kind) + '">' +
+    '<td>' + errSevLabel(g.sev) + '</td>' +
+    '<td>' + esc(g.kind) + '</td>' +
+    '<td>' + esc(g.scope || '—') + '</td>' +
+    '<td class="num">' + g.count + '</td>' +
+    '<td class="num">' + esc(errTrend(g.count, g.prev_count)) + '</td>' +
+    '<td>' + esc(inv) + '</td>' +
+    '<td>' + esc(g.first || '—') + '</td>' +
+    '<td>' + esc(g.last || '—') + '</td>' +
+    '<td>' + (g.active ? '<span class="err-tag on">活跃中</span>' : '<span class="err-tag">已停止</span>') + '</td>' +
+    '<td>' + errSpark(g.buckets) + '</td>' +
+    '<td class="sample" title="' + esc(g.sample_full || g.sample || '') + '">' + esc(g.sample || '') + '</td>' +
+    '<td class="err-ops">' +
+      '<button class="xs" data-err-open="' + esc(g.kind) + '">' + (open ? '收起' : '展开') + '</button>' +
+      (g.unacked > 0
+        ? '<button class="xs" data-err-ack="' + esc(errKeysOf(rows, g.kind, true)) + '">确认</button>'
+        : '<button class="xs" data-err-unack="' + esc(errKeysOf(rows, g.kind, false)) + '">取消确认</button>') +
+    '</td></tr>';
+  if (open) {
+    rows.filter(r => r.kind === g.kind).forEach(r => {
+      html += '<tr class="err-detail ' + errSevCls(r.sev) + (r.acked ? ' is-acked' : '') + '">' +
+        '<td></td>' +
+        '<td>' + esc(remarkLabel(r.account || '（全局）')) + '</td>' +
+        '<td>' + esc(r.model || '—') + '</td>' +
+        '<td class="num">' + r.count + '</td>' +
+        '<td class="num">' + esc(errTrend(r.count, r.prev_count)) + '</td>' +
+        '<td>' + esc(r.code || '—') + '</td>' +
+        '<td>' + esc(r.first || '—') + '</td>' +
+        '<td>' + esc(r.last || '—') + '</td>' +
+        '<td>' + (r.active ? '<span class="err-tag on">活跃中</span>' : '<span class="err-tag">已停止</span>') + '</td>' +
+        '<td></td>' +
+        '<td class="sample" title="' + esc(r.sample_full || r.sample || '') + '">' + esc(r.sample || '') + '</td>' +
+        '<td class="err-ops">' + (r.acked
+          ? '<span class="err-tag ok">已确认</span><button class="xs" data-err-unack="' + esc(r.key) + '">取消</button>'
+          : '<button class="xs" data-err-ack="' + esc(r.key) + '">确认</button>') + '</td></tr>';
+    });
+  }
+  return html;
+}
+function errInfoHTML(g, rows) {
+  const inv = (g.accounts || g.models)
+    ? (g.accounts || 0) + ' 账号' + (g.models ? ' · ' + g.models + ' 模型' : '')
+    : '—';
+  return '<tr class="err-group ' + errSevCls(g.sev) + '">' +
+    '<td>' + esc(g.kind) + '</td>' +
+    '<td>' + esc(g.scope || '—') + '</td>' +
+    '<td class="num">' + g.count + '</td>' +
+    '<td>' + esc(inv) + '</td>' +
+    '<td>' + esc(g.last || '—') + '</td>' +
+    '<td>' + errSpark(g.buckets) + '</td>' +
+    '<td class="sample" title="' + esc(g.sample_full || g.sample || '') + '">' + esc(g.sample || '') + '</td>' +
+    '<td class="err-ops">' + (g.unacked > 0
+      ? '<button class="xs" data-err-ack="' + esc(errKeysOf(rows, g.kind, true)) + '">确认</button>'
+      : '<span class="err-tag ok">已确认</span>') + '</td></tr>';
+}
+function errMatch(g, rows) {
+  if (errScope && g.scope !== errScope) return false;
+  if (errOnlyUnacked && !(g.unacked > 0)) return false;
+  if (errSearch) {
+    const q = errSearch.toLowerCase();
+    const own = (g.kind + ' ' + (g.sample || '') + ' ' + (g.sample_full || '')).toLowerCase().indexOf(q) >= 0;
+    const sub = rows.some(r => r.kind === g.kind &&
+      ((r.account || '') + ' ' + (r.model || '') + ' ' + (r.sample || '')).toLowerCase().indexOf(q) >= 0);
+    if (!own && !sub) return false;
+  }
+  return true;
+}
+function renderErrTable() {
+  const d = errData;
+  if (!d) return;
+  const groups = d.groups || [];
+  const rows = d.rows || [];
+  const mainGroups = groups.filter(g => {
+    if (errLevel === 'bad' || errLevel === 'warn' || errLevel === 'info') return g.sev === errLevel;
+    return g.sev !== 'info'; // 全部 = bad+warn；info 在下方独立区块
+  }).filter(g => errMatch(g, rows));
+  const infoGroups = errLevel === 'all' ? groups.filter(g => g.sev === 'info').filter(g => errMatch(g, rows)) : [];
+  $('errBody').innerHTML = mainGroups.length
+    ? mainGroups.map(g => errGroupHTML(g, rows)).join('')
+    : '<tr><td colspan="12" class="err-empty">' +
+      (groups.length ? '当前筛选下没有匹配项' : errEmptyText(d)) + '</td></tr>';
+  const infoWrap = $('errInfoWrap');
+  if (infoWrap) {
+    infoWrap.hidden = !infoGroups.length;
+    if (infoGroups.length) {
+      $('errInfoSummary').textContent = '提示 / 正常事件（' + infoGroups.length + ' 类 · ' +
+        infoGroups.reduce((a, g) => a + (g.count || 0), 0) + ' 次）';
+      $('errInfoBody').innerHTML = infoGroups.map(g => errInfoHTML(g, rows)).join('');
+    } else {
+      $('errInfoBody').innerHTML = '';
+    }
+  }
+}
+function renderErrorSummary(d) {
+  errData = d;
+  const tabBadge = $('errTabBadge');
+  if (!d) {
+    if ($('errOverview')) $('errOverview').innerHTML = '';
+    if ($('errBody')) $('errBody').innerHTML = '<tr><td colspan="12" class="err-empty">加载失败</td></tr>';
+    return;
+  }
+  const t = d.totals || {};
+  if (tabBadge) {
+    tabBadge.textContent = String(t.unacked || 0);
+    tabBadge.hidden = !(t.unacked > 0);
+  }
+  if ($('errOverview')) $('errOverview').innerHTML =
+    '<span class="err-stat bad"><b>' + (t.bad || 0) + '</b>严重</span>' +
+    '<span class="err-stat warn"><b>' + (t.warn || 0) + '</b>警告</span>' +
+    '<span class="err-stat"><b>' + (t.info || 0) + '</b>提示</span>' +
+    '<span class="err-stat bad"><b>' + (t.active || 0) + '</b>活跃中</span>' +
+    '<span class="err-stat ok"><b>' + (t.unacked || 0) + '</b>未确认</span>' +
+    '<span class="err-stat"><b>' + (t.rows || 0) + '</b>明细行</span>';
+  document.querySelectorAll('#errWindows button[data-win]').forEach(b =>
+    b.classList.toggle('on', b.dataset.win === errWindow));
+  let note = '窗口 ' + (d.from_at || '—') + ' ~ ' + (d.to_at || '—') +
+    ' · 扫描 ' + (d.scanned || 0) + ' 行 · 数据源 ' + (d.source === 'logstore' ? '日志落盘' : '内存环') +
+    ' · 截至 ' + (d.updated_at || '—');
+  if (d.clamped) note += ' · 窗口被日志保留期截断';
+  if (!d.prev_available) note += ' · 无上一窗口对比';
+  if (d.ack_error) note += ' · 确认状态异常：' + d.ack_error;
+  if ($('errNote')) $('errNote').textContent = note;
+  renderErrTable();
+}
+async function errPostAck(action, keys) {
+  keys = (keys || []).filter(k => k);
+  if (!keys.length) { toast('没有需要确认的错误'); return; }
+  try {
+    await api('error_ack', { method: 'POST', body: JSON.stringify({ action: action, keys: keys }) });
+  } catch (e) {
+    toast(e.message || '操作失败', 'err');
+    return;
+  }
+  await loadErrorSummary();
+}
+function errClick(ev) {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  if (b.dataset.errOpen != null) {
+    const k = b.dataset.errOpen;
+    if (errOpen.has(k)) errOpen.delete(k); else errOpen.add(k);
+    renderErrTable();
+    return;
+  }
+  if (b.dataset.errAck != null) { errPostAck('ack', b.dataset.errAck.split('\n')); return; }
+  if (b.dataset.errUnack != null) { errPostAck('unack', b.dataset.errUnack.split('\n')); return; }
 }
 
 function renderRequestMetrics(m) {
@@ -2610,25 +2771,34 @@ $('btnLogPin').onclick = () => {
   $('btnLogPin').textContent = '自动滚动：' + (logPin ? '开' : '关');
 };
 
-/* 错误汇总「已读」（issue #288）：标记存本机，不动日志环——日志是排查证据，清空等于
-   把还没处理的故障也删了。标为已读后新出现的行 last_unix 更大，仍然正常显示。 */
-$('btnErrRead').onclick = () => {
-  try { localStorage.setItem('wb2api.errReadAt', String(Math.floor(Date.now() / 1000))); }
-  catch (e) { toast('本机存储不可用，标为已读未生效', 'err'); return; }
-  api('error_summary').then(renderErrorSummary).catch(() => {});
+/* 错误汇总：窗口切换 / 筛选 / 展开 / 确认（确认状态存服务端，见 errorack.go）。 */
+if ($('errWindows')) $('errWindows').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-win]');
+  if (!b) return;
+  errWindow = b.dataset.win;
+  try { localStorage.setItem('wb2api.errWindow', errWindow); } catch (e) { /* 隐私模式 */ }
+  document.querySelectorAll('#errWindows button[data-win]').forEach(x => x.classList.toggle('on', x === b));
+  loadErrorSummary();
+});
+if ($('errLevels')) $('errLevels').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-lv]');
+  if (!b) return;
+  errLevel = b.dataset.lv;
+  document.querySelectorAll('#errLevels button[data-lv]').forEach(x => x.classList.toggle('on', x === b));
+  renderErrTable();
+});
+if ($('errScope')) $('errScope').addEventListener('change', ev => { errScope = ev.target.value; renderErrTable(); });
+if ($('errSearch')) $('errSearch').addEventListener('input', ev => { errSearch = ev.target.value.trim(); renderErrTable(); });
+if ($('errOnlyUnacked')) $('errOnlyUnacked').addEventListener('change', ev => {
+  errOnlyUnacked = ev.target.checked;
+  renderErrTable();
+});
+if ($('btnErrAckAll')) $('btnErrAckAll').onclick = () => {
+  if (!errData) return;
+  errPostAck('ack', (errData.rows || []).filter(r => !r.acked).map(r => r.key));
 };
-$('btnErrHideRead').onclick = () => {
-  let on = false;
-  try {
-    on = localStorage.getItem('wb2api.errHideRead') === '1';
-    localStorage.setItem('wb2api.errHideRead', on ? '0' : '1');
-  } catch (e) { /* 隐私模式：翻转无效，下次渲染仍读不到标记 */ }
-  $('btnErrHideRead').textContent = '隐藏已读：' + (on ? '关' : '开');
-  api('error_summary').then(renderErrorSummary).catch(() => {});
-};
-try {
-  if (localStorage.getItem('wb2api.errHideRead') === '1') $('btnErrHideRead').textContent = '隐藏已读：开';
-} catch (e) { /* 隐私模式 */ }
+if ($('errBody')) $('errBody').addEventListener('click', errClick);
+if ($('errInfoBody')) $('errInfoBody').addEventListener('click', errClick);
 
 /* ── 配置 ─────────────────────────────────────────────────────────── */
 const CFG_MAP = {

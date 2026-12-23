@@ -420,43 +420,62 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// 错误汇总样本列：正文用截断的 sample，title 必须用未截断的 sample_full。
-// 两者曾是同一个字段，悬停看到的就是同一段残句（issue #61）。
-func TestAppJSErrorSummaryTitleUsesFullSample(t *testing.T) {
+// 错误汇总渲染（分组行 + 展开明细 + 确认按钮 + 分布条）：
+//   - 正文用截断的 sample，title 必须用未截断的 sample_full（issue #61）；
+//   - 已确认的行灰显（is-acked），确认按钮携带 key；
+//   - 展开后出账号×模型明细行；
+//   - 趋势文案：新增 / ↑ / ↓ / 持平。
+func TestAppJSErrorSummaryGroupAndDetail(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; error summary title test skipped")
+		t.Skip("node not installed; error summary test skipped")
 	}
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const escStart = src.indexOf('function esc(');
 const escEnd = src.indexOf('function ago(');
-const start = src.indexOf('function renderErrorSummary');
-const end = src.indexOf('function renderRequestMetrics');
+const start = src.indexOf('let errData = null;');
+const end = src.indexOf('function renderErrTable');
 if ([escStart, escEnd, start, end].some(v => v < 0)) throw new Error('error summary region not found');
-const els = {};
-const store = { 'wb2api.errReadAt': '1700000000' };
-const ctx = { String, Math, localStorage: { getItem: k => (k in store ? store[k] : null) },
-  remarkLabel: s => s,
-  $: id => (els[id] = els[id] || { innerHTML: '', textContent: '' }) };
+const ctx = { String, Math, Set, Array, Object,
+  localStorage: { getItem: () => null },
+  api: () => Promise.resolve(null),
+  $: () => null,
+  remarkLabel: s => s };
 vm.createContext(ctx);
 vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(start, end) +
-  '\nthis.renderErrorSummary=renderErrorSummary; this.esc=esc;', ctx);
+  '\nthis.errGroupHTML=errGroupHTML; this.errInfoHTML=errInfoHTML; this.errTrend=errTrend;' +
+  'this.errSpark=errSpark; this.errOpen=errOpen; this.esc=esc;', ctx);
 const full = 'WARN: [upstream] chat_stream acct=a(1): upstream 400 model_blocked body={"code":11102,"msg":"model [x] not found","requestId":"req-1"}';
-const short = 'WARN: keepalive a(1): boom';
-ctx.renderErrorSummary({ scanned: 2, updated_at: '12:00:00', rows: [
-  { sev: 'warn', kind: 'k1', count: 1, sample: full.slice(0, 30), sample_full: full, last_unix: 1699999999 },
-  { sev: 'warn', kind: 'k2', count: 1, sample: short, last_unix: 1700000001 },
-]});
-const body = els.errBody.innerHTML;
+const rows = [
+  { key: 'a(1)\u001fk1\u001fm1', kind: 'k1', account: 'a(1)', model: 'm1', code: '429', count: 2,
+    prev_count: 1, first: '12-22 10:00:00', last: '12-23 15:00:00', active: true, acked: false,
+    sample: full.slice(0, 30), sample_full: full },
+  { key: 'b(2)\u001fk1\u001fm1', kind: 'k1', account: 'b(2)', model: 'm1', count: 1,
+    prev_count: 0, first: '12-23 11:00:00', last: '12-23 11:00:00', active: false, acked: true,
+    sample: 'short', sample_full: 'short' },
+];
+const g = { kind: 'k1', sev: 'bad', scope: '账号', count: 3, prev_count: 1, accounts: 2, models: 1,
+  first: '12-22 10:00:00', last: '12-23 15:00:00', active: true, unacked: 1,
+  buckets: [1, 0, 2], sample: full.slice(0, 30), sample_full: full };
+const closed = ctx.errGroupHTML(g, rows);
+ctx.errOpen.add('k1');
+const open = ctx.errGroupHTML(g, rows);
+const info = ctx.errInfoHTML({ kind: '续写救援（预告句）', sev: 'info', scope: '网关', count: 4,
+  prev_count: 0, accounts: 0, models: 0, unacked: 0, buckets: [1, 1], sample: 's', sample_full: 'full' }, rows);
 process.stdout.write(JSON.stringify({
-  fullInTitle: body.includes('title="' + ctx.esc(full) + '"'),
-  cellTruncated: body.includes('">' + ctx.esc(full.slice(0, 30)) + '</td>'),
-  fallbackTitle: body.includes('title="' + ctx.esc(short) + '"'),
-  // 已读标记之前的行灰掉，之后的行保持原样；note 里报已读条数（issue #288）
-  readDimmed: body.includes('class="is-read lv-w"') && body.split('is-read').length === 2,
-  notedReadCount: els.errNote.textContent.includes('已读 1'),
+  fullInTitle: closed.includes('title="' + ctx.esc(full) + '"'),
+  cellTruncated: closed.includes('">' + ctx.esc(full.slice(0, 30)) + '</td>'),
+  hasExpand: closed.includes('data-err-open="k1"') && closed.includes('>展开<'),
+  hasAckKey: closed.includes('data-err-ack="' + ctx.esc(rows[0].key) + '"'),
+  trendUp: closed.includes('↑ +2'),
+  spark: closed.includes('class="err-spark"') && closed.includes('height:50%'),
+  detailOnOpen: open.includes('err-detail') && open.includes('a(1)') && open.includes('b(2)'),
+  ackedDimmed: open.includes('is-acked'),
+  ackedTag: open.includes('已确认') && open.includes('data-err-unack="' + ctx.esc(rows[1].key) + '"'),
+  infoRow: info.includes('续写救援（预告句）') && info.includes('err-tag ok'),
+  trendNew: ctx.errTrend(3, 0) === '新增' && ctx.errTrend(3, 3) === '持平' && ctx.errTrend(2, 5) === '↓ −3',
 }));`
 	f, err := os.CreateTemp(t.TempDir(), "errsum-*.cjs")
 	if err != nil {
@@ -470,9 +489,9 @@ process.stdout.write(JSON.stringify({
 	if err != nil {
 		t.Fatalf("error summary title node test failed: %v\n%s", err, out)
 	}
-	const want = `{"fullInTitle":true,"cellTruncated":true,"fallbackTitle":true,"readDimmed":true,"notedReadCount":true}`
+	const want = `{"fullInTitle":true,"cellTruncated":true,"hasExpand":true,"hasAckKey":true,"trendUp":true,"spark":true,"detailOnOpen":true,"ackedDimmed":true,"ackedTag":true,"infoRow":true,"trendNew":true}`
 	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("error summary title=%s want %s", out, want)
+		t.Fatalf("error summary render=%s want %s", out, want)
 	}
 }
 

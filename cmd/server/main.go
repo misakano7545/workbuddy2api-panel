@@ -627,8 +627,10 @@ func main() {
 		Live:            live,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
-		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),
-		ConfigPath: *cfgPath,
+		ProbeFile: stateSibling(cfg.StateFile, "output_probes.json"),
+		// 错误汇总「确认」状态（服务端持久化，跨浏览器一致）。
+		ErrorAckFile: stateSibling(cfg.StateFile, "panel-error-acks.json"),
+		ConfigPath:   *cfgPath,
 		LoadConfig: func() (any, error) {
 			return Load(*cfgPath)
 		},

@@ -165,7 +165,7 @@ func TestAggregateErrors(t *testing.T) {
 	if got[0].Account != "示例号(00000002)" || got[0].Code != "429" {
 		t.Errorf("账号/上游状态码抽取错误：%+v", got[0])
 	}
-	if got[0].Last != "01:03:03" { // 取最近一次（第 2 行）
+	if got[0].Last != formatErrTime(ts.Add(time.Minute)) { // 取最近一次（第 2 行）
 		t.Errorf("Last 应取最近一次时刻：%+v", got[0])
 	}
 	if got[1].Kind != "传输失败" || got[1].Sev != sevBad {
