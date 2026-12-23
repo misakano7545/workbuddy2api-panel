@@ -63,6 +63,47 @@ func TestAggregateErrorsCacheRecompute(t *testing.T) {
 	}
 }
 
+// 带归因的缓存重算按 why= 拆类，账号/模型/间隔/上次账号都从日志行抽取。
+func TestAggregateErrorsCacheRecomputeAttribution(t *testing.T) {
+	now := time.Now()
+	got := AggregateErrors([]LogLine{
+		{Text: `WARN: [server] cache miss: acct=示例号(00000002) model=deepseek-v4.1-flash sess=1a2b3c4d 本次大前缀未命中 why=switch gap=10m0s prev=aabbccdd（prompt=52508 miss=52508）`, TS: now},
+		{Text: `WARN: [server] cache miss: acct=示例号(00000002) model=deepseek-v4.1-flash sess=1a2b3c4d 本次大前缀未命中 why=ttl gap=2h0m0s prev=00000002（prompt=52508 miss=52508）`, TS: now.Add(time.Minute)},
+		{Text: `WARN: [server] cache miss: acct=示例号(00000002) model=deepseek-v4.1-flash sess=- 本次大前缀未命中 why=nosess gap=10m0s prev=00000002（prompt=52508 miss=52508）`, TS: now},
+	})
+	byKind := map[string]ErrStat{}
+	for _, r := range got {
+		byKind[r.Kind] = r
+	}
+	for _, k := range []string{"缓存重算（换号）", "缓存重算（超时）", "缓存重算（无会话键）"} {
+		r, ok := byKind[k]
+		if !ok {
+			t.Fatalf("缺类型 %q：%+v", k, got)
+		}
+		if r.Account != "示例号(00000002)" || r.Model != "deepseek-v4.1-flash" || r.Scope != scopeGateway {
+			t.Errorf("%q 账号/模型/问题域错误：%+v", k, r)
+		}
+		if !strings.Contains(r.SampleFull, "gap=") || !strings.Contains(r.SampleFull, "prev=") {
+			t.Errorf("%q 样本应保留间隔与上次账号：%+v", k, r)
+		}
+	}
+}
+
+// 同一聚合行里样本/上游码应跟随最近一次发生（上游原因可能变化，第一条会过期）。
+func TestAggregateErrorsSampleFollowsLatest(t *testing.T) {
+	ts := time.Date(2026, 12, 23, 10, 0, 0, 0, time.Local)
+	got := AggregateErrors([]LogLine{
+		{Text: `WARN: [upstream] chat_stream acct=示例号(00000002): upstream 500 server body={"msg":"old reason"}`, TS: ts},
+		{Text: `WARN: [upstream] chat_stream acct=示例号(00000002): upstream 502 server body={"msg":"new reason"}`, TS: ts.Add(time.Minute)},
+	})
+	if len(got) != 1 {
+		t.Fatalf("应合并为 1 行：%+v", got)
+	}
+	if got[0].Code != "502" || !strings.Contains(got[0].SampleFull, "new reason") {
+		t.Errorf("样本/状态码应取最近一次：%+v", got[0])
+	}
+}
+
 // 正文截断与上游断流各自成类：两者都是「回答没写完」，但原因与处置不同
 // （额度用尽 vs 上游链路断了），混进「其他（未归类）」就分不出来。
 func TestAggregateErrorsTruncationKinds(t *testing.T) {
@@ -165,7 +206,7 @@ func TestAggregateErrors(t *testing.T) {
 	if got[0].Account != "示例号(00000002)" || got[0].Code != "429" {
 		t.Errorf("账号/上游状态码抽取错误：%+v", got[0])
 	}
-	if got[0].Last != "01:03:03" { // 取最近一次（第 2 行）
+	if got[0].Last != formatErrTime(ts.Add(time.Minute)) { // 取最近一次（第 2 行）
 		t.Errorf("Last 应取最近一次时刻：%+v", got[0])
 	}
 	if got[1].Kind != "传输失败" || got[1].Sev != sevBad {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 )
 
@@ -23,7 +24,25 @@ type ErrStat struct {
 	Code    string `json:"code,omitempty"`  // 上游业务码（6004/11102/12153…）
 	Model   string `json:"model,omitempty"` // 相关模型
 	Count   int    `json:"count"`           // 累计次数
-	Last    string `json:"last,omitempty"`  // 最近一次时刻 HH:MM:SS
+	// Key 稳定确认键（账号 uid8 × 类型 × 模型）：面板「确认」按它存服务端文件，
+	// 昵称改了不会丢确认（见 errKey）。
+	Key string `json:"key,omitempty"`
+	// Scope 问题域（账号/模型/请求/上游/任务/网关/其他），面板按它区分处置方式。
+	Scope string `json:"scope,omitempty"`
+	First string `json:"first,omitempty"` // 窗口内首次出现时刻 MM-DD HH:MM:SS
+	// FirstUnix 与 First 同一时刻的 unix 秒。
+	FirstUnix int64 `json:"first_unix,omitempty"`
+	// PrevCount 上一等长窗口内的次数（窗口对比用；无上一窗口数据时为 0）。
+	PrevCount int `json:"prev_count"`
+	// Buckets 窗口内 24 个等分时间桶的计数（迷你分布条）。
+	Buckets []int `json:"buckets,omitempty"`
+	// Active 最近一次发生在活跃阈值内（errActiveWindow）：仍在发生 vs 已停止。
+	Active bool `json:"active"`
+	// Acked 已确认（last_unix <= 确认时刻）；新的一次发生会自动回到未确认。
+	Acked bool `json:"acked"`
+	// AckedAt 确认时刻 MM-DD HH:MM:SS（Acked 为 true 时才有）。
+	AckedAt string `json:"acked_at,omitempty"`
+	Last    string `json:"last,omitempty"` // 窗口内最近一次时刻 MM-DD HH:MM:SS
 	// LastUnix 与 Last 同一时刻的 unix 秒：面板「标为已读」（issue #288）按它比较——
 	// HH:MM:SS 跨天不可比，前端只拿到时分秒就分不出「今天 09:00」与「昨天 09:00」。
 	LastUnix int64  `json:"last_unix,omitempty"`
@@ -38,7 +57,7 @@ type ErrStat struct {
 
 const (
 	sampleBytes     = 160  // 表格正文上限
-	sampleFullBytes = 1024 // title 全文上限：够装上游 body JSON，又不让 5s 轮询载荷失控
+	sampleFullBytes = 2048 // title 全文上限：装得下 1024 字节上游 body + 行前缀，又不让 5s 轮询载荷失控
 )
 
 const (
@@ -46,6 +65,119 @@ const (
 	sevWarn = "warn" // 需留意：内容拦截、解析失败、目录拉取、续写降级
 	sevInfo = "info" // 正常但值得知道：轮转退避、保底让位
 )
+
+// 错误汇总的时间口径（面板按窗口聚合，见 AggregateErrorsRange）。
+const (
+	// errActiveWindow 判定「仍在发生」的回看窗口：最近一次发生距窗口终点不超过它。
+	errActiveWindow = 5 * time.Minute
+	// errBuckets 每行/每组的时间分布桶数（固定 24 桶，窗口内等分）。
+	errBuckets = 24
+)
+
+// 问题域：面板按它区分处置方式（账号问题换号/停号、模型问题换模型/降级、
+// 请求问题改客户端参数、上游故障等待、任务问题查调度、网关问题查内部）。
+const (
+	scopeAccount  = "账号"
+	scopeModel    = "模型"
+	scopeRequest  = "请求"
+	scopeUpstream = "上游"
+	scopeTask     = "任务"
+	scopeGateway  = "网关"
+	scopeOther    = "其他"
+)
+
+// scopeOf 把「人话类型」映射到问题域。
+func scopeOf(kind string) string {
+	if strings.HasPrefix(kind, "缓存重算") {
+		return scopeGateway
+	}
+	switch kind {
+	case "限流/额度", "会话失效", "WAF 拦截", "账号授权/配额故障":
+		return scopeAccount
+	case "模型限流(6004)", "模型不存在(11102)", "模型不可用":
+		return scopeModel
+	case "请求参数错误", "内容拦截", "客户端中断",
+		"正文截断（finish=length）", "工具调用被剪断（无 usage）":
+		return scopeRequest
+	case "上游 5xx", "传输失败", "响应体读取失败", "上游超时（未罚号）", "WAF IP 级拦截",
+		"上游空流", "首帧否决（换号）", "上游流解析失败", "上游断流（已补 error 帧）", "上游 404":
+		return scopeUpstream
+	case "凭证落盘失败", "模型目录拉取异常", "续写降级",
+		"续写救援（预告句）", "续写救援（说一句就停）", "续写救援（思考吃光预算）",
+		"积分保底让位", "轮转退避中止", "活跃自检未对上（上报已 200）", "其他（未归类）":
+		return scopeGateway
+	}
+	for _, tk := range taskKinds {
+		if tk == kind {
+			return scopeTask
+		}
+	}
+	if strings.HasPrefix(kind, "上游 ") {
+		return scopeUpstream
+	}
+	return scopeOther
+}
+
+// errKey 确认键：账号取 uid8（从「昵称(uid8)」里取括号部分，昵称改了不丢确认），
+// 拼上类型与模型。用 \x1f（单元分隔符）拼接，避免账号/模型里出现分隔歧义。
+func errKey(acct, kind, model string) string {
+	return acctKey(acct) + "\x1f" + kind + "\x1f" + model
+}
+
+func acctKey(acct string) string {
+	if i := strings.LastIndex(acct, "("); i >= 0 && strings.HasSuffix(acct, ")") {
+		if u := acct[i+1 : len(acct)-1]; u != "" {
+			return u
+		}
+	}
+	return acct
+}
+
+// formatErrTime 面板统一的时间显示口径（与日志落盘一致，CST）。
+func formatErrTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(cst.Loc).Format("01-02 15:04:05")
+}
+
+// ErrRange 聚合区间：From/To 是本窗口，PrevFrom/PrevTo 是上一窗口（零值 = 不统计上一窗口）。
+type ErrRange struct {
+	From, To         time.Time
+	PrevFrom, PrevTo time.Time
+}
+
+// ErrGroup 按「类型」汇总的一行（跨账号/模型），面板主表默认按它展示。
+type ErrGroup struct {
+	Kind       string `json:"kind"`
+	Sev        string `json:"sev"`
+	Scope      string `json:"scope"`
+	Count      int    `json:"count"`
+	PrevCount  int    `json:"prev_count"`
+	Accounts   int    `json:"accounts"` // 涉及账号数（去重）
+	Models     int    `json:"models"`   // 涉及模型数（去重）
+	Rows       int    `json:"rows"`     // 明细行数
+	First      string `json:"first,omitempty"`
+	FirstUnix  int64  `json:"first_unix,omitempty"`
+	Last       string `json:"last,omitempty"`
+	LastUnix   int64  `json:"last_unix,omitempty"`
+	Until      string `json:"until,omitempty"`
+	Buckets    []int  `json:"buckets,omitempty"`
+	Active     bool   `json:"active"`
+	Unacked    int    `json:"unacked"` // 未确认的明细行数
+	Sample     string `json:"sample,omitempty"`
+	SampleFull string `json:"sample_full,omitempty"`
+}
+
+// ErrTotals 顶部概览计数（按明细行计）。
+type ErrTotals struct {
+	Bad     int `json:"bad"`
+	Warn    int `json:"warn"`
+	Info    int `json:"info"`
+	Active  int `json:"active"`  // 活跃中的 bad+warn 行数
+	Unacked int `json:"unacked"` // 未确认的 bad+warn 行数（页签徽标用它）
+	Rows    int `json:"rows"`
+}
 
 // 从本仓真实日志行里抽字段（样本见 errors_test.go）。
 var (
@@ -143,7 +275,7 @@ func kindOf(line string) (kind, code string, sev string) {
 		case strings.Contains(line, "credit floor"):
 			kind, sev = "积分保底让位", sevInfo
 		case strings.Contains(line, "本次大前缀未命中"):
-			kind, sev = "缓存重算（费用）", sevWarn
+			kind, sev = cacheMissKind(line), sevWarn
 		case strings.Contains(line, "finish_reason=length 正文截断"):
 			// 输出额度用尽被切断（客户端 max_tokens 太小，或思考吃光同一份额度）。
 			// 上游回的是 200 + finish_reason=length，链路本身成功，所以既不是 bad 也不是
@@ -192,21 +324,81 @@ func kindOf(line string) (kind, code string, sev string) {
 	return kind, code, sev
 }
 
+// cacheMissKind 把缓存重算按归因拆类（why= 由 server 的 cacheMissSignal 写入）：
+// 换号（前缀缓存按账号隔离）、间隔超过粘性 TTL、同号未命中、无历史/无会话键。
+// 旧日志没有 why= 字段，仍归「缓存重算（费用）」。
+func cacheMissKind(line string) string {
+	switch {
+	case strings.Contains(line, "why=switch"):
+		return "缓存重算（换号）"
+	case strings.Contains(line, "why=ttl"):
+		return "缓存重算（超时）"
+	case strings.Contains(line, "why=same"):
+		return "缓存重算（同号）"
+	case strings.Contains(line, "why=nohist"):
+		return "缓存重算（无历史）"
+	case strings.Contains(line, "why=nosess"):
+		return "缓存重算（无会话键）"
+	default:
+		return "缓存重算（费用）"
+	}
+}
+
 // LogLine 聚合输入（Text + 该行时刻）。
 type LogLine struct {
 	Text string
 	TS   time.Time
 }
 
-// AggregateErrors 把日志行聚合成「账号 × (类型, 模型)」统计，按 严重度 → 次数 降序
-// （最该看的排最前）。非 WARN/ERR 行不参与；WARN/ERR 但没匹配到规则的行归入
-// 「其他（未归类）」，绝不静默丢弃。
+// AggregateErrors 无窗口版本的聚合（取输入行最早/最晚时刻当窗口）。
+// 面板端点走 AggregateErrorsRange（显式窗口 + 上一窗口对比）。
 func AggregateErrors(lines []LogLine) []ErrStat {
+	var from, to time.Time
+	for _, ln := range lines {
+		if ln.TS.IsZero() {
+			continue
+		}
+		if from.IsZero() || ln.TS.Before(from) {
+			from = ln.TS
+		}
+		if to.IsZero() || ln.TS.After(to) {
+			to = ln.TS
+		}
+	}
+	if from.IsZero() {
+		now := time.Now()
+		from, to = now.Add(-time.Hour), now
+	}
+	return AggregateErrorsRange(lines, ErrRange{From: from, To: to})
+}
+
+// AggregateErrorsRange 把落在 [From, To] 内的日志行聚合成「账号 × (类型, 模型)」统计，
+// 同时统计 [PrevFrom, PrevTo) 内的次数（PrevCount）。排序：严重度 → 活跃优先 →
+// 本窗口次数降序 → 最近时间降序（最该看的排最前）。
+//
+// 非 WARN/ERR 行不参与；WARN/ERR 但没匹配到规则的行归入「其他（未归类）」，绝不静默丢弃。
+// 只出现在上一窗口、本窗口一次都没有的行不进结果（本窗口没有发生，不该占主表）。
+func AggregateErrorsRange(lines []LogLine, r ErrRange) []ErrStat {
 	type key struct{ acct, kind, model string }
 	agg := map[key]*ErrStat{}
 	var order []key
 
+	bucketDur := r.To.Sub(r.From) / errBuckets
+	if bucketDur <= 0 {
+		bucketDur = time.Second
+	}
+	inCur := func(ts time.Time) bool { return !ts.Before(r.From) && !ts.After(r.To) }
+	inPrev := func(ts time.Time) bool {
+		return !r.PrevFrom.IsZero() && !ts.Before(r.PrevFrom) && ts.Before(r.PrevTo)
+	}
 	for _, ln := range lines {
+		if ln.TS.IsZero() {
+			continue // 没有时刻的行无法归入窗口
+		}
+		cur, prev := inCur(ln.TS), inPrev(ln.TS)
+		if !cur && !prev {
+			continue
+		}
 		txt := strings.TrimSpace(ln.Text)
 		// WARN/ERR 之外，只额外放行「续写救援」这三族（它们是 info 级的好消息，
 		// 但必须能数出来）：其余 INFO 噪音不进汇总。
@@ -244,33 +436,180 @@ func AggregateErrors(lines []LogLine) []ErrStat {
 		if !ok {
 			st = &ErrStat{Account: acct, Kind: kind, Code: code, Model: model,
 				Sev: sev, Sample: logfmt.Truncate(txt, sampleBytes),
-				SampleFull: logfmt.Truncate(txt, sampleFullBytes)}
+				SampleFull: logfmt.Truncate(txt, sampleFullBytes),
+				Key:        errKey(acct, kind, model), Scope: scopeOf(kind),
+				Buckets: make([]int, errBuckets)}
 			agg[k] = st
 			order = append(order, k)
+		}
+		if prev {
+			st.PrevCount++
+		}
+		if !cur {
+			continue
 		}
 		st.Count++
 		if until != "" {
 			st.Until = until // 后写的覆盖：更接近当前状态
 		}
-		if !ln.TS.IsZero() {
-			st.Last = ln.TS.Format("15:04:05")
-			st.LastUnix = ln.TS.Unix()
+		if st.FirstUnix == 0 || ln.TS.Unix() < st.FirstUnix {
+			st.FirstUnix = ln.TS.Unix()
+			st.First = formatErrTime(ln.TS)
 		}
+		if ln.TS.Unix() >= st.LastUnix {
+			st.LastUnix = ln.TS.Unix()
+			st.Last = formatErrTime(ln.TS)
+			// 样本/上游码跟随最近一次发生：同一类错误里上游文案或状态码可能变化，
+			// 保留第一条会让人看到过期的原因（「最近」列却已是新时刻）。
+			st.Sample = logfmt.Truncate(txt, sampleBytes)
+			st.SampleFull = logfmt.Truncate(txt, sampleFullBytes)
+			if code != "" {
+				st.Code = code
+			}
+		}
+		bi := int(ln.TS.Sub(r.From) / bucketDur)
+		if bi < 0 {
+			bi = 0
+		}
+		if bi >= errBuckets {
+			bi = errBuckets - 1
+		}
+		st.Buckets[bi]++
 	}
 
 	out := make([]ErrStat, 0, len(agg))
 	for _, k := range order {
-		out = append(out, *agg[k])
+		st := agg[k]
+		if st.Count == 0 {
+			continue // 只出现在上一窗口
+		}
+		st.Active = r.To.Sub(time.Unix(st.LastUnix, 0)) <= errActiveWindow
+		out = append(out, *st)
 	}
 	rank := map[string]int{sevBad: 0, sevWarn: 1, sevInfo: 2}
 	sort.SliceStable(out, func(i, j int) bool {
 		if rank[out[i].Sev] != rank[out[j].Sev] {
 			return rank[out[i].Sev] < rank[out[j].Sev]
 		}
+		if out[i].Active != out[j].Active {
+			return out[i].Active
+		}
 		if out[i].Count != out[j].Count {
 			return out[i].Count > out[j].Count
+		}
+		if out[i].LastUnix != out[j].LastUnix {
+			return out[i].LastUnix > out[j].LastUnix
 		}
 		return out[i].Account < out[j].Account
 	})
 	return out
+}
+
+// GroupErrors 把明细行按「类型」汇总（跨账号/模型），主表默认按它展示。
+// 入参应是已合并确认状态的明细行（Unacked 由它算）。
+func GroupErrors(rows []ErrStat) []ErrGroup {
+	type acc struct {
+		g      *ErrGroup
+		accts  map[string]struct{}
+		models map[string]struct{}
+	}
+	idx := map[string]*acc{}
+	var order []string
+	for i := range rows {
+		r := &rows[i]
+		a, ok := idx[r.Kind]
+		if !ok {
+			a = &acc{
+				g: &ErrGroup{Kind: r.Kind, Sev: r.Sev, Scope: r.Scope,
+					Buckets: make([]int, errBuckets)},
+				accts:  map[string]struct{}{},
+				models: map[string]struct{}{},
+			}
+			idx[r.Kind] = a
+			order = append(order, r.Kind)
+		}
+		g := a.g
+		g.Count += r.Count
+		g.PrevCount += r.PrevCount
+		g.Rows++
+		if r.Account != "" {
+			a.accts[r.Account] = struct{}{}
+		}
+		if r.Model != "" {
+			a.models[r.Model] = struct{}{}
+		}
+		if r.FirstUnix > 0 && (g.FirstUnix == 0 || r.FirstUnix < g.FirstUnix) {
+			g.FirstUnix = r.FirstUnix
+			g.First = r.First
+		}
+		if r.LastUnix >= g.LastUnix {
+			g.LastUnix = r.LastUnix
+			g.Last = r.Last
+			g.Until = r.Until
+			g.Sample = r.Sample
+			g.SampleFull = r.SampleFull
+		}
+		if r.Active {
+			g.Active = true
+		}
+		if !r.Acked {
+			g.Unacked++
+		}
+		for bi, n := range r.Buckets {
+			if bi < len(g.Buckets) {
+				g.Buckets[bi] += n
+			}
+		}
+	}
+	out := make([]ErrGroup, 0, len(order))
+	for _, k := range order {
+		a := idx[k]
+		a.g.Accounts = len(a.accts)
+		a.g.Models = len(a.models)
+		out = append(out, *a.g)
+	}
+	rank := map[string]int{sevBad: 0, sevWarn: 1, sevInfo: 2}
+	sort.SliceStable(out, func(i, j int) bool {
+		if rank[out[i].Sev] != rank[out[j].Sev] {
+			return rank[out[i].Sev] < rank[out[j].Sev]
+		}
+		if out[i].Active != out[j].Active {
+			return out[i].Active
+		}
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		if out[i].LastUnix != out[j].LastUnix {
+			return out[i].LastUnix > out[j].LastUnix
+		}
+		return out[i].Kind < out[j].Kind
+	})
+	return out
+}
+
+// SumErrTotals 顶部概览计数：bad/warn/info 按明细行数；active/unacked 只算 bad+warn
+// （info 是正常事件，不该把徽标顶起来）。
+func SumErrTotals(rows []ErrStat) ErrTotals {
+	t := ErrTotals{Rows: len(rows)}
+	for i := range rows {
+		r := &rows[i]
+		switch r.Sev {
+		case sevBad:
+			t.Bad++
+		case sevWarn:
+			t.Warn++
+		default:
+			t.Info++
+		}
+		if r.Sev == sevInfo {
+			continue
+		}
+		if r.Active {
+			t.Active++
+		}
+		if !r.Acked {
+			t.Unacked++
+		}
+	}
+	return t
 }

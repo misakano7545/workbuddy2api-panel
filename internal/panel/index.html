@@ -971,9 +971,33 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .acc.req .muted { color: var(--ink-3); }
   .acc.req tr.lv-e td { color: var(--bad); }
   .acc.req tr.lv-w td { color: var(--warn); }
-  .acc.req tr.is-read td { opacity: .45; }
+  .acc.req tr.is-acked td { opacity: .45; }
   .acc.req td.sample { max-width: 380px; overflow: hidden; text-overflow: ellipsis; }
   .src-off { color: var(--warn); }
+  /* 错误汇总：窗口概览、筛选条、分组行/明细行、迷你分布条 */
+  .errsum { min-width: 1320px; }
+  .err-overview { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px 0; }
+  .err-stat { display: inline-flex; align-items: baseline; gap: 5px; padding: 4px 10px; border: 1px solid var(--line);
+    border-radius: 999px; font-size: 12px; color: var(--ink-2); background: var(--surface-2); }
+  .err-stat b { font-size: 14px; font-variant-numeric: tabular-nums; }
+  .err-stat.bad b { color: var(--bad); }
+  .err-stat.warn b { color: var(--warn); }
+  .err-stat.ok b { color: var(--ok); }
+  .err-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; }
+  .err-search { flex: 1 1 180px; min-width: 140px; }
+  .err-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-2); }
+  .err-ops { white-space: nowrap; }
+  .err-ops .xs { margin-right: 4px; }
+  .err-tag { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px;
+    border: 1px solid var(--line); color: var(--ink-3); }
+  .err-tag.on { color: var(--bad); border-color: var(--bad); }
+  .err-tag.ok { color: var(--ok); border-color: var(--ok); }
+  .err-spark { display: inline-flex; align-items: flex-end; gap: 1px; height: 18px; width: 72px; }
+  .err-spark i { flex: 1; min-height: 1px; background: var(--accent); opacity: .65; border-radius: 1px 1px 0 0; }
+  .err-detail td:first-child { border-left: 2px solid var(--line); }
+  .err-empty { color: var(--ink-3); }
+  .err-info { padding: 0 14px 12px; }
+  .err-info summary { cursor: pointer; font-size: 12.5px; color: var(--ink-2); padding: 8px 0; }
 
   /* ── 账号备注 ──────────────────────────────────────────────────── */
   .rm-ghost { color: var(--ink-3); font-weight: 400; margin-left: .35em; }
@@ -2749,26 +2773,66 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         </div>
       </div>
 
-      <!-- 错误汇总：日志环里的 WARN/ERR 按「账号 × 类型」聚合（见 errors.go）。
-           原始日志几十行同质 WARN 时，「谁报错 44 次、谁只 1 次」这个差异只能靠聚合才看得见。 -->
+      <!-- 错误汇总：按时间窗口聚合日志环/落盘里的 WARN/ERR（见 errors.go）。
+           主表按「类型」汇总、可展开到账号×模型明细；info 类折叠在下方独立区块；
+           「确认」存服务端文件（见 errorack.go），再次发生会自动回到未确认。 -->
       <div id="logPaneErrors" hidden>
         <div class="box">
           <header>
-            <h3>错误汇总 <span class="hint">按账号 × 类型聚合，最该看的排最前</span></h3>
+            <h3>错误汇总 <span class="hint">按时间窗口聚合，最该看的排最前</span></h3>
             <span class="grow"></span>
-            <!-- 「已读」只记在本机（issue #288），不清日志环：清空会把还没处理的真故障一起删掉。 -->
-            <button class="xs" id="btnErrRead" title="把当前表里的行记成已读（之后新出现的仍然正常显示）">标为已读</button>
-            <button class="xs" id="btnErrHideRead">隐藏已读：关</button>
+            <span class="chips" id="errWindows">
+              <button class="xs chip" data-win="1h">1 小时</button>
+              <button class="xs chip" data-win="6h">6 小时</button>
+              <button class="xs chip on" data-win="24h">24 小时</button>
+              <button class="xs chip" data-win="7d">7 天</button>
+            </span>
+            <button class="xs" id="btnErrAckAll" title="把当前窗口内所有未确认的错误记为已确认（再次发生仍会提醒）">全部确认</button>
             <span class="note" id="errNote">—</span>
           </header>
+          <div class="err-overview" id="errOverview"></div>
+          <div class="err-filter">
+            <span class="chips" id="errLevels">
+              <button class="xs chip on" data-lv="all">全部</button>
+              <button class="xs chip" data-lv="bad">严重</button>
+              <button class="xs chip" data-lv="warn">警告</button>
+              <button class="xs chip" data-lv="info">提示</button>
+            </span>
+            <select id="errScope" aria-label="问题域">
+              <option value="">全部问题域</option>
+              <option value="账号">账号</option>
+              <option value="模型">模型</option>
+              <option value="请求">请求</option>
+              <option value="上游">上游</option>
+              <option value="任务">任务</option>
+              <option value="网关">网关</option>
+              <option value="其他">其他</option>
+            </select>
+            <input class="err-search" id="errSearch" placeholder="搜索账号 / 类型 / 模型 / 样本">
+            <label class="err-check"><input type="checkbox" id="errOnlyUnacked"> 只看未确认</label>
+          </div>
           <div class="tbl-wrap req-wrap">
-            <table class="acc req">
+            <table class="acc req errsum">
               <thead><tr>
-                <th>账号</th><th>类型</th><th>上游码</th><th>模型</th>
-                <th class="num">次数</th><th>最近</th><th>解除时刻</th><th>样本</th>
+                <th>级别</th><th>类型</th><th>问题域</th><th class="num">次数</th><th class="num">较上窗口</th>
+                <th>涉及</th><th>首次</th><th>最近</th><th>状态</th><th>分布</th><th>样本</th><th>操作</th>
               </tr></thead>
               <tbody id="errBody"></tbody>
             </table>
+          </div>
+          <div class="err-info" id="errInfoWrap" hidden>
+            <details id="errInfoBox">
+              <summary id="errInfoSummary">提示 / 正常事件</summary>
+              <div class="tbl-wrap req-wrap">
+                <table class="acc req errsum">
+                  <thead><tr>
+                    <th>类型</th><th>问题域</th><th class="num">次数</th><th>涉及</th>
+                    <th>最近</th><th>分布</th><th>样本</th><th>操作</th>
+                  </tr></thead>
+                  <tbody id="errInfoBody"></tbody>
+                </table>
+              </div>
+            </details>
           </div>
         </div>
       </div>
