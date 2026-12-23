@@ -63,7 +63,7 @@ func (e entry) has(uid string) bool {
 // Config 路由依赖；Available 返回"可用账号"（healthy 且未占满在途）的有序 uid 列表，
 // 由 pool.AvailableUIDs 提供。Store 可为 redisstore.Noop（纯内存）。
 type Config struct {
-	TTL        time.Duration
+	TTL time.Duration
 	// TTLFor 按模型返回粘性 TTL（如按模型缓存有效期自动调参）；nil 或返回 <=0
 	// 时回落 TTL。可在运行期经 SetTTLFor 热替换。
 	TTLFor     func(model string) time.Duration

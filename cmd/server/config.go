@@ -801,22 +801,22 @@ type Config struct {
 	} `json:"budget"`
 
 	// 解析后
-	SoftRateDur            time.Duration `json:"-"`
-	SoftRateMaxDur         time.Duration `json:"-"`
-	BreakerCooldownDur     time.Duration `json:"-"`
-	BreakerCooldownMaxD    time.Duration `json:"-"`
-	DegradeCooldownDur     time.Duration `json:"-"`
-	DegradeCooldownMaxD    time.Duration `json:"-"`
-	SessionTTL             time.Duration `json:"-"`
-	SessionGCInterval      time.Duration `json:"-"`
-	SessionAutoInterval    time.Duration `json:"-"`
-	SessionEvalInterval    time.Duration `json:"-"`
-	SessionSampleWindow    time.Duration `json:"-"`
+	SoftRateDur         time.Duration `json:"-"`
+	SoftRateMaxDur      time.Duration `json:"-"`
+	BreakerCooldownDur  time.Duration `json:"-"`
+	BreakerCooldownMaxD time.Duration `json:"-"`
+	DegradeCooldownDur  time.Duration `json:"-"`
+	DegradeCooldownMaxD time.Duration `json:"-"`
+	SessionTTL          time.Duration `json:"-"`
+	SessionGCInterval   time.Duration `json:"-"`
+	SessionAutoInterval time.Duration `json:"-"`
+	SessionEvalInterval time.Duration `json:"-"`
+	SessionSampleWindow time.Duration `json:"-"`
 	// SessionModelTTL 解析并归一化后的手动按模型 TTL（键 "cn:x"/"global:x"）。
-	SessionModelTTL map[string]time.Duration `json:"-"`
-	BalanceRefreshInterval time.Duration `json:"-"` // 0 = 不启动（enabled=false）
-	TaskSweepInterval      time.Duration `json:"-"` // 0 = 不启动（task_sweep_enabled=false）
-	ExpiringSoonDur        time.Duration `json:"-"`
+	SessionModelTTL        map[string]time.Duration `json:"-"`
+	BalanceRefreshInterval time.Duration            `json:"-"` // 0 = 不启动（enabled=false）
+	TaskSweepInterval      time.Duration            `json:"-"` // 0 = 不启动（task_sweep_enabled=false）
+	ExpiringSoonDur        time.Duration            `json:"-"`
 	// KeepaliveRefreshWindowDur 解析后的周期保活临期窗口；空回落 720h，<=0 报错。
 	KeepaliveRefreshWindowDur time.Duration `json:"-"`
 	// CostExploreIntervalDur 解析后的 costTier 探索窗口（issue #136）；0 = 关停。

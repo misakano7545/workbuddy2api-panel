@@ -644,8 +644,8 @@ func main() {
 		RedisMode:        redisMode,
 		StickyCount:      sessCount,
 		// 模型缓存时间统计快照（面板「配置」页展示）。
-		CacheStats: func() any { return cacheStats.Snapshot() },
-		RescueToday:      server.RescueToday,
+		CacheStats:  func() any { return cacheStats.Snapshot() },
+		RescueToday: server.RescueToday,
 		// 一键解除 11140 连坐暂停（gate 在 gateway Handler 里，面板只拿闭包）。
 		ReleaseRestriction: func() map[string]string {
 			if gw == nil {
