@@ -274,6 +274,14 @@ func (h *Handler) softCooldown() time.Duration {
 	return 600 * time.Second
 }
 
+// sessionTTL 返回当前会话粘性的有效期；粘性关闭时返回 0（归因按「无粘性」处理）。
+func (h *Handler) sessionTTL() time.Duration {
+	if h.cfg.Session == nil {
+		return 0
+	}
+	return h.cfg.Session.TTL()
+}
+
 // notFoundCooldown 上游 404 的固定短冷却时长。
 // 与 SoftCooldown 分流的原因：404 是上游**偶发**路径缺失，不是"本账号在限流"，
 // 若共用 soft_rate（600s 起 + 指数升级），一次偶发 404 会把好账号罚 10 分钟并逐次加倍。
@@ -3187,7 +3195,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 记在它名下，否则兜底模型的单价记到原模型上，选号会按错的单价挑号。
 			served := attemptModel(curModel, bareModel, peek.Model)
 			if st.hasCache {
-				cacheMissWarn.noteCacheTokens(served, st.promptTokens, int64(st.cacheHit), int64(st.cacheMiss))
+				cacheMissWarn.noteCacheTokens(served, st.promptTokens, int64(st.cacheHit), int64(st.cacheMiss),
+					acct.UID, logfmt.Label(acct.UID, acct.Nickname), bindKey, h.sessionTTL())
 			}
 			// 成本账本：末帧 usage 带 credit 与 token 总数时记录实测单价，
 			// 供下次选号把免费/便宜的号排在前面。
@@ -3460,7 +3469,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// recordAttempt 按本次观测填入）。
 		served := attemptModel(curModel, bareModel, peek.Model)
 		if st.hasCache {
-			cacheMissWarn.noteCacheTokens(served, st.promptTokens, int64(st.cacheHit), int64(st.cacheMiss))
+			cacheMissWarn.noteCacheTokens(served, st.promptTokens, int64(st.cacheHit), int64(st.cacheMiss),
+				acct.UID, logfmt.Label(acct.UID, acct.Nickname), bindKey, h.sessionTTL())
 		}
 		// 成本账本（非流式）：从聚合响应的 usage 取 credit 与 token 总数。
 		if hasCredit {

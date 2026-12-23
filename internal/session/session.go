@@ -450,6 +450,10 @@ func (r *Router) Count() int {
 	return len(r.entries)
 }
 
+// TTL 返回会话绑定的有效期（New 已把非正值兜底为 30m）。
+// 供缓存重算归因比较「同一会话两次请求的间隔」与粘性有效期。
+func (r *Router) TTL() time.Duration { return r.cfg.TTL }
+
 // gcOnce 清理 TTL 过期的绑定，并镜像删除。
 func (r *Router) gcOnce(now time.Time) int {
 	r.mu.Lock()
