@@ -1300,6 +1300,10 @@ function summarizeRealmCredits(accounts, nowMs) {
   const total = mk(), cn = mk(), global = mk();
   for (const s of (accounts || [])) {
     if (!s) continue;
+    // 已禁用账号不参与选号、不可消耗，overview 里 credits 也已按 0 返回；其到期桶
+    // 只是禁用前留下的冻结快照（余额刷新默认跳过禁用号），必须和下方到期提醒表
+    // renderExpirySnapshot 同口径排除，否则顶部会冒出「今日到期」的假告警。
+    if (s.disabled) continue;
     const bucket = s.realm === 'global' ? global : cn;
     const rem = Math.max(0, Number(s.credits) || 0);
     const tot = Number(s.credits_total);

@@ -1365,6 +1365,7 @@ func TestIndexHTMLConfigInputsUnique(t *testing.T) {
 }
 
 // TestAppJSRealmCreditsSummary 首页按国内版 / 国际版分别汇总当前可用积分与 7 日内到期总量，无到期时显示「7日内到期 0」。
+// 已禁用账号不可消耗、余额刷新跳过，其冻结到期桶不计入顶部汇总（与到期提醒表同口径）；暂停号仍计入。
 func TestAppJSRealmCreditsSummary(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -1421,6 +1422,20 @@ ctx.tile('glV', 'glM', 'glE', mixed.global);
 assert.equal(els.glV.textContent, '500');
 assert.equal(els.glE.textContent, '7日内到期 0');
 assert.equal(els.glE.className, 'rexp');
+
+// 已禁用账号（含冻结到期桶/余额/不限量标记）不进入顶部汇总；已暂停账号照常计入。
+const filtered = ctx.sum([
+  { realm: 'cn', credits: 100, credits_expiry_buckets: [{ date: '2026-12-06', remain: 10 }] },
+  { realm: 'cn', paused: true, credits: 50, credits_expiry_buckets: [{ date: '2026-12-06', remain: 5 }] },
+  { realm: 'cn', disabled: true, credits: 999, credits_total: -1, credits_expiry_buckets: [{ date: '2026-12-05', remain: 322 }] },
+], nowMs);
+assert.equal(filtered.cn.count, 2);
+assert.equal(filtered.cn.rem, 150);
+assert.equal(filtered.cn.unlimited, 0);
+assert.equal(filtered.cn.exp7, 15);
+assert.equal(filtered.cn.earliestDate, '2026-12-06');
+assert.equal(filtered.cn.earliestAmt, 15);
+assert.equal(filtered.total.exp7, 15);
 
 const empty = ctx.sum([], nowMs);
 assert.equal(ctx.fmt(empty.total, true), '0');
