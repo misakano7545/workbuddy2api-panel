@@ -11,11 +11,14 @@
 // 两条约束：
 //   - **经被描述的那个代理去查**：查询的意义就是「这个代理的出口是谁」，直连查到的永远是
 //     网关自己的 IP（每个节点都显示同一个地址），还把网关的真实 IP 报给了第三方；
-//   - **缺省关闭**（features.proxy_exit_lookup，热生效）：每个节点每 6 小时一次第三方请求，
-//     部署要自己决定。
+//   - 由 features.proxy_exit_lookup 控制（热生效，缺省开启）：每个节点每 6 小时一次
+//     第三方请求，不想让代理节点访问 ip-api 时显式写 false。
 //
 // 注意 ip-api 免费档只有明文 HTTP：请求经代理发出，代理运营方能看到、也能改这份回包。
-// 所以画像只作观测，不参与任何选号或冷却决策。
+// 画像是启发式的观测数据，不参与健康判定或冷却；只有用户显式选择「按地区自动分配」
+// 时才把国家/省级地区当作分池条件，查不到归属的节点归「未知地区」不参与分配。
+// 港澳台新按国家/地区级分组：ip-api 对这些地方的 regionName 会给出区/县/英文名，
+// 按省级拆会把同一个地区拆成多个组。
 package proxypool
 
 import (
@@ -31,7 +34,7 @@ import (
 // intelURL ip-api 一次查询同时给出退出 IP 与其归属（fields 只取要用的，省流量）。
 // var 而非 const：包内测试指向本地 httptest 服务，不碰外网。
 var intelURL = "http://ip-api.com/json/?lang=zh-CN" +
-	"&fields=status,message,query,country,countryCode,isp,org,as,hosting"
+	"&fields=status,message,query,country,countryCode,regionName,city,isp,org,as,hosting"
 
 // intelTTL 出口画像的缓存时长：出口 IP 不会天天换，但换机房/换节点是常事；太短会把
 // 每次健康探测都变成两次请求，太长则换出口后一直显示旧画像。
@@ -42,11 +45,78 @@ type ExitInfo struct {
 	IP          string `json:"ip,omitempty"`
 	Country     string `json:"country,omitempty"`
 	CountryCode string `json:"country_code,omitempty"`
+	// Region / City 省级地区与城市（ip-api 的 regionName / city），界面按「国家 + 地区」自动分组。
+	Region string `json:"region,omitempty"`
+	City   string `json:"city,omitempty"`
 	// Kind 地址类型：residential / datacenter；空 = 上游没给 hosting 标志。
 	Kind string    `json:"ip_type,omitempty"`
 	ISP  string    `json:"isp,omitempty"`
 	ASN  string    `json:"asn,omitempty"`
 	At   time.Time `json:"at,omitempty"`
+}
+
+// regionCountryLabel 这些地区面积小、ip-api 的省级字段实际是区/县或英文名，按国家级
+// 分组更稳定；同时把国家名统一成面板常用的写法。
+func regionCountryLabel(cc string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(cc)) {
+	case "HK":
+		return "香港", true
+	case "MO":
+		return "澳门", true
+	case "TW":
+		return "台湾", true
+	case "SG":
+		return "新加坡", true
+	default:
+		return "", false
+	}
+}
+
+// RegionKey 出口所属地区的分组键：国家码 + 省级地区。缺国家码时退回国家名，
+// 两者都没有时退回空串（前端归为「未知地区」，不参与按地区自动分配）。
+func (e ExitInfo) RegionKey() string {
+	cc := strings.ToUpper(strings.TrimSpace(e.CountryCode))
+	country := strings.TrimSpace(e.Country)
+	region := strings.TrimSpace(e.Region)
+	if _, ok := regionCountryLabel(cc); ok {
+		return cc
+	}
+	switch {
+	case cc != "" && region != "":
+		return cc + "|" + region
+	case cc != "":
+		return cc
+	case country != "" && region != "":
+		return country + "|" + region
+	case country != "":
+		return country
+	default:
+		return ""
+	}
+}
+
+// RegionLabel 地区显示名：「中国 广东」或「中国」；未知时为「未知地区」。
+func (e ExitInfo) RegionLabel() string {
+	cc := strings.ToUpper(strings.TrimSpace(e.CountryCode))
+	country := strings.TrimSpace(e.Country)
+	region := strings.TrimSpace(e.Region)
+	if label, ok := regionCountryLabel(cc); ok {
+		country = label
+		region = ""
+	}
+	parts := make([]string, 0, 2)
+	for _, s := range []string{country, region} {
+		if s = strings.TrimSpace(s); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if len(parts) == 0 {
+		if cc != "" {
+			return cc
+		}
+		return "未知地区"
+	}
+	return strings.Join(parts, " ")
 }
 
 // fresh 报告这份画像是否还在缓存期内。
@@ -64,6 +134,8 @@ func classifyExit(raw []byte, now time.Time) ExitInfo {
 		Query       string `json:"query"`
 		Country     string `json:"country"`
 		CountryCode string `json:"countryCode"`
+		RegionName  string `json:"regionName"`
+		City        string `json:"city"`
 		ISP         string `json:"isp"`
 		Org         string `json:"org"`
 		AS          string `json:"as"`
@@ -84,10 +156,17 @@ func classifyExit(raw []byte, now time.Time) ExitInfo {
 	if isp == "" {
 		isp = strings.TrimSpace(p.Org)
 	}
+	country := strings.TrimSpace(p.Country)
+	cc := strings.ToUpper(strings.TrimSpace(p.CountryCode))
+	if label, ok := regionCountryLabel(cc); ok {
+		country = label
+	}
 	return ExitInfo{
 		IP:          strings.TrimSpace(p.Query),
-		Country:     strings.TrimSpace(p.Country),
-		CountryCode: strings.ToUpper(strings.TrimSpace(p.CountryCode)),
+		Country:     country,
+		CountryCode: cc,
+		Region:      strings.TrimSpace(p.RegionName),
+		City:        strings.TrimSpace(p.City),
 		Kind:        kind,
 		ISP:         isp,
 		ASN:         strings.TrimSpace(p.AS),
@@ -130,7 +209,7 @@ func fetchExitInfo(ctx context.Context, tr http.RoundTripper) ExitInfo {
 
 // SetExitLookup 打开/关闭「健康探测时顺手查出口画像」（features.proxy_exit_lookup，热生效）。
 //
-// 默认关闭：它是一次真实的第三方出网请求，部署要自己决定；单元测试里的代理节点也不该因此打到外网。
+// 服务器配置缺省开启；单元测试里的代理节点不会因此打到外网（测试不打开该开关）。
 func (m *Manager) SetExitLookup(on bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

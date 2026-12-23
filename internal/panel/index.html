@@ -348,6 +348,8 @@ input[type=checkbox] { width: auto; accent-color: var(--accent); }
 .proxy-table .proxy-address { max-width: 260px; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
 .proxy-table .proxy-error { max-width: 230px; overflow-wrap: anywhere; color: var(--ink-2); font-size: 12px; }
 .proxy-table .proxy-name { max-width: 180px; overflow-wrap: anywhere; }
+.proxy-group-head td { background: var(--surface-2); padding-top: 9px; padding-bottom: 9px; border-top: 1px solid var(--line); }
+.proxy-group-head .note { margin-left: 8px; }
 .proxy-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 14px 18px 0; }
 @media (max-width: 700px) { .proxy-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 420px) { .proxy-fields { grid-template-columns: minmax(0, 1fr); } }
@@ -1672,6 +1674,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <header>
           <h3>代理池 <span class="hint">账号行可单独绑定；未绑定的走分区默认出口</span></h3>
           <span class="grow"></span>
+          <label class="note" style="display:flex;align-items:center;gap:6px">地区
+            <select id="proxyRegionFilter" aria-label="按地区筛选代理"></select>
+          </label>
           <button type="button" class="xs" id="proxyCheckAll"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>全部检测</button>
           <button type="button" class="xs primary" id="proxyAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>添加代理</button>
         </header>
@@ -1725,7 +1730,10 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <label>超时（秒）<input id="proxyTimeout" type="number" min="1" max="300" value="10"></label>
             <label>连续失败禁用次数<input id="proxyFailures" type="number" min="1" max="100" value="3"></label>
             <label>连续成功恢复次数<input id="proxySuccesses" type="number" min="1" max="100" value="2"></label>
+            <label>每代理绑号上限<input id="proxyMaxBindings" type="number" min="0" max="1000" value="0" title="0 = 不限；只约束按地区自动分配"></label>
+            <label>旧式自动绑定改绑（连续不可用分钟）<input id="proxyRebindMinutes" type="number" min="0" max="10080" value="0" title="0 = 关闭；固定地区绑定不受此项影响"></label>
           </div>
+          <div class="note" style="margin-bottom:12px">每代理绑号上限只约束按地区分配；设为 0 不限。「固定地区」绑定在节点被判不健康（连续失败达到阈值）后立即在本地区内换节点，同地区没有可用节点就保持原绑定，绝不跨地区；上面的分钟数只作用于旧式自动分配绑定（0 = 关闭）。手工指定的固定绑定不会自动改绑。</div>
           <button type="button" class="primary" id="proxyHealthSave">保存设置</button>
         </details>
       </div>
@@ -2942,6 +2950,14 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <label class="realm-opt"><input type="radio" name="addSite" value="workbuddy"> 国际版（Global）</label>
           </div>
           <div class="hint" style="font-size:12px;margin-top:2px">国际版登录后，网关自动完成注册地区、激活与试用额度领取，全程无需手动操作。（走 www.workbuddy.ai 桌面端口径）</div>
+          <div class="realm-row" style="padding-top:10px">
+            <label class="realm-opt" for="addProxy" style="cursor:default">出口：</label>
+            <select id="addProxy" aria-label="添加账号出口" style="width:auto;min-width:240px;max-width:100%;padding:4px 8px;font-size:12.5px">
+              <option value="auto">自动选择（随机可用代理）</option>
+              <option value="direct">直连</option>
+            </select>
+          </div>
+          <div class="hint" style="font-size:12px;margin-top:-4px;margin-bottom:8px">可手动指定出口 IP，或选择「固定地区」；添加后账号固定在该地区代理组，节点故障只在本地区内切换。选「自动」时从可用代理里随机挑一条。</div>
         </div>
         <div id="addLoad" class="state" hidden><span class="dots">正在获取授权链接</span></div>
         <div id="addReady" hidden>
@@ -2949,6 +2965,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <div class="url" id="addUrl"></div>
           <div class="qrbox" id="addQr" hidden></div>
           <div class="state" id="addPoll"><span class="dots">等待授权完成，自动检测中</span></div>
+          <div class="hint" id="addRoute" hidden style="font-size:12px"></div>
         </div>
         <div id="addDone" class="state ok" hidden></div>
         <div id="addErr" class="state err" hidden></div>

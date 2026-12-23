@@ -378,7 +378,8 @@ type Config struct {
 		LoginBindProxy bool `json:"login_bind_proxy"`
 
 		// ProxyExitLookup 代理健康探测时经该代理查一次出口画像（国家 / 住宅或机房 / ISP，
-		// proxypool/intel.go），缺省 false，热生效。每个节点每 6 小时一次第三方请求（ip-api 免费档仅明文 HTTP）。
+		// proxypool/intel.go），缺省 true，热生效。每个节点每 6 小时一次第三方请求（ip-api 免费档仅明文 HTTP）；
+		// 不想让代理节点访问第三方时显式写 false。
 		ProxyExitLookup bool `json:"proxy_exit_lookup"`
 		// SanitizeBrandScope 身份类规则（品牌词）作用域："identity" = 仅 system/developer（默认）；
 		// "all" = 所有消息角色（含 user / assistant / tool，会上游改写用户原文，慎用）。
@@ -1071,6 +1072,10 @@ func Default() *Config {
 	// 显式 false 回到「登录直连」，供出口不支持登录域名的部署（如只放行 workbuddy.cn
 	// 的线路登录 codebuddy.ai 站点会 503）按需关掉。
 	c.Features.LoginBindProxy = true
+	// 出口画像（代理池显示出口 IP / 国家 / 住宅或机房 / ISP）缺省开启：
+	// 健康探测成功后经该代理查一次，节点详情与下拉选项直接带出口信息。
+	// 显式 false 关闭第三方查询（ip-api），代理行只留空画像。
+	c.Features.ProxyExitLookup = true
 	// 3D 临时凭证自动签发缺省 true：打开 three_d_enabled 即开箱可用，无须手工收集
 	// ck_t_。显式 false 退回「只用手工凭证表」。
 	c.Features.ThreeDAutoToken = true

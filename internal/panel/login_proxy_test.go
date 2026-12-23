@@ -237,3 +237,119 @@ func TestLoginBindSwitchOff(t *testing.T) {
 		t.Fatalf("关闭后应返回零值路线（直连），got %+v", route)
 	}
 }
+
+// TestLoginExplicitNodeSelection 加号时可手动指定节点：登录三端点都走这条，
+// 落盘后写成该节点的固定绑定（而不是随机挑一条）。
+func TestLoginExplicitNodeSelection(t *testing.T) {
+	p, m, _, _ := newLoginProxyEnv(t)
+	second, secondHits := loginFakeProxy(t)
+	res, err := m.Import(second.URL)
+	if err != nil || len(res) != 1 || res[0].ID == "" {
+		t.Fatalf("import second proxy: %v %+v", err, res)
+	}
+	secondID := res[0].ID
+
+	rec := httptest.NewRecorder()
+	p.loginStart(rec, httptest.NewRequest("POST", "/panel/api/login/start",
+		strings.NewReader(`{"site":"cn","proxy":"`+secondID+`"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login/start code=%d body=%s", rec.Code, rec.Body)
+	}
+	if atomic.LoadInt32(secondHits) == 0 {
+		t.Fatal("手动指定的节点没有收到 auth/state 请求")
+	}
+	p.loginMu.Lock()
+	sess := p.logins["st-proxy"]
+	p.loginMu.Unlock()
+	if sess.proxyID != secondID {
+		t.Fatalf("会话出口 proxyID=%q want %q", sess.proxyID, secondID)
+	}
+
+	rec = httptest.NewRecorder()
+	p.loginPoll(rec, httptest.NewRequest("GET", "/panel/api/login/poll?state=st-proxy", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"done":true`) {
+		t.Fatalf("login/poll code=%d body=%s", rec.Code, rec.Body)
+	}
+	b, bound := m.Snapshot().Bindings["uid-proxy-1"]
+	if !bound || b.Mode != "fixed" || b.ProxyID != secondID {
+		t.Fatalf("账号应固定在手动选择的节点 %s，got %+v", secondID, b)
+	}
+}
+
+// TestLoginExplicitDirectBindsDirect 加号时选「直连」：登录不经任何代理，
+// 落盘后写 direct 绑定（压过 realm 默认与随机池，不会事后被改道）。
+func TestLoginExplicitDirectBindsDirect(t *testing.T) {
+	p, m, _, hits := newLoginProxyEnv(t)
+	rec := httptest.NewRecorder()
+	p.loginStart(rec, httptest.NewRequest("POST", "/panel/api/login/start",
+		strings.NewReader(`{"site":"cn","proxy":"direct"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login/start code=%d body=%s", rec.Code, rec.Body)
+	}
+	var started map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatalf("bad json: %v (%s)", err, rec.Body)
+	}
+	if label, _ := started["proxy"].(string); label != "直连" {
+		t.Fatalf("显式直连回显应为 直连，got %q", label)
+	}
+	if got := atomic.LoadInt32(hits); got != 0 {
+		t.Fatalf("显式直连不该经代理，代理收到 %d 次请求", got)
+	}
+	p.loginMu.Lock()
+	sess := p.logins["st-proxy"]
+	p.loginMu.Unlock()
+	if sess.proxyID != "" || !sess.proxyDirect {
+		t.Fatalf("会话应记为显式直连，got proxyID=%q direct=%v", sess.proxyID, sess.proxyDirect)
+	}
+	rec = httptest.NewRecorder()
+	p.loginPoll(rec, httptest.NewRequest("GET", "/panel/api/login/poll?state=st-proxy", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"done":true`) {
+		t.Fatalf("login/poll code=%d body=%s", rec.Code, rec.Body)
+	}
+	if got := atomic.LoadInt32(hits); got != 0 {
+		t.Fatalf("显式直连的登录轮询也不该经代理，代理收到 %d 次请求", got)
+	}
+	b, bound := m.Snapshot().Bindings["uid-proxy-1"]
+	if !bound || b.Mode != "direct" {
+		t.Fatalf("账号应写成 direct 绑定，got %+v (bound=%v)", b, bound)
+	}
+}
+
+// TestLoginStartRejectsUnknownProxy 手动指定不存在的节点应在发起登录前 400，
+// 不能悄悄退回随机/直连。
+func TestLoginStartRejectsUnknownProxy(t *testing.T) {
+	p, _, _, _ := newLoginProxyEnv(t)
+	rec := httptest.NewRecorder()
+	p.loginStart(rec, httptest.NewRequest("POST", "/panel/api/login/start",
+		strings.NewReader(`{"site":"cn","proxy":"missing-node"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("未知节点应 400，got %d body=%s", rec.Code, rec.Body)
+	}
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
+	if len(p.logins) != 0 {
+		t.Fatalf("校验失败不应留下登录会话: %+v", p.logins)
+	}
+}
+
+// TestBindLoginProxyRegion 登录时选了固定地区，落盘必须是 region 绑定，
+// 不能退化成只钉当前节点的 fixed 绑定。
+func TestBindLoginProxyRegion(t *testing.T) {
+	m, err := proxypool.New(filepath.Join(t.TempDir(), "proxy-pool.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	res, err := m.Import("http://127.0.0.1:9")
+	if err != nil || len(res) != 1 || res[0].ID == "" {
+		t.Fatalf("import: %v %+v", err, res)
+	}
+	if err := bindLoginProxy(m, "u1", res[0].ID, true, "CN|广东"); err != nil {
+		t.Fatal(err)
+	}
+	b := m.Snapshot().Bindings["u1"]
+	if b.Mode != "region" || b.Region != "CN|广东" || b.ProxyID != res[0].ID || !b.Auto {
+		t.Fatalf("登录固定地区绑定不正确: %+v", b)
+	}
+}
