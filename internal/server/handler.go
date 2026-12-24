@@ -1272,22 +1272,25 @@ func (h *Handler) paidVariantEntries() []map[string]any {
 }
 
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。
-// 缓存/失败回落封在 upstream.FetchGlobalModels（内部 1h + 5min 负缓存）。
+// 缓存/失败回落/多号顺延封在 upstream.FetchGlobalModelsAny（内部 1h + 5min 负缓存，
+// 首号失败顺延下一个号，最多 upstream.CatalogProbeAccounts 个）。
 // 本方法只负责"何时探测"：池中无 global 账号 → 空名单 + nil 账号（零上游调用）。
 // 返回的 acct 供调用方在同一账号上取富 ModelInfo（FetchGlobalModelInfos 与
 // FetchGlobalModels 共享缓存，不会触发第二次上游探测）。
 // GlobalEnabled=false 时 modelList 已不进入本分支（逃生门在调用方 gate）。
 func (h *Handler) fetchGlobalModels() ([]string, *auth.Auth) {
-	acct := h.cfg.Pool.PickExcludingForRealm(nil, "", "global")
-	if acct == nil {
+	accts := h.cfg.Pool.RealmAuths("global", upstream.CatalogProbeAccounts)
+	if len(accts) == 0 {
 		return nil, nil
 	}
-	return h.cfg.Upstream.FetchGlobalModels(acct), acct
+	names, used := h.cfg.Upstream.FetchGlobalModelsAny(accts)
+	return names, used
 }
 
-// fetchDynamicModels 从第一个可用 CN 账号拉模型列表（含 contextWindow/maxTokens），
-// 缓存 10min。
-// 选号与 /panel/api/models 完全同口径（AvailableUIDsForRealm("cn") 首个 + AuthByUID），
+// fetchDynamicModels 从可用 CN 账号拉模型列表（含 contextWindow/maxTokens），
+// 缓存 10min。首号探测失败顺延下一个号（最多 upstream.CatalogProbeAccounts 个），
+// 全失败才进负缓存。
+// 选号与 /panel/api/models 完全同口径（AvailableUIDsForRealm("cn") 顺延 + AuthByUID），
 // 而非 Pool.Pick()：Pick 无 realm 过滤，混合池里可能选中 global 号去打 CN 端点，
 // 表现为偶发失败/面板与 /v1/models 两套目录（PR #38 报告并给出的选号修复）。
 // 缓存 + 5min 负缓存按既有语义**保留**（#38 原案整体删除缓存被拒）：公开端点逐请求
@@ -1309,15 +1312,11 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	}
 	dynamicModelsCache.RUnlock()
 
-	uids := h.cfg.Pool.AvailableUIDsForRealm("cn")
-	if len(uids) == 0 {
+	accts := h.cfg.Pool.RealmAuths("cn", upstream.CatalogProbeAccounts)
+	if len(accts) == 0 {
 		return nil
 	}
-	acct := h.cfg.Pool.AuthByUID(uids[0])
-	if acct == nil {
-		return nil
-	}
-	infos, err := h.cfg.Upstream.FetchModels(acct)
+	infos, _, err := h.cfg.Upstream.FetchModelsFirstOK(accts)
 	if err != nil || len(infos) == 0 {
 		// 拉取失败只进负缓存（5min lastFail），不 NoteError：NoteError 喂的是 chat
 		// 熔断器，models 端点偶发 5xx 跨界惩罚 chat 通道健康的账号；

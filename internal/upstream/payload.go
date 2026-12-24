@@ -164,6 +164,7 @@ func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][
 	normalizeToolChoice(obj)
 	normalizeToolPatterns(obj)
 	normalizeRoles(obj)
+	normalizeMessageContent(obj)
 	normalizeImageURL(obj)
 	normalizeStop(obj)
 	dropReasoningContentParts(obj)
@@ -512,6 +513,34 @@ func normalizeRoles(obj map[string]any) {
 		if strings.EqualFold(strings.TrimSpace(role), "developer") {
 			msg["role"] = "system"
 			log.Printf("role normalized developer->system idx=%d", i)
+		}
+	}
+}
+
+// normalizeMessageContent 把「无内容」的 messages[].content 归一为空串。
+//
+// 上游只认 content:"" 这一种「无内容」写法：JSON null、缺字段、空数组 [] 一律
+// 400 code=4001 param is invalid（生态同型缺陷 TraeWorkAssistant#299 实测矩阵），
+// 且报错看着像「模型坏了」——换号重试无效，客户端重放同一段历史永远 400。
+// 带 tool_calls 的 assistant 本可省 content（上游放行），但补 "" 同样 200，不分角色。
+// 非空数组（多模态 parts）、字符串与其他形态原样；messages 整体为空不在此兜。
+func normalizeMessageContent(obj map[string]any) {
+	msgs, ok := obj["messages"].([]any)
+	if !ok {
+		return
+	}
+	for _, rawMsg := range msgs {
+		msg, ok := rawMsg.(map[string]any)
+		if !ok {
+			continue
+		}
+		c, has := msg["content"]
+		if !has || c == nil {
+			msg["content"] = ""
+			continue
+		}
+		if parts, ok := c.([]any); ok && len(parts) == 0 {
+			msg["content"] = ""
 		}
 	}
 }

@@ -957,27 +957,23 @@ func warmModelRates(ctx context.Context, up *upstream.Client, p *pool.Pool) {
 	if ctx.Err() != nil {
 		return
 	}
-	// CN：有可用 CN 账号才拉（与面板 models 同口径，避免无谓上游调用）。
-	if uids := p.AvailableUIDsForRealm("cn"); len(uids) > 0 {
-		if a := p.AuthByUID(uids[0]); a != nil {
-			if _, err := up.FetchModels(a); err != nil {
-				log.Printf("WARN: [upstream] warm model rates (cn): %v", err)
-			} else {
-				log.Printf("[upstream] warm model rates: cn ok")
-			}
+	// CN：有可用 CN 账号才拉（与面板 models 同口径，避免无谓上游调用；首号失败顺延）。
+	if accts := p.RealmAuths("cn", upstream.CatalogProbeAccounts); len(accts) > 0 {
+		if _, _, err := up.FetchModelsFirstOK(accts); err != nil {
+			log.Printf("WARN: [upstream] warm model rates (cn): %v", err)
+		} else {
+			log.Printf("[upstream] warm model rates: cn ok")
 		}
 	}
 	// global：独立目录端点（workbuddy.ai），倍率按 "global" 域键存储。
 	if up.GlobalEnabled && ctx.Err() == nil {
-		if uids := p.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if a := p.AuthByUID(uids[0]); a != nil {
-				// FetchGlobalModelInfos 无错误返回（内部负缓存自行节流），
-				// 仅按结果条数判断是否拿到目录。
-				if infos := up.FetchGlobalModelInfos(a); len(infos) == 0 {
-					log.Printf("WARN: [upstream] warm model rates (global): empty model list")
-				} else {
-					log.Printf("[upstream] warm model rates: global ok (%d models)", len(infos))
-				}
+		if accts := p.RealmAuths("global", upstream.CatalogProbeAccounts); len(accts) > 0 {
+			// FetchGlobalModelInfosAny 无错误返回（内部负缓存自行节流），
+			// 仅按结果条数判断是否拿到目录。
+			if infos, _ := up.FetchGlobalModelInfosAny(accts); len(infos) == 0 {
+				log.Printf("WARN: [upstream] warm model rates (global): empty model list")
+			} else {
+				log.Printf("[upstream] warm model rates: global ok (%d models)", len(infos))
 			}
 		}
 	}

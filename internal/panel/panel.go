@@ -1024,18 +1024,17 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// CN 域：有可用 CN 账号才查（此前无条件 Pool.Pick()+FetchModels——选中 global
-	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。
+	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。首号探测
+	// 失败顺延下一个号（最多 upstream.CatalogProbeAccounts 个），不是只认 uids[0]。
 	var cnAcct, globalAcct *auth.Auth // 供下方模型繁忙度复用同一批账号
-	if uids := p.cfg.Pool.AvailableUIDsForRealm("cn"); len(uids) > 0 {
-		if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-			cnAcct = acct
-			infos, err := p.cfg.Upstream.FetchModels(acct)
-			if err != nil {
-				catalogErrs = append(catalogErrs, "cn: "+err.Error())
-			} else {
-				for _, mi := range infos {
-					out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
-				}
+	if accts := p.cfg.Pool.RealmAuths("cn", upstream.CatalogProbeAccounts); len(accts) > 0 {
+		infos, used, err := p.cfg.Upstream.FetchModelsFirstOK(accts)
+		cnAcct = used
+		if err != nil {
+			catalogErrs = append(catalogErrs, "cn: "+err.Error())
+		} else {
+			for _, mi := range infos {
+				out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
 			}
 		}
 	}
@@ -1043,17 +1042,15 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	// global 域：路由开关开且有可用 global 账号才查（独立目录端点，FetchGlobalModelInfos；
 	// Upstream.GlobalEnabled 是探测侧同一道闸，与 main 装配的 config global.enabled 一致）。
 	if p.cfg.Upstream.GlobalEnabled {
-		if uids := p.cfg.Pool.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-				globalAcct = acct
-				infos := p.cfg.Upstream.FetchGlobalModelInfos(acct)
-				if len(infos) == 0 {
-					catalogErrs = append(catalogErrs, "global: 上游未返回可用模型")
-				} else {
-					efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
-					for _, mi := range infos {
-						out = append(out, panelModelEntry("global", mi, efforts[mi.ID], defaults[mi.ID], p.cfg.Upstream.HTTP))
-					}
+		if accts := p.cfg.Pool.RealmAuths("global", upstream.CatalogProbeAccounts); len(accts) > 0 {
+			infos, used := p.cfg.Upstream.FetchGlobalModelInfosAny(accts)
+			globalAcct = used
+			if len(infos) == 0 {
+				catalogErrs = append(catalogErrs, "global: 上游未返回可用模型")
+			} else {
+				efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
+				for _, mi := range infos {
+					out = append(out, panelModelEntry("global", mi, efforts[mi.ID], defaults[mi.ID], p.cfg.Upstream.HTTP))
 				}
 			}
 		}
