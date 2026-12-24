@@ -77,7 +77,6 @@ upstream:
     - orangeboyChen/codebuddy2api
     - Zhengyuuuui/workbuddy2api
     - cty1735/wb-proxy
-    - changexbc/workbuddy-switch
     - 88lin/workbuddy-auto-signin
     - baiyea/workbuddy2api-ui
     - L0NE-6/WorkBuddy-Daily
@@ -115,6 +114,41 @@ upstream:
     - HonorC05/workbuddy-auto-checkin
     # 多账号签到桌面端（Tauri）：积分趋势与账号切换的交互参考
     - onlyveyou/wb-checkin
+    # 原 changexbc/workbuddy-switch 已 404，改收活跃 fork（Tauri+Rust：切号/池轮转/签到监控）
+    - cv-superding/WorkBuddy-Switch2api
+    # 七平台（WorkBuddy/Trae/Qoder/MiniMax/豆包/CodeArts）统一网关 + 面板（Go），
+    # 签到保活与成长任务一站式，面板信息架构可对照
+    - xu20060420fan-cell/workbuddy2api-trae-qoder-minimax-panel
+    # UA/头族/设备指纹对齐 WorkBuddy Desktop 5.9.2 的网关 + DSH 原生面板（Go）
+    - functy23/dsh-workbuddy-panel
+    # hub 的 Go 原生网关版：同作者第二实现，可与 Python 版对照路由/刷新差异
+    - niyouqianma/workbuddy2api-hub-go
+    # hub 社区接管分支（合并社区 PR #813-#819，v2.0.1）
+    - M-strange/workbuddy2api-hub
+    # 账号管理 + 自动签到 + 找免费模型 + token 反代（JS 面板）
+    - walter-io/workbuddy-console
+    # 面板 Muse 版：液态玻璃 UI、12 板块、接口直连刷新（前端交互对照）
+    - githubdulong/WorkBuddy-Panel-Muse
+    # workbuddy2api-panel 的 iOS 原生客户端（SwiftUI）：面板 API 契约的下游消费者
+    - chenyynx/wb2api-ios
+    # 多账号切换 + 用量统计 + 积分到期/限额提醒（Rust 桌面端），到期提醒口径可对照
+    - magicapple123/workbuddy-shift
+    # 多平台切号 + 零积分换号 + 用量图表 + 本地 OpenAI/Anthropic API（JS）
+    - koi128bit/WorkBuddy-Switch
+    # 账号变本地 OpenAI/Anthropic 入口（Rust），单文件形态对照
+    - Hyact/workbuddy-switch-plus
+    # 每账号一条路由 + 网关 11-128 渠道校验的自动绕行方案（JS 插件）
+    - LIUFelix2004/dsh-workbuddy
+    # DSH 插件：按账号导入 WorkBuddy、多账号轮转（中文用户主力插件之一）
+    - Axiaohungry/dsh-llm-workbuddy
+    # DSH 插件：WorkBuddy 5.13.x 桌面端头 + Turing X-Device-Token 说明最细（PR #64）
+    - dsh-plugin-lab/dsh-workbuddy-bridge
+    # 自带 OAuth 设备码登录（不依赖桌面 App），多账号轮转与失败冷却
+    - molly-ovo/dsh-workbuddy-oauth
+    # Cloudflare Worker 版多平台签到：每账号剩余积分/到期与收益趋势
+    - king78big/workbuddy-checkin-live
+    # 桌面端登录态解密（AES-256-GCM）与自动签到（Python），加密形态可对照
+    - FXmonkey/workbuddy_auto_checkin
 
   # 每片 4 个仓串行：串行是硬要求（免费档 10 RPM 共享一个池），
   # 放大每片只为少付 setup 开销（每片一次 pip install ≈2 分钟）
