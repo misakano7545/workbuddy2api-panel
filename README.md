@@ -62,6 +62,8 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 
 ## 合作伙伴
 
+如果本项目对你有帮助，可以通过 [爱发电](https://afdian.com/a/Misaka-blog) 赞助维护。
+
 <a href="https://www.ipwo.net/?ref=githubworkbuddy2apipanel"><img width="5120" height="601" alt="30f235b8d74c22bdf31db956230949a6" src="https://github.com/user-attachments/assets/e74e1c0a-d60f-46df-ae2f-84cbfb796db2" /></a>
 
 IPWO 住宅代理：为全球 API 连接提供灵活的网络支持。
