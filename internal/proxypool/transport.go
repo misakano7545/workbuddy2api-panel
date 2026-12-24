@@ -113,6 +113,28 @@ func (m *Manager) transportLocked(n node, poolKey string) (*http.Transport, erro
 			}
 			return handshake(ctx, raw, addr)
 		}
+	} else if u.Scheme == "warp" {
+		tnet, err := m.warpNetLocked(n, u)
+		if err != nil {
+			return nil, err
+		}
+		// WARP 只下发 IPv4 地址：统一 tcp4（域名交给 netstack 内的 1.1.1.1 解析）。
+		dial := func(ctx context.Context, _, address string) (net.Conn, error) {
+			if m.dialer.Timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, m.dialer.Timeout)
+				defer cancel()
+			}
+			return tnet.DialContext(ctx, "tcp4", address)
+		}
+		tr.DialContext = dial
+		tr.DialTLSContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			raw, err := dial(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return handshake(ctx, raw, addr) // 在隧道上用自己的 TLS 指纹握手（SetTLSOver）
+		}
 	} else {
 		var auth *proxy.Auth
 		if u.User != nil {

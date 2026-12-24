@@ -184,11 +184,13 @@ type Manager struct {
 	checking   map[string]bool
 	requested  map[string]bool
 	transports map[string]*http.Transport
-	base       *http.Transport
-	dialer     *net.Dialer
-	tlsOver    TLSOverFunc // 经代理的 HTTPS 用它在隧道上握手（SetTLSOver）；nil = net/http 原生握手
-	closed     bool
-	wake       chan struct{}
+	// warps 每节点一份 WARP 隧道（见 warp.go），惰性创建，reset/Close 时关设备。
+	warps   map[string]*warpTunnel
+	base    *http.Transport
+	dialer  *net.Dialer
+	tlsOver TLSOverFunc // 经代理的 HTTPS 用它在隧道上握手（SetTLSOver）；nil = net/http 原生握手
+	closed  bool
+	wake    chan struct{}
 	// Shared by periodic and manual probes, including concurrent HTTP handlers.
 	slots chan struct{}
 	// exit 每个节点的出口画像（ip / 国家 / 住宅或机房 / ISP），见 intel.go。
@@ -215,7 +217,7 @@ func New(path string, base *http.Transport, dialer *net.Dialer) (*Manager, error
 		path: path, base: base.Clone(), dialer: dialer,
 		data:   disk{Nodes: []node{}, Bindings: map[string]Binding{}, Realms: map[string]Binding{}, Settings: DefaultSettings()},
 		health: map[string]health{}, generation: map[string]uint64{}, checking: map[string]bool{}, requested: map[string]bool{},
-		transports: map[string]*http.Transport{}, wake: make(chan struct{}, 1), slots: make(chan struct{}, 8),
+		transports: map[string]*http.Transport{}, warps: map[string]*warpTunnel{}, wake: make(chan struct{}, 1), slots: make(chan struct{}, 8),
 		exit: map[string]ExitInfo{}, firstProbe: make(chan struct{}),
 	}
 	if path != "" {
@@ -267,10 +269,10 @@ func parseURL(raw string) (*url.URL, error) {
 		return nil, errors.New("invalid proxy URL")
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
-	defaultPort := map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}[u.Scheme]
+	defaultPort := map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080", "warp": warpEndpointPort}[u.Scheme]
 	if defaultPort == "" || u.Hostname() == "" || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		(u.Path != "" && u.Path != "/") || (u.User != nil && u.User.Username() == "") {
-		return nil, errors.New("proxy URL requires http/https/socks5/socks5h, host and optional credentials; paths and queries are unsupported")
+		return nil, errors.New("proxy URL requires http/https/socks5/socks5h/warp, host and optional credentials; paths and queries are unsupported")
 	}
 	port := u.Port()
 	if port == "" {
@@ -282,6 +284,11 @@ func parseURL(raw string) (*url.URL, error) {
 	}
 	u.Host = net.JoinHostPort(strings.ToLower(u.Hostname()), strconv.Itoa(n))
 	u.Path, u.RawPath = "", ""
+	if u.Scheme == "warp" {
+		if err := validateWarpUser(u); err != nil {
+			return nil, err
+		}
+	}
 	return u, nil
 }
 
@@ -504,6 +511,10 @@ func (m *Manager) resetLocked(id string) {
 			tr.CloseIdleConnections()
 			delete(m.transports, k)
 		}
+	}
+	if t := m.warps[id]; t != nil {
+		t.close()
+		delete(m.warps, id)
 	}
 }
 
@@ -776,5 +787,9 @@ func (m *Manager) Close() {
 	m.closed = true
 	for _, tr := range m.transports {
 		tr.CloseIdleConnections()
+	}
+	for id, t := range m.warps {
+		t.close()
+		delete(m.warps, id)
 	}
 }

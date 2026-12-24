@@ -7799,6 +7799,16 @@ $('proxyAdd').onclick = () => {
   $('proxyImportPanel').open = true;
   $('proxyLines').focus();
 };
+if ($('proxyAddWarp')) $('proxyAddWarp').onclick = async () => {
+  const button = $('proxyAddWarp');
+  button.disabled = true;
+  try {
+    await api('proxies/warp', { method: 'POST' });
+    toast('已注册并添加 WARP 节点，正在探测');
+    await loadProxies();
+  } catch (e) { toast('添加 WARP 失败：' + e.message, 'err'); }
+  finally { button.disabled = false; }
+};
 if ($('proxyRegionFilter')) $('proxyRegionFilter').onchange = ev => {
   proxyRegion = ev.target.value;
   proxyPage = 1;

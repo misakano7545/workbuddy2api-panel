@@ -19,6 +19,7 @@ func (p *Panel) proxySnapshot() any {
 func (p *Panel) proxyRoutes() {
 	p.mux.HandleFunc("GET /panel/api/proxies", p.proxies)
 	p.mux.HandleFunc("POST /panel/api/proxies", p.proxyImport)
+	p.mux.HandleFunc("POST /panel/api/proxies/warp", p.proxyAddWarp)
 	p.mux.HandleFunc("PATCH /panel/api/proxies/{id}", p.proxyUpdate)
 	p.mux.HandleFunc("DELETE /panel/api/proxies/{id}", p.proxyDelete)
 	p.mux.HandleFunc("POST /panel/api/proxies/check", p.proxyCheck)
@@ -83,6 +84,19 @@ func (p *Panel) proxyImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results})
+}
+
+// proxyAddWarp 注册一个 Cloudflare WARP 匿名设备并加进代理池（见 proxypool/warp.go）。
+func (p *Panel) proxyAddWarp(w http.ResponseWriter, r *http.Request) {
+	if !p.proxyReady(w) {
+		return
+	}
+	id, err := p.cfg.ProxyPool.AddWarp(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "register WARP failed: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
 func (p *Panel) proxyUpdate(w http.ResponseWriter, r *http.Request) {
