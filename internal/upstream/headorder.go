@@ -6,10 +6,15 @@
 //
 // 依据（真机夹具，逐字节原文）：
 //
-//	testdata/official_chat_head.txt        46 头，chat 链
-//	testdata/official_report_cn_head.txt   14 头，/v2/report（CN 5.11.3 含 X-Client-*）
-//	testdata/official_chat_busy_head.txt   11 头，/v2/chat/busy
-//	testdata/official_v3config_head.txt    13 头，/v3/config（CN 5.13.1 含 X-Requested-With）
+//	testdata/official_chat_head.txt        47 头，chat 链（CN 5.13.2）
+//	testdata/official_gl_chat_head.txt     47 头，chat 链（GL 5.13.4，同序）
+//	testdata/official_report_cn_head.txt   15 头，/v2/report（CN 5.13.2）
+//	testdata/official_gl_report_head.txt   15 头，/v2/report（GL 5.13.4，同序）
+//	testdata/official_chat_busy_head.txt   15 头，/v2/chat/busy（CN 5.13.2）
+//	testdata/official_gl_chat_busy_head.txt 15 头，/v2/chat/busy（GL 5.13.4，同序）
+//	testdata/official_refresh_cn_head.txt  17 头，/v2/plugin/auth/token/refresh（CN 5.13.2）
+//	testdata/official_gl_refresh_head.txt  17 头，/v2/plugin/auth/token/refresh（GL 5.13.4，同序）
+//	testdata/official_v3config_head.txt    14 头，/v3/config（CN 5.13.2）
 //
 // 顺序表按**路径**分族：官方不同链路由不同代码构造头对象，顺序本就不通用，
 // 拿 chat 的顺序套 report 反而更假。表里没有的路径保持 Go 原生排序——不做
@@ -27,9 +32,9 @@ import (
 // 自己追加的，重排时一并纳入，位置按真机。
 var officialHeadOrder = map[string][]string{
 	"/v2/chat/completions": {
+		// 2026-12-25 CN 5.13.2 真机抓包（main + auxiliary 两条，顺序逐头一致）。
 		"Accept",
 		"Content-Type",
-		"X-Requested-With",
 		"x-stainless-arch",
 		"x-stainless-lang",
 		"x-stainless-os",
@@ -38,26 +43,30 @@ var officialHeadOrder = map[string][]string{
 		"x-stainless-runtime",
 		"x-stainless-runtime-version",
 		"X-Conversation-ID",
-		"X-Agent-Purpose",
-		"X-IDE-Type",
-		"X-IDE-Name",
-		"X-IDE-Version",
 		"X-Agent-Intent",
 		"X-Agent-Runtime",
-		// 5.11.3 起按 origin 注入的三头（issue #257），抓包位置紧跟在
-		// X-Agent-Runtime 之后、X-Private-Data 之前。
 		"X-Client-Version",
 		"X-Client-Platform",
 		"X-Client-Product",
 		"X-Private-Data",
-		"acp-connection-id",
-		"x-codebuddy-request",
+		"X-IDE-Name",
+		"X-IDE-Type",
+		"X-IDE-Version",
+		"X-Domain",
+		"Authorization",
+		"X-User-Id",
+		"X-Auth-Method",
+		"X-Userinfo",
+		"X-Device-Token",
 		"X-Request-ID",
 		"X-Conversation-Message-ID",
 		"X-Conversation-Request-ID",
 		"X-Root-Request-ID",
 		"X-Agent-Type",
+		"X-Agent-Core",
+		"X-Feature-Module",
 		"baggage",
+		"X-Agent-Purpose",
 		"Content-Encoding",
 		"traceparent",
 		"b3",
@@ -68,23 +77,23 @@ var officialHeadOrder = map[string][]string{
 		"X-Trace-ID",
 		"X-Product",
 		"User-Agent",
-		"Authorization",
-		"X-User-Id",
-		"X-Domain",
 		"Content-Length",
 		"Accept-Encoding",
 		"Host",
 		"Connection",
 	},
 	"/v2/report": {
+		// 2026-12-25 CN 5.13.2 / GL 5.13.4 真机抓包主形态（CN 7/11、GL 7/10 条；
+		// 另有两种少数形态：渲染器侧顺序、以及未登录上报无 Authorization/X-User-Id）。
 		"Accept",
 		"Content-Type",
 		"X-Request-ID",
+		"X-Device-Token",
 		"X-Client-Version",
 		"X-Client-Platform",
 		"X-Client-Product",
-		"X-Product",
 		"User-Agent",
+		"X-Product",
 		"Authorization",
 		"X-User-Id",
 		"X-Domain",
@@ -94,13 +103,15 @@ var officialHeadOrder = map[string][]string{
 		"Connection",
 	},
 	"/v2/chat/busy": {
+		// 2026-12-25 CN 5.13.2 19/19、GL 5.13.4 72/72 条同序。
 		"Accept",
 		"Content-Type",
-		"User-Agent",
 		"X-Request-ID",
+		"X-Device-Token",
 		"X-Client-Version",
 		"X-Client-Platform",
 		"X-Client-Product",
+		"User-Agent",
 		"X-Product",
 		"Authorization",
 		"X-User-Id",
@@ -116,6 +127,7 @@ var officialHeadOrder = map[string][]string{
 		"X-Requested-With",
 		"Connection",
 		"X-Request-ID",
+		"X-Device-Token",
 		"X-Client-Version",
 		"X-Client-Platform",
 		"X-Client-Product",
@@ -123,6 +135,26 @@ var officialHeadOrder = map[string][]string{
 		"X-User-Id",
 		"X-Domain",
 		"Host",
+	},
+	"/v2/plugin/auth/token/refresh": {
+		// 2026-12-25 CN 5.13.2 2/2、GL 5.13.4 2/2 条同序。
+		"Accept",
+		"Content-Type",
+		"X-Domain",
+		"X-Refresh-Token",
+		"X-Auth-Refresh-Source",
+		"X-Request-ID",
+		"X-Device-Token",
+		"X-Client-Version",
+		"X-Client-Platform",
+		"X-Client-Product",
+		"User-Agent",
+		"X-Product",
+		"Authorization",
+		"X-User-Id",
+		"Content-Length",
+		"Host",
+		"Connection",
 	},
 }
 

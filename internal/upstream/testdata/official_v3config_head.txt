@@ -1,14 +1,15 @@
 GET /v3/config HTTP/1.1
 Accept: application/json, text/plain, */*
-Authorization: Bearer ***
+Authorization: Bearer <REDACTED>
 X-Product: SaaS
 X-Requested-With: XMLHttpRequest
 Connection: close
-X-Request-ID: 00000000000000000000000000000001
-X-Client-Version: 5.13.1
+X-Request-ID: 0dbf5c284321c6c63e1f11ec885f0336
+X-Device-Token: v3:<REDACTED>
+X-Client-Version: 5.13.2
 X-Client-Platform: windows
 X-Client-Product: WorkBuddy
-User-Agent: WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
+User-Agent: WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0
 X-User-Id: 00000000-0000-4000-8000-000000000002
 X-Domain: www.workbuddy.cn
 Host: www.workbuddy.cn

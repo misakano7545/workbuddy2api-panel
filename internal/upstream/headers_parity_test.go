@@ -50,7 +50,8 @@ func TestDerivedConversationIDsAreV7(t *testing.T) {
 	second := httptest.NewRequest(http.MethodPost, "https://example.invalid/v2/chat/completions", nil)
 	c.ChatHeaders(second, a, "", meta)
 
-	for _, h := range []string{"X-Conversation-ID", "acp-connection-id"} {
+	// 5.13.x 起 chat 不再发 acp-connection-id，只剩 X-Conversation-ID 需要钉 v7。
+	for _, h := range []string{"X-Conversation-ID"} {
 		got := first.Header.Get(h)
 		if !uuidV7Re.MatchString(got) {
 			t.Errorf("%s=%q 不是 UUIDv7（派生分支也必须 48bit 时间位 + ver 7）", h, got)
@@ -58,9 +59,6 @@ func TestDerivedConversationIDsAreV7(t *testing.T) {
 		if again := second.Header.Get(h); again != got {
 			t.Errorf("%s 跨请求不稳定：%q vs %q（同账号同会话必须同值，否则缓存槽每轮换）", h, got, again)
 		}
-	}
-	if first.Header.Get("X-Conversation-ID") == first.Header.Get("acp-connection-id") {
-		t.Error("会话 ID 与 acp-connection-id 不能同值（官方是两个独立值）")
 	}
 }
 
@@ -117,8 +115,9 @@ func TestIdentityHeadersIdSource(t *testing.T) {
 	if _, ok := m["owner_uin"]; ok {
 		t.Errorf("个人号不该写 owner_uin: %v", m)
 	}
-	if _, ok := m["token_source"]; ok {
-		t.Errorf("个人号不该写 token_source: %v", m)
+	// 5.13.x 起 token_source 恒为 bearer（抓包实测）。
+	if m["token_source"] != "bearer" {
+		t.Errorf("token_source=%q want bearer", m["token_source"])
 	}
 }
 
@@ -192,30 +191,40 @@ func TestPrivateDataTrueBranch(t *testing.T) {
 	}
 }
 
-// TestBaggageHasOnlyFourMembers baggage 必须**恰好** 4 个成员：
-// buddyId / buddyName / codebuddy.session_id / codebuddy.conversation_request_id。
-// 曾注入 x-agent-runtime / x-agent-intent 两个成员，真机报文里没有（成员集合本身
-// 就是可比对的形态）。
-func TestBaggageHasOnlyFourMembers(t *testing.T) {
+// TestBaggageHasEightMembers baggage 必须**恰好** 8 个成员（2026-12-25 CN 5.13.2 抓包）：
+//
+//	buddyId=,buddyName=,workbuddy.prompt_request_id=<traceId>,
+//	workbuddy.client_send_time=<ms>,codebuddy.session_id=<conv>,
+//	workbuddy.client_platform=pc,codebuddy.conversation_request_id=<req>,
+//	x-agent-intent=craft
+//
+// 5.9.x 时代只有 4 个成员；5.13.x 的 CLI 把 prompt_request_id / client_send_time /
+// client_platform / x-agent-intent 也放进来了。成员集合本身就是可比对的形态。
+func TestBaggageHasEightMembers(t *testing.T) {
 	c := &Client{}
 	req := httptest.NewRequest(http.MethodPost, "https://example.invalid/v2/chat/completions", nil)
 	c.ChatHeaders(req, &auth.Auth{UID: "u1", AccessToken: "at"}, "", ChatMeta{ConversationID: "c1", ConversationRequestID: "r1"})
 	bg := req.Header.Get("baggage")
-	for _, want := range []string{
-		"codebuddy.session_id=c1", "codebuddy.conversation_request_id=r1",
-		"buddyId=", "buddyName=",
-	} {
-		if !strings.Contains(bg, want) {
-			t.Errorf("baggage 缺 %q: %s", want, bg)
-		}
+	parts := strings.Split(bg, ",")
+	if len(parts) != 8 {
+		t.Fatalf("baggage 成员数=%d want 8: %s", len(parts), bg)
 	}
-	for _, banned := range []string{"x-agent-runtime", "x-agent-intent"} {
-		if strings.Contains(bg, banned) {
-			t.Errorf("baggage 不得含 %q（真机只有 4 键）: %s", banned, bg)
-		}
+	trace := req.Header.Get("X-Trace-ID")
+	want := []string{
+		"buddyId=", "buddyName=", "workbuddy.prompt_request_id=" + trace, "",
+		"codebuddy.session_id=c1", "workbuddy.client_platform=pc",
+		"codebuddy.conversation_request_id=r1", "x-agent-intent=craft",
 	}
-	if n := len(strings.Split(bg, ",")); n != 4 {
-		t.Errorf("baggage 成员数=%d want 4: %s", n, bg)
+	for i, w := range want {
+		if i == 3 {
+			if !strings.HasPrefix(parts[i], "workbuddy.client_send_time=") || len(parts[i]) <= len("workbuddy.client_send_time=") {
+				t.Errorf("baggage[3]=%q want workbuddy.client_send_time=<ms>", parts[i])
+			}
+			continue
+		}
+		if parts[i] != w {
+			t.Errorf("baggage[%d]=%q want %q（全文 %s）", i, parts[i], w, bg)
+		}
 	}
 	// 与同名头同值（头体一致的硬要求）。
 	if req.Header.Get("X-Agent-Runtime") == "" || req.Header.Get("X-Agent-Intent") == "" {

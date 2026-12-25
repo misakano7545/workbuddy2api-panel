@@ -22,7 +22,7 @@ func (t uaCaptureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // TestUserAgentDefaultEmptyKeepsClientUA 默认（UserAgent/client_name 空）行为：
 // chat/refresh 路径 UA=默认 WorkBuddy 三段式；activities 上报（/v2/report）自
 // 2026-10-28 起改走 **chatBase**，UA 也随之变成同样的三段式——5.9.3 真机 /v2/report
-// 实测就是三段式（版本段跟当前分发包，现 `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`），
+// 实测就是三段式（版本段跟当前分发包，现 `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`），
 // 不是 billing 的 axios。
 // 真正的 billing 端点（checkin / balance / 明细）仍走 axios/1.16.1（billingUA）。
 // 显式 client_name="SaaS" 才还原"billing 不设 UA"的旧行为。
@@ -164,7 +164,7 @@ func TestFetchModelsUsesConfiguredUA(t *testing.T) {
 // --- A 段：UA 对齐官方 WorkBuddy 三段式 ---
 
 const (
-	defaultUAString      = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
+	defaultUAString      = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
 	explicitString       = "MyCustomAgent/3.1"
 	clientVerUAString    = "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/2.185.0"
 	billingUAWorkBuddy   = "axios/1.16.1"
@@ -341,8 +341,8 @@ func TestBillingUA_WhenClientNameEmpty(t *testing.T) {
 //
 // 签到 → Electron 全串（5.12.0 起客户端如此）；余额 → axios；显式 user_agent 仍最高优先；
 // client_name=SaaS 一个 UA 都不发。判据只有这几条，别再加路径白名单——签到族就这两条。
-const checkinUACN = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.13.1 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
-const checkinUAGL = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
+const checkinUACN = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.13.2 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
+const checkinUAGL = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.13.4 workbuddy-ai/5.13.4 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
 
 func TestCheckinUASplit(t *testing.T) {
 	cn := &auth.Auth{AccessToken: "at", UID: "u-cn"}

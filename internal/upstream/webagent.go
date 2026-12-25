@@ -129,6 +129,11 @@ func (c *Client) webReq(ctx context.Context, a *auth.Auth, method, url string, b
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	// 2026-12-25 双版本真机抓包（CN 5.13.2 43 条、GL 5.13.4 57 条
+	// /console/as/conversations/*）：这条链同样带 X-Device-Token 与 X-Client-* 三头
+	// （5.9.3 抓包时还没有 X-Client-*，旧实现据此没补，5.13.x 已齐带）。
+	c.injectDeviceToken(req, a)
+	c.injectClientIdentityHeaders(req, a)
 	return req, nil
 }
 

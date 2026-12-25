@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 )
@@ -18,7 +19,20 @@ func officialConnectionValue(path string) string {
 	switch path {
 	case "/v3/config":
 		return "close"
-	case "/v2/chat/completions", "/v2/chat/busy", "/v2/report":
+	// 2026-12-25 双版本真机抓包（CN 5.13.2 / GL 5.13.4）补齐的 RPC 族：
+	// 凡 HTTP/1.1 发出的请求（node fetch / axios）都显式写 Connection: keep-alive，
+	// 只有 /v3/config 是 close；HTTP/2 的那些（/v1/metrics、playbook 等）没有这一行。
+	case "/v2/chat/completions", "/v2/chat/busy", "/v2/report",
+		"/v2/plugin/auth/token/refresh",
+		"/billing/meter/get-user-resource-summary",
+		"/billing/meter/get-user-resource-paid-packages",
+		"/billing/meter/get-user-resource-free-packages",
+		"/v2/billing/meter/checkin-activity-status",
+		"/portal/operation-platform/market/expert/list":
+		return "keep-alive"
+	}
+	// 会话列表走同一条 node fetch 通道，抓包里 72+7+6+5+4+3+3 条全是 keep-alive。
+	if strings.HasPrefix(path, "/console/as/conversations/") {
 		return "keep-alive"
 	}
 	return ""

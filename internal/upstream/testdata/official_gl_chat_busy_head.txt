@@ -1,11 +1,15 @@
 POST /v2/chat/busy HTTP/1.1
 Accept: application/json, text/plain, */*
 Content-Type: application/json
-User-Agent: workbuddy-ai/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0
-X-Request-ID: 0da590bb9f7a44a69afd946cab2bf951
+X-Request-ID: a50393c86d5f730e2f0c66e452a8a0c8
+X-Device-Token: v3:<REDACTED>
+X-Client-Version: 5.13.4
+X-Client-Platform: windows
+X-Client-Product: workbuddy-ai
+User-Agent: workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0
 X-Product: SaaS
 Authorization: Bearer <REDACTED>
-X-User-Id: 00000000-0000-4000-8000-000000000001
+X-User-Id: 00000000-0000-4000-8000-000000000002
 X-Domain: www.workbuddy.ai
 Content-Length: 34
 Host: www.workbuddy.ai

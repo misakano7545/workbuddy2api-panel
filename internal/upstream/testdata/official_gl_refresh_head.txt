@@ -4,11 +4,15 @@ Content-Type: application/json
 X-Domain: www.workbuddy.ai
 X-Refresh-Token: <REDACTED-REFRESH-TOKEN>
 X-Auth-Refresh-Source: plugin
-User-Agent: workbuddy-ai/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0
-X-Request-ID: 83bf6bd3885544188ffb214b7d437a0d
+X-Request-ID: f53c803763c2853bee253d1a481263d0
+X-Device-Token: v3:<REDACTED>
+X-Client-Version: 5.13.4
+X-Client-Platform: windows
+X-Client-Product: workbuddy-ai
+User-Agent: workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0
 X-Product: SaaS
 Authorization: Bearer <REDACTED>
-X-User-Id: 00000000-0000-4000-8000-000000000001
+X-User-Id: 00000000-0000-4000-8000-000000000002
 Content-Length: 2
 Host: www.workbuddy.ai
 Connection: keep-alive
