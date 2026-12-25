@@ -2475,6 +2475,8 @@ func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
 			}
 			out = append(out, mi)
 		}
+		// 补入只在 meta 的默认/免费模型（不在 agents[].models，客户端仍提供）。
+		out = appendMetaDefaultFreeModels(out, byID)
 	} else {
 		// 口径缺失（上游无 agents）：照旧全量，只剔非对话条目。
 		for _, mi := range byID {

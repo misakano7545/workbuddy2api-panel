@@ -337,6 +337,12 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 					ids = append(ids, id)
 					outInfos = append(outInfos, mi)
 				}
+				// 补入只在 meta 的默认/免费模型（不在 agents[].models，客户端仍提供）。
+				outInfos = appendMetaDefaultFreeModels(outInfos, byID)
+				ids = ids[:0]
+				for _, mi := range outInfos {
+					ids = append(ids, mi.ID)
+				}
 				ch <- probeResult{names: ids, infos: outInfos}
 				return
 			}

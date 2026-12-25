@@ -51,6 +51,49 @@ func isAutoModeID(id string) bool { return autoModeIDs[id] }
 // 顺序即客户端顺序；不在目录里的跳过（INTL 无 deep-model）。
 var pickPresetIDs = []string{"fast-model", "balanced-model", "deep-model"}
 
+// confirmedFreeModelIDs 明确标 0 分（免费额度型）的模型：上游只在 data.models
+// 元数据里下发（带 isDefault），不在 agents[].models，但客户端仍把它们当作可选
+// 模型（选了按 0 倍率扣费）。不补进 picker 口径会「能调用但不在清单」（hub #227
+// 同款缺口）。
+var confirmedFreeModelIDs = map[string]bool{
+	"hy4flash-free": true,
+	"hy4free":       true,
+}
+
+// appendMetaDefaultFreeModels 把只在 data.models 元数据里（不在 agents[].models）、
+// 但 isDefault 或明确免费（confirmedFreeModelIDs）的模型补到清单尾部。上游把部分
+// 当前在售模型只放 meta（如 hy4flash-free / hy4flash），官方客户端菜单照常提供；
+// 纯按 agents[].models 裁剪会把它们丢掉。媒体/补全/短输出等非对话模型照旧过滤
+// （nonChatModel）。补入顺序按 id 稳定排序，保证输出确定。
+func appendMetaDefaultFreeModels(out []ModelInfo, byID map[string]ModelInfo) []ModelInfo {
+	seen := make(map[string]bool, len(out))
+	for _, mi := range out {
+		seen[mi.ID] = true
+	}
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		if seen[id] {
+			continue
+		}
+		mi := byID[id]
+		if !mi.IsDefault && !confirmedFreeModelIDs[mi.ID] {
+			continue
+		}
+		if nonChatModel(mi.ID, mi.MaxTokens, mi.Tags) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return out
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		out = append(out, byID[id])
+	}
+	return out
+}
+
 // v3ConfigAgent /v3/config data.agents 单条。只有 name/models/tags 参与可见性判定。
 type v3ConfigAgent struct {
 	Name   string   `json:"name"`
