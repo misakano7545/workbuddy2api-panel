@@ -129,6 +129,18 @@ func (c *Client) cliVersion(a *auth.Auth) string {
 	return defaultCliVersionFor(a)
 }
 
+// cliVersionForRealm 与 cliVersion 同口径，但按 realm 串取（prepareBody 手上只有 realm）。
+// realm 可带 "cn:"/"global:" 前缀（realmKey 归一）。
+func (c *Client) cliVersionForRealm(realm string) string {
+	if c != nil && c.CliVersion != "" {
+		return c.CliVersion
+	}
+	if realmKey(realm) == "global" {
+		return defaultCliVersionGlobal
+	}
+	return defaultCliVersionCN
+}
+
 // injectClientIdentityHeaders 注入桌面端新增的 X-Client-* 三头。
 //
 // **两侧都发，只有产品段按 realm 分叉**：国内版 applicationName 是驼峰 `WorkBuddy`，
