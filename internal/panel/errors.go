@@ -97,7 +97,7 @@ func scopeOf(kind string) string {
 	case "模型限流(6004)", "模型不存在(11102)", "模型不可用":
 		return scopeModel
 	case "请求参数错误", "内容拦截", "客户端中断",
-		"正文截断（finish=length）", "工具调用被剪断（无 usage）":
+		"正文截断（finish=length）", "工具调用被剪断（无 usage）", "工具调用被剪断（参数不完整）":
 		return scopeRequest
 	case "上游 5xx", "传输失败", "响应体读取失败", "上游超时（未罚号）", "WAF IP 级拦截",
 		"上游空流", "首帧否决（换号）", "上游流解析失败", "上游断流（已补 error 帧）", "上游 404":
@@ -285,6 +285,10 @@ func kindOf(line string) (kind, code string, sev string) {
 			// 工具调用分片发完就没了末帧 usage：客户端拿着半截 JSON 参数只能拒跑。
 			// 链路 200，但这一回合实际没跑成——与「上游断流（已补 error 帧）」分开计数。
 			kind, sev = "工具调用被剪断（无 usage）", sevWarn
+		case strings.Contains(line, "工具调用参数不完整"):
+			// 同族但末帧 usage 齐全：只能靠累计参数 JSON 校验发现。Hermes 侧表现为
+			// 只看到思考过程、回合被拒（「action arrived cut off partway through」）。
+			kind, sev = "工具调用被剪断（参数不完整）", sevWarn
 		case strings.Contains(line, "上游未给终态就结束"):
 			// 上游连接说到一半断开（无 finish_reason、无 [DONE]）。网关已补 error 帧
 			// （issue #418，此前补的是 finish_reason=length），客户端据此走重试；

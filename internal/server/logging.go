@@ -188,7 +188,15 @@ type chatStatsReader struct {
 	// 两者组合用于识别「声明了 tools 却拿到 stop + 零 tool_calls」的静默回合。
 	sawToolCalls bool
 	finishReason string
-	pend         []byte // 已读未返回的行缓存
+	// 流尾工具调用完整性观测：按调用累积 name 与 arguments 分片（键规则同
+	// stripToolCallNames：index → id → 最近一个调用）。收尾时参数不是完整 JSON
+	// 说明上游把调用剪在半截，客户端只能弃跑这一回合（Hermes「只有思考没有正文」
+	// 的真因），这条流不能再记 success。
+	toolArg   map[string]string
+	toolName  map[string]string
+	toolSeq   []string
+	lastToolK string
+	pend      []byte // 已读未返回的行缓存
 }
 
 // newChatStatsReaderSince 以 since 为 TTFB 计时起点（通常是请求进入 handler 的时刻）。
@@ -211,6 +219,62 @@ func (s *chatStatsReader) SawToolCalls() bool { return s.sawToolCalls }
 
 // FinishReason 本流最后一个非空 finish_reason；上游没给过则为空串。
 func (s *chatStatsReader) FinishReason() string { return s.finishReason }
+
+// noteToolCallDelta 累积一个 delta.tool_calls 分片的 name 与 arguments。
+// 键规则与 stripToolCallNames 一致：有 index 用 index，缺 index 用 id，两者都缺
+// 归到最近一个调用（同一调用的延续分片）。
+func (s *chatStatsReader) noteToolCallDelta(raw json.RawMessage) {
+	var tc struct {
+		Index    *int   `json:"index"`
+		ID       string `json:"id"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &tc) != nil {
+		return
+	}
+	key := s.lastToolK
+	switch {
+	case tc.Index != nil:
+		key = "i:" + strconv.Itoa(*tc.Index)
+	case tc.ID != "":
+		key = "id:" + tc.ID
+	case key == "":
+		key = "i:0"
+	}
+	if s.toolArg == nil {
+		s.toolArg, s.toolName = map[string]string{}, map[string]string{}
+	}
+	if _, ok := s.toolArg[key]; !ok {
+		s.toolSeq = append(s.toolSeq, key)
+	}
+	if tc.Function.Name != "" && s.toolName[key] == "" {
+		s.toolName[key] = tc.Function.Name
+	}
+	s.toolArg[key] += tc.Function.Arguments
+	s.lastToolK = key
+}
+
+// IncompleteToolCalls 返回本流里「缺函数名，或参数不是完整 JSON」的工具调用
+// （按首次出现顺序，标签是工具名，缺名时用键）。判据与 continueReader.toolCallsComplete
+// 一致：name 非空、arguments 为空或是合法 JSON。
+func (s *chatStatsReader) IncompleteToolCalls() []string {
+	var out []string
+	for _, k := range s.toolSeq {
+		a := strings.TrimSpace(s.toolArg[k])
+		if s.toolName[k] != "" && (a == "" || json.Valid([]byte(a))) {
+			continue
+		}
+		label := s.toolName[k]
+		if label == "" {
+			label = k
+		}
+		out = append(out, label)
+	}
+	return out
+}
 
 // Quota 返回末帧 usage.quota（该账号该模型的 24h 窗口已用百分比与重置时刻）。
 //
@@ -319,6 +383,9 @@ func (s *chatStatsReader) parseSSELine(line string) {
 		// 上游每帧都带 "tool_calls":[]（空数组），所以判据是长度而不是字段存在。
 		if len(c.Delta.ToolCalls) > 0 {
 			s.sawToolCalls = true
+			for _, raw := range c.Delta.ToolCalls {
+				s.noteToolCallDelta(raw)
+			}
 		}
 		if c.FinishReason != "" {
 			s.finishReason = c.FinishReason

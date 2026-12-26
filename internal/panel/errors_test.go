@@ -120,6 +120,10 @@ func TestAggregateErrorsTruncationKinds(t *testing.T) {
 			Text: `WARN: [server] stream acct=示例号(00000002) model=deepseek-v4.1-flash: 工具调用流在末帧 usage 前结束（finish="tool_calls"，客户端拿到的参数可能半截）`,
 			TS:   time.Now(),
 		},
+		{
+			Text: `WARN: [server] stream acct=示例号(00000002) model=deepseek-v4.1-flash: 工具调用参数不完整（finish="tool_calls" 调用=exec_command，客户端拿到的 JSON 解析不了，回合未执行）`,
+			TS:   time.Now(),
+		},
 	})
 	byKey := map[string]ErrStat{}
 	for _, r := range got {
@@ -130,6 +134,9 @@ func TestAggregateErrorsTruncationKinds(t *testing.T) {
 	}
 	if r, ok := byKey["工具调用被剪断（无 usage）"]; !ok || r.Sev != sevWarn {
 		t.Fatalf("工具调用被剪断应单独成类：%+v", got)
+	}
+	if r, ok := byKey["工具调用被剪断（参数不完整）"]; !ok || r.Sev != sevWarn {
+		t.Fatalf("参数不完整应单独成类：%+v", got)
 	}
 	if r, ok := byKey["上游断流（已补 error 帧）"]; !ok || r.Sev != sevWarn {
 		t.Fatalf("上游断流应单独成类：%+v", got)

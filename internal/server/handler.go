@@ -3031,6 +3031,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 状态码仍是 200（客户端可见语义不动），但记账不能再记 success，否则这块
 			// 发生率在面板里永远是 0。
 			_, hasUsage := stats.Tokens()
+			incompleteTools := stats.IncompleteToolCalls()
 			switch {
 			case upstream.IsEmptyStreamError(sErr):
 				// 上游 200 但空流（0 有效帧）：只有「注释/心跳行已先写出、响应头已提交」
@@ -3095,6 +3096,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeInterrupted
 				log.Printf("WARN: [server] stream acct=%s model=%s: 工具调用流在末帧 usage 前结束（finish=%q，客户端拿到的参数可能半截）",
 					logfmt.Label(acct.UID, acct.Nickname), bareModel, stats.FinishReason())
+			case len(incompleteTools) > 0:
+				// 与上一条同类，但末帧 usage 齐全（或客户端没要 usage）：只看参数本身。
+				// 上游把 tool_call 参数剪在半截，客户端拿着解析不了的 JSON 只能弃跑
+				// 这一回合（Hermes 侧报「只有思考没有正文」）。字节与状态码不动，只记账。
+				st.outcome = reqlog.OutcomeInterrupted
+				log.Printf("WARN: [server] stream acct=%s model=%s: 工具调用参数不完整（finish=%q 调用=%s，客户端拿到的 JSON 解析不了，回合未执行）",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, stats.FinishReason(), strings.Join(incompleteTools, ","))
 			default:
 				st.outcome = reqlog.OutcomeSuccess
 			}

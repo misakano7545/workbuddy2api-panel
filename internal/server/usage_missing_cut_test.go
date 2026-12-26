@@ -19,6 +19,17 @@ const sseToolCallNoUsage = `data: {"id":"c1","object":"chat.completion.chunk","m
 	`data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.2","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
 	"data: [DONE]\n\n"
 
+// sseToolCallCutWithUsage 参数半截但末帧 usage 齐全（事故形态：tool_calls=1、in/out 都有）。
+// 旧判据只看「缺 usage」，这一类完全漏掉，只能靠累计参数校验 JSON 发现。
+const sseToolCallCutWithUsage = `data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.2","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"exec_command","arguments":"{\"cmd\":"}}]}}]}` + "\n\n" +
+	`data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.2","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":57618,"completion_tokens":583,"total_tokens":58201}}` + "\n\n" +
+	"data: [DONE]\n\n"
+
+// sseToolCallOKNoUsage 参数完整但没有末帧 usage（客户端自己 include_usage=false 的合法流）。
+const sseToolCallOKNoUsage = `data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.2","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"exec_command","arguments":"{\"cmd\":\"ls\"}"}}]}}]}` + "\n\n" +
+	`data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.2","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
+	"data: [DONE]\n\n"
+
 // sseOKNoUsage 同 sseOK 但没有末帧 usage。
 const sseOKNoUsage = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1753600000,\"model\":\"glm-5.2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"你好\"}}]}\n\n" +
 	"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1753600000,\"model\":\"glm-5.2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
@@ -44,10 +55,17 @@ func TestToolCallStreamWithoutUsageIsInterrupted(t *testing.T) {
 			wantOutcome: reqlog.OutcomeSuccess,
 		},
 		{
+			// 事故形态：usage 齐全但参数是半截 JSON（Hermes 只能弃跑，面板只见思考）。
+			name:        "工具调用参数半截（usage 齐全）→ interrupted",
+			reqBody:     `{"model":"glm-5.2","stream":true,"messages":[],` + declaredToolsBody + `}`,
+			upstream:    sseToolCallCutWithUsage,
+			wantOutcome: reqlog.OutcomeInterrupted,
+		},
+		{
 			// 客户端显式关掉 usage 时本来就不该有末帧：缺 usage 是它自己要的，不是断流。
-			name:        "客户端显式 include_usage=false → success",
+			name:        "客户端显式 include_usage=false（参数完整）→ success",
 			reqBody:     `{"model":"glm-5.2","stream":true,"messages":[],"stream_options":{"include_usage":false},` + declaredToolsBody + `}`,
-			upstream:    sseToolCallNoUsage,
+			upstream:    sseToolCallOKNoUsage,
 			wantOutcome: reqlog.OutcomeSuccess,
 		},
 		{
