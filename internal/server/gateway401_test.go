@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -108,12 +109,14 @@ func TestGateway401TransientNotDisabled(t *testing.T) {
 
 // TestGateway401RealDeadStillDisables refresh 也失败 → token 确实失效，
 // 连续达阈值仍应禁用（不因本次修改而放过真死号）。
+// 每轮把合并窗拨过去：三次独立失败的 401（不是同一窗里并发的多个）仍算三次。
 func TestGateway401RealDeadStillDisables(t *testing.T) {
 	up := &refreshAwareUpstream{refreshOK: false}
 	h := newGateway401Handler(up)
 	const uid = "gw1"
 
 	for i := 0; i < 3; i++ {
+		expireGateway401Window(h, uid)
 		doFallbackChat(h, "deepseek-v4.1-flash")
 	}
 
@@ -123,5 +126,42 @@ func TestGateway401RealDeadStillDisables(t *testing.T) {
 	}
 	if !st.Disabled {
 		t.Fatalf("refresh 也失败时，连续 3 次 401 应禁用账号，实际 disabled=%v", st.Disabled)
+	}
+}
+
+func expireGateway401Window(h *Handler, uid string) {
+	h.gw401.mu.Lock()
+	if h.gw401.last != nil {
+		h.gw401.last[uid] = time.Now().Add(-time.Hour)
+	}
+	h.gw401.mu.Unlock()
+}
+
+// issue #438：并发在途请求同时吃 401 只是一次事件——窗口内只做一次 refresh
+// 求证、只记一次，不打满 3 次阈值；窗口过后三次独立失败照常禁用。
+func TestGateway401BurstCoalescedIntoOneStrike(t *testing.T) {
+	up := &refreshAwareUpstream{refreshOK: false}
+	h := newGateway401Handler(up)
+	const uid = "gw1"
+
+	for i := 0; i < 3; i++ {
+		doFallbackChat(h, "deepseek-v4.1-flash")
+	}
+	if st, ok := h.cfg.Pool.Status(uid); !ok || st.Disabled {
+		t.Fatalf("窗口内并发 401 不应禁用：ok=%v disabled=%v", ok, st.Disabled)
+	}
+	if _, refreshN := up.counts(); refreshN != 1 {
+		t.Fatalf("窗口内只应 refresh 求证 1 次，实际 %d", refreshN)
+	}
+
+	for i := 0; i < 2; i++ {
+		expireGateway401Window(h, uid)
+		doFallbackChat(h, "deepseek-v4.1-flash")
+	}
+	if st, _ := h.cfg.Pool.Status(uid); !st.Disabled {
+		t.Fatalf("三次独立窗口的 401 达阈值后应禁用，实际 disabled=%v", st.Disabled)
+	}
+	if _, refreshN := up.counts(); refreshN != 3 {
+		t.Fatalf("应共 3 次 refresh 求证，实际 %d", refreshN)
 	}
 }

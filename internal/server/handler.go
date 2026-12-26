@@ -306,6 +306,9 @@ type Handler struct {
 	// wafIP WAF IP 级拦截状态机（fail-fast，wafip.go）：短窗多号 WAF 403 →
 	// 激活期轮转遇 WAF 403 直接终止（不放大请求量）。进程内状态、重启清零。
 	wafIP wafIPGate
+	// gw401 并发网关 401 合并（gateway401.go）：同账号并发在途请求同时吃 401 时
+	// 只做一次 refresh 求证、只计一次 session dead（issue #438）。进程内状态。
+	gw401 gateway401Gate
 	// restrict 11140 风控连坐保护（restrict.go）：同一域、同一窗口内多个账号被限制就暂停该域派发。
 	restrict    restrictionGate
 	taskMu      sync.Mutex
@@ -4196,6 +4199,11 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		//     一次就禁会在上游抖一下时把整池打光（这个坑本项目踩过一次）。死号在阈值
 		//     内仍会被选中重试，但最多 3 次即出池，不再每请求刷 401。
 		if uerr != nil && upstream.IsGatewayUnauthorized(uerr.Status, body) {
+			// 并发在途的多个请求会同时吃到同一个 401（#438）：窗口内只让一个进入
+			// refresh 求证与计数，其余按同一次事件跳过，避免瞬间打满 3 次阈值。
+			if !h.gw401.claim(uid, time.Now()) {
+				return
+			}
 			// 先 refresh 求证再计死：网关 401 有两种成因，响应体完全一样（APISIX/
 			// openresty 的 HTML 页，无业务信封），单看 401 分不出来——
 			//   a) token 真失效 → refresh 被拒 → 该计死；
