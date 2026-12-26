@@ -156,8 +156,14 @@ func stateHeaders(site loginSite, deviceToken string) map[string]string {
 }
 
 // tokenHeaders GET /v2/plugin/auth/token 的头族（真机唯一不带 x-domain 的端点）。
-func tokenHeaders(site loginSite) map[string]string {
-	return site.HeadersForToken()
+// 配置了设备令牌时一并带上 X-Device-Token：补上令牌的 session 从签发（换 token）
+// 那一刻就带设备证明，避免登录后仍被判成无设备 session（issue #438 对照样本）。
+func tokenHeaders(site loginSite, deviceToken string) map[string]string {
+	h := site.HeadersForToken()
+	if deviceToken != "" {
+		h["X-Device-Token"] = deviceToken
+	}
+	return h
 }
 
 // accountHeaders GET /v2/plugin/login/account 的头族（带 Bearer，x-no-authorization 缺席）。
@@ -274,6 +280,25 @@ func loginDeviceToken() string {
 		if b, err := os.ReadFile(p); err == nil {
 			return strings.TrimSpace(string(b))
 		}
+	}
+	return ""
+}
+
+// deviceToken 登录链路的设备令牌：先按上面的环境变量取，未配置则复用 upstream 的
+// device_token_file（同一个外部供给器，操作者不用为登录再配一份）。超 1KB 按无效忽略。
+func (p *Panel) deviceToken() string {
+	if v := loginDeviceToken(); v != "" {
+		return v
+	}
+	if p == nil || p.cfg.Upstream == nil || p.cfg.Upstream.DeviceTokenFile == "" {
+		return ""
+	}
+	b, err := os.ReadFile(p.cfg.Upstream.DeviceTokenFile)
+	if err != nil {
+		return ""
+	}
+	if v := strings.TrimSpace(string(b)); len(v) <= 1024 {
+		return v
 	}
 	return ""
 }
@@ -432,7 +457,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// auth/state：真机带 x-device-token（取到才发）+ x-custom-channel-id + 四个 x-no-*。
-	data, status, err := doJSON(route, http.MethodPost, epState, stateHeaders(site, loginDeviceToken()), []byte("{}"), site)
+	data, status, err := doJSON(route, http.MethodPost, epState, stateHeaders(site, p.deviceToken()), []byte("{}"), site)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("auth state (upstream %d): %v", status, err))
 		return
@@ -527,7 +552,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	//   11217（RetryFetchToken）→ 还没登完，继续轮询；
 	//   12005/11212/11216（席位满/许可证过期/试用到期）→ 终态，立刻把上游 msg
 	//   抛给前端并停轮询（官方 SignLicenseError 行为），不再空转到 TTL。
-	tokRaw, _, err := doJSON(route, http.MethodGet, epToken+state, tokenHeaders(pollSite), nil, pollSite)
+	tokRaw, _, err := doJSON(route, http.MethodGet, epToken+state, tokenHeaders(pollSite, p.deviceToken()), nil, pollSite)
 	if err != nil {
 		var envErr *loginEnvelopeError
 		if errors.As(err, &envErr) && loginCodeFatal(envErr.Code) {
@@ -618,6 +643,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		UID:          acct.UID,
 		EnterpriseID: acct.EnterpriseID,
 		Nickname:     acct.Nickname,
+		DeviceToken:  p.deviceToken(),
 		FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", acct.UID)),
 	}
 	// global 登录：落盘 auth.realm=global（Realm() 按此判域；不写则依赖 domain 后缀回落）。

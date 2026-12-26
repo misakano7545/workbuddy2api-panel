@@ -356,17 +356,20 @@ func (c *Client) checkinUA(a *auth.Auth) string {
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
-// 优先级：auth.Auth.DeviceToken（每号）> Client.DeviceToken（config 全局）> 文件兜底。
+// 优先级：配置了 DeviceTokenFile 时文件优先（外部供给器持续刷新，比分号落盘的
+// 静态旧值新鲜；读失败/为空才回落）> auth.Auth.DeviceToken（每号）> Client.DeviceToken（config 全局）。
 // 三者皆空/读失败则返回空串（调用方不注入该头，优雅降级）。
 func (c *Client) resolveDeviceToken(a *auth.Auth) string {
+	if c != nil && c.DeviceTokenFile != "" {
+		if tok := readDeviceTokenFile(c.DeviceTokenFile); tok != "" {
+			return tok
+		}
+	}
 	if a != nil && a.DeviceToken != "" {
 		return a.DeviceToken
 	}
 	if c != nil && c.DeviceToken != "" {
 		return c.DeviceToken
-	}
-	if c != nil && c.DeviceTokenFile != "" {
-		return readDeviceTokenFile(c.DeviceTokenFile)
 	}
 	return ""
 }
@@ -500,12 +503,12 @@ func acceptLanguageFor(a *auth.Auth) string {
 // injectIdentityHeaders 注入官方客户端的身份头族（X-Auth-Method / X-Id-Source /
 // X-Userinfo）。官方客户端的 runIdentityHeaders()（cli 反编译）等价于：
 //
-//   有 uid           → X-User-Id = uid
-//   有 enterpriseId  → X-Enterprise-Id = enterpriseId
-//   有 auth.method   → X-Auth-Method = method
-//   有 idSource      → X-Id-Source = idSource
-//   有 uid 且 (enterpriseId 或 idSource 或 method 任一存在) →
-//       X-Userinfo = base64(JSON{uin, owner_uin?, id_source?, token_source?})
+//	有 uid           → X-User-Id = uid
+//	有 enterpriseId  → X-Enterprise-Id = enterpriseId
+//	有 auth.method   → X-Auth-Method = method
+//	有 idSource      → X-Id-Source = idSource
+//	有 uid 且 (enterpriseId 或 idSource 或 method 任一存在) →
+//	    X-Userinfo = base64(JSON{uin, owner_uin?, id_source?, token_source?})
 //
 // **2026-12-25 CN 5.13.2 真机抓包（个人号）**：5.13.x 起个人号也发这两个头：
 //
@@ -564,7 +567,7 @@ func (c *Client) injectCodeBuddyRequest(req *http.Request) {
 type ChatMeta struct {
 	// Model 本轮实际请求的网关模型名（已映射后的名字，可带 realm 前缀）。
 	// 只用于网关侧策略（按模型的首字节超时），不注入任何请求头——上游不认识它。
-	Model string
+	Model          string
 	ConversationID string // X-Conversation-ID：body 提取的入站值，空则不发（透传优先，不伪造）
 	// CacheKeyID prompt_cache_key 的会话段来源（网关派生的粘性会话键 sessKey）。
 	// 与 ConversationID 分开：头是「客户端声明的会话」，缓存槽是「网关认的同一会话」——
@@ -881,8 +884,8 @@ const (
 	agentCoreValue         = "agent-cli"
 	featureModuleValue     = ""
 	featureModuleLocalTask = "local-task"
-	agentTypeMain      = "main"
-	agentIntentCrf     = "craft"
+	agentTypeMain          = "main"
+	agentIntentCrf         = "craft"
 	// agentTypeAuxiliary 辅助链档位：真机 resolveModelCallAgentType 的次要分支取值，
 	// 用于非用户主对话的模型调用（标题/摘要/网关自发任务）。主对话恒 main。
 	agentTypeAuxiliary = "auxiliary"

@@ -83,8 +83,8 @@ func TestDeviceTokenNotInjected_WhenEmpty(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFromConfigOrFile_Overrides 优先级：auth > config > 文件。
-// auth 有值时覆盖 config；auth 空时 config 兜底；auth 与 config 皆空时读文件。
+// TestDeviceTokenFromConfigOrFile_Overrides 优先级：配置了 DeviceTokenFile 时文件优先
+// （外部供给器刷新，最新）；未配置/读不到才回落 auth > config（issue #438）。
 func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
@@ -93,18 +93,20 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 
 	cases := []struct {
-		name string
-		auth string
-		cfg  string
-		want string
+		name    string
+		auth    string
+		cfg     string
+		useFile bool
+		want    string
 	}{
-		{"auth_over_config", "tok-auth", "tok-config", "tok-auth"},
-		{"config_when_auth_empty", "", "tok-config", "tok-config"},
-		{"file_when_auth_and_config_empty", "", "", "tok-from-file"},
+		{"file_over_auth", "tok-auth", "tok-config", true, "tok-from-file"},
+		{"auth_over_config", "tok-auth", "tok-config", false, "tok-auth"},
+		{"config_when_auth_empty", "", "tok-config", false, "tok-config"},
+		{"file_when_auth_and_config_empty", "", "", true, "tok-from-file"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 每个用例用独立缓存：device token 文件缓存 5 分钟，case 间会串扰。
+			// 每个用例用独立缓存：device token 文件缓存 1 分钟，case 间会串扰。
 			save := resetDeviceTokenFileCache(fp)
 			defer save()
 			a := &auth.Auth{AccessToken: "at", UID: "u1", DeviceToken: tc.auth}
@@ -116,12 +118,14 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := &Client{
-				HTTP:            srv.Client(),
-				ChatHTTP:        srv.Client(),
-				ChatBaseCN:      srv.URL,
-				BillingBaseCN:   srv.URL,
-				DeviceToken:     tc.cfg,
-				DeviceTokenFile: fp,
+				HTTP:          srv.Client(),
+				ChatHTTP:      srv.Client(),
+				ChatBaseCN:    srv.URL,
+				BillingBaseCN: srv.URL,
+				DeviceToken:   tc.cfg,
+			}
+			if tc.useFile {
+				c.DeviceTokenFile = fp
 			}
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/chat/completions", nil)
 			c.ChatHeaders(req, a, "", ChatMeta{})
@@ -154,7 +158,7 @@ func TestDeviceTokenFileTooLarge(t *testing.T) {
 }
 
 // resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
-// 文件缓存 5 分钟 TTL，测试间需清空避免串扰。
+// 文件缓存 1 分钟 TTL，测试间需清空避免串扰。
 func resetDeviceTokenFileCache(path string) (restore func()) {
 	dtFileCache.mu.Lock()
 	origPath := dtFileCache.path
