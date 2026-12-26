@@ -188,11 +188,15 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		p.cfg.Pool.Revive(ia.uid)
 		// 标签只从备份写回、且仅在备份带了标签时：同 uid 覆盖时 upsertLocked 只换
 		// 凭证、保留 entry，本地备注/分组原样在；备份里没标签就绝不能把本地清空。
+		// 备注再加一道：已有本地备注时不被备份里的旧值覆盖（重新导入老备份最常见，
+		// 本地才是在用面板里改过的那份）；本地为空才采用备份值（issue #437）。
 		if ia.group != "" {
 			p.cfg.Pool.SetGroup(ia.uid, ia.group)
 		}
 		if ia.remark != "" {
-			p.cfg.Pool.SetRemark(ia.uid, ia.remark)
+			if st, ok := p.cfg.Pool.Status(ia.uid); !ok || st.Remark == "" {
+				p.cfg.Pool.SetRemark(ia.uid, ia.remark)
+			}
 		}
 		committed = append(committed, ia)
 		imported++
