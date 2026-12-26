@@ -768,6 +768,11 @@ func (t *requestTrace) event(status int) reqlog.Event {
 	}
 	if t.stat != nil {
 		s := t.stat
+		// SSE 在选号/等首帧期间可能已提交 200 保活，之后失败改不了外层状态码；
+		// 归档记录逻辑结果（请求统计里的状态），否则面板只按 status 会把失败当成功。
+		if s.status != 0 {
+			e.Status = s.status
+		}
 		e.Account = logfmt.Label(s.uid, s.nick)
 		e.Model = s.model
 		e.ModelEff = s.modelEff
@@ -800,13 +805,13 @@ func (t *requestTrace) event(status int) reqlog.Event {
 	e.Context = t.context
 	e.ExecutorType = deriveExecutorType(t.userAgent)
 	if e.Outcome == "" {
-		if status >= 200 && status < 300 {
+		if e.Status >= 200 && e.Status < 300 {
 			e.Outcome = reqlog.OutcomeSuccess
 		} else {
 			e.Outcome = reqlog.OutcomeHTTPError
 		}
 	}
-	e.OK = status >= 200 && status < 300 && e.Outcome == reqlog.OutcomeSuccess
+	e.OK = e.Status >= 200 && e.Status < 300 && e.Outcome == reqlog.OutcomeSuccess
 	return e
 }
 

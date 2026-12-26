@@ -1923,7 +1923,8 @@ function mdAvailabilityOf(m, locks, recent) {
   if (ev) {
     const status = Number(ev.status || 0);
     const when = ev.time ? new Date(ev.time).toLocaleString('zh-CN', { hour12: false }) : '';
-    if (ev.outcome === 'success' || (status >= 200 && status < 300)) {
+    // 与事件表 eventOK 同口径：outcome 优先，旧归档回退 status（该函数在此切片外，不能直调）
+    if (ev.outcome ? ev.outcome === 'success' : (status >= 200 && status < 300)) {
       return { key: 'ok', label: '可用', cls: 'ok',
         tip: '最近一次真实请求成功' + (when ? ' · ' + when : '') };
     }
@@ -7334,6 +7335,15 @@ function populateEventFilterOptions(list) {
   setHTML(acctSel, aOpt);
 }
 
+// eventOK 请求是否成功：以归档的 outcome/ok 为准（SSE 已提交 200 后失败时外层
+// status 仍是 200）；旧归档缺 outcome 才回退状态码。徽章、成功/错误筛选、模型可用都走它。
+function eventOK(e) {
+  if (!e) return false;
+  if (e.outcome) return e.outcome === 'success';
+  if (typeof e.ok === 'boolean') return e.ok;
+  return e.status >= 200 && e.status < 300;
+}
+
 function renderEventTable() {
   const tb = $('eventTableBody');
   if (!tb) return;
@@ -7346,9 +7356,9 @@ function renderEventTable() {
     if (modelFilter && e.model !== modelFilter) return false;
     if (effortFilter && eventEffortOff(e) !== (effortFilter === 'off')) return false;
     if (acctFilter && e.account !== acctFilter) return false;
-    if (statusFilter === 'success' && !(e.ok || (e.status >= 200 && e.status < 300))) return false;
+    if (statusFilter === 'success' && !eventOK(e)) return false;
     if (statusFilter === '429' && e.status !== 429) return false;
-    if (statusFilter === 'error' && (e.ok || (e.status >= 200 && e.status < 300))) return false;
+    if (statusFilter === 'error' && eventOK(e)) return false;
     if (typeof reqMatch === 'function' && typeof reqFilter !== 'undefined' && reqFilter && reqFilter.q && !reqMatch(e, { q: reqFilter.q, outcome: '' })) return false;
     return true;
   });
@@ -7380,10 +7390,16 @@ function renderEventTable() {
     const effortReq = e.reasoning_effort_requested || '';
 
     let resTag = '<span class="tag-badge tag-success">成功</span>';
-    if (e.status === 429) {
-      resTag = '<span class="tag-badge tag-warn">429 限流</span>';
-    } else if (e.status && (e.status < 200 || e.status >= 300)) {
-      resTag = '<span class="tag-badge tag-error">' + e.status + ' 错误</span>';
+    if (!eventOK(e)) {
+      if (e.outcome === 'stream_error') {
+        resTag = '<span class="tag-badge tag-error">流错误</span>';
+      } else if (e.outcome === 'interrupted') {
+        resTag = '<span class="tag-badge tag-error">中断</span>';
+      } else if (e.status === 429) {
+        resTag = '<span class="tag-badge tag-warn">429 限流</span>';
+      } else {
+        resTag = '<span class="tag-badge tag-error">' + (e.status || '错误') + ' 错误</span>';
+      }
     }
 
     const reqProto = (e.mode === 'stream' || (e.path && e.path.includes('responses'))) ? 'SSE' : 'POST';
