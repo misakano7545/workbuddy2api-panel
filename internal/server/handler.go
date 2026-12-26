@@ -3469,6 +3469,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		st.status = http.StatusOK
 		st.outcome = reqlog.OutcomeSuccess
+		// 非流式（含伪流式聚合）同样要认异常终态：上游在聚合体里用 abort/error 收尾，
+		// 此前这里无条件记 success（面板查不到失败请求，issue #432）。
+		st.finishReason = responseFinishReason(resp)
+		if abnormalFinishReason(st.finishReason) {
+			if r.Context().Err() != nil {
+				st.outcome = reqlog.OutcomeInterrupted
+			} else {
+				st.outcome = reqlog.OutcomeStreamError
+			}
+		}
 		st.toks = completionTokens(resp)
 		if ud.HasCacheTokens {
 			st.cacheHit, st.cacheMiss, st.hasCache = int(ud.CacheHitTokens), int(ud.CacheMissTokens), true
@@ -4654,4 +4664,16 @@ func abnormalFinishReason(s string) bool {
 		return true
 	}
 	return false
+}
+
+// responseFinishReason 取非流式聚合响应第一个 choice 的 finish_reason（空 = 没给）。
+func responseFinishReason(resp map[string]any) string {
+	choices, _ := resp["choices"].([]any)
+	for _, ci := range choices {
+		c, _ := ci.(map[string]any)
+		if fr, _ := c["finish_reason"].(string); strings.TrimSpace(fr) != "" {
+			return strings.TrimSpace(fr)
+		}
+	}
+	return ""
 }
