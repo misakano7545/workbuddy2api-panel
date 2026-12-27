@@ -90,7 +90,29 @@ func (p *Panel) modelTest(w http.ResponseWriter, r *http.Request) {
 	if !res.ResetAt.IsZero() {
 		resp["reset_at"] = res.ResetAt.Format(time.RFC3339)
 	}
+	// 结果落盘（data/model-tests.json）：刷新 / 重新获取 / 重开面板后仍能看到
+	// 「上次测的结论」（之前只存前端内存，一刷新就没了）。
+	if p.cfg.ModelTests != nil {
+		rec := ModelTestRecord{
+			OK: res.OK, Limited: res.Limited, ElapsedMS: res.Elapsed.Milliseconds(),
+			Detail: res.Detail, UID: req.UID, Account: st.Nickname, Auto: auto,
+			AccountRealm: acctRealm, Realm: wantRealm,
+		}
+		if !res.ResetAt.IsZero() {
+			rec.ResetAt = res.ResetAt.Format(time.RFC3339)
+		}
+		if wantRealm != "" && wantRealm != acctRealm {
+			rec.RealmMismatch = true
+		}
+		p.cfg.ModelTests.Record(req.Model, rec)
+	}
 	log.Printf("panel: model test uid=%s auto=%v model=%s ok=%v limited=%v %s",
 		req.UID, auto, req.Model, res.OK, res.Limited, res.Elapsed.Round(time.Millisecond))
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// modelTests GET /panel/api/model_tests 返回持久化的单模型测试结果
+// （{tests: {模型 id → ModelTestRecord}}）。store 为 nil 时给空集。
+func (p *Panel) modelTests(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"tests": p.cfg.ModelTests.Snapshot()})
 }

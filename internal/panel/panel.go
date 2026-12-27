@@ -48,6 +48,9 @@ type Config struct {
 	ProxyPool *proxypool.Manager
 	Upstream  *upstream.Client
 	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
+	// ModelTests 单模型测试最近结果的持久化仓库（model-tests.json）；nil 时
+	// /panel/api/model_tests 返回空集且不落盘（测试仍可用，只是不跨刷新保留）。
+	ModelTests *ModelTestStore
 	// AutoTasksEnabled 与成长任务开关共用热配置；nil 时只允许手动启动后台任务。
 	AutoTasksEnabled func() bool
 	AuthDir          string // OAuth 登录完成后凭证落盘目录
@@ -324,6 +327,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/models", p.models)
 	// 单模型测试：把一次最小对话钉在指定账号上（issue #334）。旁路观测，不动选号状态。
 	p.mux.HandleFunc("POST /panel/api/models/test", p.modelTest)
+	p.mux.HandleFunc("GET /panel/api/model_tests", p.modelTests)
 	// (账号 × 模型) 手动开关：运维显式禁用某账号的某模型（永久语义，仅手动解）。
 	// 与上游触发的临时冷却（6004/11102）正交，且手动优先。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/model_toggle", p.modelToggle)
