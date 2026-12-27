@@ -1378,11 +1378,84 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 .fl-dim { opacity: .62; }
 .fl-zero { color: var(--ink-3); }
 .fl-na { color: var(--ink-3); }
-  .bh-daylegend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .bh-daylegend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 11.5px; color: var(--ink-3); }
   .bh-daylegend .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
-  .bh-daylegend .lg-key { display: inline-flex; align-items: center; }
+  .bh-daylegend .lg-key { display: inline-flex; align-items: center; gap: 5px; }
   .bh-daylegend .lg-sep { width: 1px; height: 12px; background: var(--line); }
   .bh-daylegend .lg-order { color: var(--ink-3); }
+  .bh-daylegend .bh-hm-scale { display: inline-flex; align-items: center; gap: 6px; }
+  .bh-daylegend .bh-hm-scaletxt { font: 10px var(--mono); color: var(--ink-3); white-space: nowrap; }
+  .bh-daylegend .bh-hm-scalebar { display: inline-block; width: 120px; height: 9px; border-radius: 2px;
+    border: 1px solid var(--line-soft);
+    background: linear-gradient(90deg,
+      color-mix(in srgb, var(--bad) 100%, transparent),
+      color-mix(in srgb, var(--bad) 10%, transparent) 34%,
+      transparent 50%,
+      color-mix(in srgb, var(--ok) 10%, transparent) 66%,
+      color-mix(in srgb, var(--ok) 100%, transparent)); }
+  .bh-daylegend .bh-hm-sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+  .bh-daylegend .bh-hm-sw.is-partial { background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px), var(--surface-2);
+    border: 1px solid var(--line-soft); }
+  .bh-daylegend .bh-hm-sw.is-zero { background: transparent; border: 1px solid var(--line); }
+  .bh-daylegend .bh-hm-sw.is-void { background: transparent; border: 1px dashed var(--line-soft); }
+
+  /* 每日变化热力图：账号×日期网格 + 鼠标焦点读数条。 */
+  .bh-daily-focus { margin: 6px 0 2px; padding: 5px 9px; border-radius: 6px;
+    font: 11.5px var(--mono); color: var(--ink-3); border: 1px solid transparent;
+    background: var(--surface-2); min-height: 17px; line-height: 17px;
+    transition: background .12s, border-color .12s, color .12s; }
+  .bh-daily-focus.is-live { color: var(--ink); }
+  .bh-daily-focus.is-pinned { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: var(--accent-soft); }
+  .bh-hm-scroll { overflow-x: auto; padding-bottom: 2px; }
+  .bh-hm { display: grid; gap: 1px; width: max-content; align-items: center; }
+  .bh-hm-corner { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 4px;
+    align-items: center; height: 16px; padding: 0 4px; font-size: 10px; color: var(--ink-3);
+    position: sticky; left: 0; background: var(--surface); z-index: 2; }
+  .bh-hm-head { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 4px;
+    align-items: center; height: 20px; padding: 0 4px; box-sizing: border-box; font-size: 11px;
+    position: sticky; left: 0; background: var(--surface); z-index: 2; border-radius: 3px; }
+  .bh-hm-head.hl { background: var(--surface-2); }
+  .bh-hm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .bh-hm-dead { color: var(--ink-3); font-size: 10px; white-space: nowrap; }
+  .bh-hm-num { font: 10px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-2);
+    white-space: nowrap; text-align: right; }
+  .bh-hm-head.is-dead, .bh-hm-cell.is-dead { opacity: .45; filter: grayscale(1); }
+  .bh-hm-colhd { height: 16px; display: flex; align-items: flex-end; justify-content: center;
+    position: relative; overflow: visible; }
+  .bh-hm-daytxt { font: 10px var(--mono); color: var(--ink-3); white-space: nowrap; line-height: 1; }
+  .bh-hm-colhd.hl .bh-hm-daytxt { color: var(--ink); font-weight: 600; }
+  .bh-hm-cell { position: relative; height: 20px; border-radius: 2px; box-sizing: border-box;
+    cursor: pointer; transition: box-shadow .08s, opacity .12s; }
+  .bh-hm-cell.hl { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent); }
+  .bh-hm-cell.is-zero { background: transparent; border: 1px solid var(--line); }
+  .bh-hm-cell.is-partial::after { content: ''; position: absolute; inset: 0; border-radius: inherit;
+    pointer-events: none;
+    background: repeating-linear-gradient(135deg,
+      color-mix(in srgb, var(--ink) 40%, transparent) 0 2px, transparent 2px 4px); }
+  .bh-hm-cell.is-clipped::before { content: ''; position: absolute; top: 0; right: 0;
+    width: 0; height: 0; border-top: 4px solid var(--ink); border-left: 4px solid transparent;
+    pointer-events: none; }
+  .bh-hm-cell.is-pinned { box-shadow: 0 0 0 2px var(--accent); z-index: 1; }
+
+  /* 折线 / 时序图悬停：竖向准线 + 自绘 tooltip（可见性由 opacity + .show 控制，不用 display）。 */
+  .uschart { position: relative; overflow: visible; }
+  .uschart-body { position: relative; }
+  .uschart-body .hoverline { stroke: var(--ink-3); stroke-width: 1; stroke-dasharray: 3 3;
+    opacity: .65; pointer-events: none; }
+  .chart-tooltip { position: absolute; z-index: 20; background: var(--surface-2);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
+    font-size: 11.5px; color: var(--ink); box-shadow: 0 8px 24px rgba(0,0,0,.28);
+    pointer-events: none; transform: translate(-50%, -100%); margin-top: -10px;
+    transition: opacity .15s ease, transform .15s ease; white-space: nowrap; opacity: 0; }
+  .chart-tooltip.show { opacity: 1; }
+  .chart-tooltip .tt-time { font-size: 10px; color: var(--ink-3); margin-bottom: 4px;
+    border-bottom: 1px solid var(--line-soft); padding-bottom: 2px; font-family: var(--mono); }
+  .chart-tooltip .tt-row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+  .chart-tooltip .tt-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+  .chart-tooltip .tt-label { color: var(--ink-2); max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+  .chart-tooltip .tt-val { margin-left: auto; font-weight: 700; font-family: var(--mono); color: var(--ink); }
 
 /* 跨账号合计：默认收起的 <details>，summary 当分隔条用（与代理池的分节同款）。 */
 .exp-total { border-top: 1px solid var(--line-soft); }
@@ -1906,10 +1979,11 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 
       <div class="box">
         <header><h3>每日变化</h3><span class="grow"></span>
-          <span class="note" id="bhDailyNote">每账号每天一根：绿=当日净增，红=当日净减；浅色/斜纹 = 该日采样不完整</span>
+          <span class="note" id="bhDailyNote">每账号一行 · 每天一格：绿=净增 红=净减（色深按 |变化|，截断于 P90）· 斜纹=该日采样不完整 · 点格子钉住读数</span>
         </header>
         <div class="pad">
           <div id="bhDaily" class="uschart-body"></div>
+          <div class="bh-daily-focus" id="bhDailyFocus" role="status" aria-live="polite">鼠标移到格子上查看当天明细</div>
           <div class="bh-daylegend" id="bhDailyLegend"></div>
         </div>
       </div>

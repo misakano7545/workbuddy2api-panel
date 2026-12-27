@@ -4790,6 +4790,107 @@ function fmtTokTimeLabel(p) {
 }
 
 
+/* ── 折线 / 时序图公共悬停：最近点 tooltip + 竖向准线 ─────────────
+   参考 postsup drawPersistLine 的成熟实现：
+   - 指针坐标按「svg 实际显示宽度」映射回 viewBox 坐标；横轴是真实时间，
+     所以按 xs 里每个点的真实 x 找最近点（不能按索引等距反算）。
+   - tooltip 用 host.parentElement 里的 .chart-tooltip（CSS 以 opacity + .show
+     控制可见性，左/上给数据点坐标，transform 负责上移居中）。
+   - 每次渲染后 host._chartHover = meta，并只做 onmousemove/onmouseleave 属性
+     赋值（重渲染天然去重，不会叠加监听）。 */
+function chartNearestX(xs, mx) {
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < xs.length; i++) {
+    const d = Math.abs(Number(xs[i]) - mx);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+function chartTipTime(text) {
+  return '<div class="tt-time">' + esc(text == null ? '' : text) + '</div>';
+}
+function chartTipRow(color, label, val) {
+  return '<div class="tt-row"><span class="tt-dot" style="background:' +
+    esc(color == null ? '' : color) + '"></span><span class="tt-label">' +
+    esc(label == null ? '' : label) + '</span><span class="tt-val">' +
+    esc(val == null ? '' : val) + '</span></div>';
+}
+function chartTooltipOf(host, create) {
+  const parent = host && host.parentElement;
+  if (!parent) return null;
+  let tt = null;
+  if (parent.querySelector) tt = parent.querySelector('.chart-tooltip');
+  if (tt) return tt;
+  if (!create) return null;
+  if (typeof document === 'undefined' || !document || typeof document.createElement !== 'function') return null;
+  tt = document.createElement('div');
+  if (tt) {
+    tt.className = 'chart-tooltip';
+    if (tt.classList && !tt.classList.contains('chart-tooltip')) tt.classList.add('chart-tooltip');
+    if (parent.appendChild) parent.appendChild(tt);
+  }
+  return tt;
+}
+function chartHoverHide(host) {
+  if (!host) return;
+  const st = host._chartHover;
+  const tt = chartTooltipOf(host, false);
+  if (tt && tt.classList) tt.classList.remove('show');
+  const guide = (st && st.guideEl) ||
+    (host.querySelector ? host.querySelector('.hoverline') : null);
+  if (guide && guide.setAttribute) guide.setAttribute('visibility', 'hidden');
+}
+function chartHoverMove(host, ev) {
+  const st = host && host._chartHover;
+  if (!st || !st.xs || !st.xs.length) return;
+  const svg = host.querySelector ? host.querySelector('svg') : null;
+  const rect = (svg && svg.getBoundingClientRect)
+    ? svg.getBoundingClientRect()
+    : (host.getBoundingClientRect ? host.getBoundingClientRect() : null);
+  if (!rect || !rect.width) return;
+  const mx = (ev.clientX - rect.left) / rect.width * st.W;
+  const best = chartNearestX(st.xs, mx);
+  const guide = st.guideEl || (host.querySelector ? host.querySelector('.hoverline') : null);
+  if (guide && guide.setAttribute) {
+    guide.setAttribute('x1', mx.toFixed(1));
+    guide.setAttribute('x2', mx.toFixed(1));
+    if (st.guideY) {
+      guide.setAttribute('y1', String(st.guideY[0]));
+      guide.setAttribute('y2', String(st.guideY[1]));
+    }
+    guide.setAttribute('visibility', 'visible');
+  }
+  const tt = chartTooltipOf(host, true);
+  if (!tt) return;
+  if (typeof st.tipHtml === 'function') tt.innerHTML = st.tipHtml(best);
+  if (tt.classList) tt.classList.add('show');
+  const parent = host.parentElement;
+  if (tt.style && parent && parent.getBoundingClientRect) {
+    const pr = parent.getBoundingClientRect();
+    const xPx = st.xs[best];
+    const py = typeof st.pointY === 'function' ? st.pointY(best)
+      : (st.guideY ? st.guideY[0] : 0);
+    const left0 = (rect.left - pr.left) + (xPx / st.W) * rect.width;
+    const top0 = (rect.top - pr.top) + (py / (st.H || 1)) * rect.height;
+    const left = Math.max(40, Math.min(pr.width - 40, left0));
+    tt.style.left = left + 'px';
+    tt.style.top = top0 + 'px';
+  }
+}
+function chartHoverBind(host, meta) {
+  if (!host) return;
+  host._chartHover = meta || null;
+  if (meta && !meta.guideEl && host.querySelector) {
+    try { meta.guideEl = host.querySelector('.hoverline'); } catch (e) { /* 忽略 */ }
+  }
+  host.onmousemove = meta ? function (ev) { chartHoverMove(host, ev); } : null;
+  host.onmouseleave = meta ? function () { chartHoverHide(host); } : null;
+  if (!meta) chartHoverHide(host);
+}
+function chartHoverClear(host) {
+  chartHoverBind(host, null);
+}
+
 function renderUsageChart(series) {
   const host = $('usChart');
 
@@ -4805,6 +4906,7 @@ function renderUsageChart(series) {
                req: p.requests || 0 });
   }
   if (!pts.length) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无用量数据。发起一次对话后再刷新。</div>';
     $('usChartNote').textContent = '—';
     return;
@@ -5004,8 +5106,26 @@ function renderUsageChart(series) {
     flush();
   }
 
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
   out += '</svg>';
   host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: pts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => yOf(pts[i].tt || 0),
+    tipHtml: i => {
+      const p = pts[i];
+      return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
+        chartTipRow('var(--accent)', 'prompt 输入', fmtTok(p.pt)) +
+        chartTipRow('var(--ok)', 'completion 输出', fmtTok(p.ct)) +
+        chartTipRow('var(--ink-3)', '合计', fmtTok(p.tt)) +
+        chartTipRow('var(--ink-3)', '请求数', p.req + ' 次') +
+        chartTipRow('color-mix(in srgb, var(--accent) 45%, #8899aa)', '缓存命中率',
+          p.rate === null ? '—' : (p.rate * 100).toFixed(1).replace(/\.0$/, '') + '%');
+    }
+  });
 }
 
 
@@ -5084,6 +5204,7 @@ function drawSpeedLines(host, note, lg, groups, grouped) {
     }
   }
   if (!peak) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
     if (note) note.textContent = '—';
     if (lg) lg.innerHTML = '';
@@ -5111,6 +5232,27 @@ function drawSpeedLines(host, note, lg, groups, grouped) {
 
   const xOf = t => PL + (t - t0) / span * iw;
   const yOf = v => PT + ih - ih * (v / max);
+
+  // 悬停按 x 最近点：各序列时间桶取并集（去重升序），缺样本的序列读数显示「—」
+  // （保留一行不跳行，便于跨序列对照同一时刻）。
+  const hovByGroup = groups.map(g => {
+    const m = new Map();
+    for (const p of g.pts) m.set(p.t, p);
+    return m;
+  });
+  const hovPts = [];
+  {
+    const seen = new Set();
+    for (const p of allPts) if (!seen.has(p.t)) { seen.add(p.t); hovPts.push(p); }
+  }
+  const hovYs = hovPts.map(hp => {
+    let topRate = null;
+    for (const m of hovByGroup) {
+      const p = m.get(hp.t);
+      if (p && p.rate !== null && (topRate === null || p.rate > topRate)) topRate = p.rate;
+    }
+    return topRate === null ? PT + ih : yOf(topRate);
+  });
 
   let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
 
@@ -5208,8 +5350,27 @@ function drawSpeedLines(host, note, lg, groups, grouped) {
            '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
   }
 
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
   out += '</svg>';
   host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: hovPts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => hovYs[i],
+    tipHtml: i => {
+      const hp = hovPts[i];
+      let html = chartTipTime(hp.raw || fmtTokTimeLabel(hp));
+      groups.forEach((g, gi) => {
+        const p = hovByGroup[gi].get(hp.t);
+        const has = p && p.rate !== null;
+        html += chartTipRow(g.color || 'var(--accent)', g.label || '吐字速率',
+          has ? fmtRate(p.rate) : '—');
+      });
+      return html;
+    }
+  });
 
   // 图例：分组形态按组名列（顺序同色序），单线形态恢复静态文案。
   if (lg) {
@@ -5277,12 +5438,14 @@ function renderUsageTtftChart(series) {
     pts.push({ t: t, scope: p.scope, raw: p.t, ms: ms > 0 ? ms : null, req: Number(p.requests || 0) });
   }
   if (!pts.length) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
     if (note) note.textContent = '—';
     return;
   }
   const valid = pts.filter(p => p.ms !== null);
   if (!valid.length) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无首 token 等待样本（只有流式请求有首帧观测）。</div>';
     if (note) note.textContent = '—';
     return;
@@ -5374,8 +5537,22 @@ function renderUsageTtftChart(series) {
            '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
   }
 
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
   out += '</svg>';
   host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: pts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => pts[i].ms === null ? PT + ih : yOf(pts[i].ms),
+    tipHtml: i => {
+      const p = pts[i];
+      return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
+        chartTipRow('var(--bh-3)', 'TTFT', p.ms === null ? '—' : fmtMs(p.ms)) +
+        chartTipRow('var(--ink-3)', '请求数', p.req + ' 次');
+    }
+  });
 }
 
 // fmtTokTip 图表 tooltip 的数值格式（与柱体标签同口径；前端测试以此为切片标记）。
@@ -6986,6 +7163,7 @@ function renderBalanceChart(series) {
   const host = $('bhChart');
   const rows = (series || []).filter(s => (s.points || []).length >= 1);
   if (!rows.length) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无余额采样。服务每 30 分钟自动记录一点，' +
       '余额刷新后即出现（也可点上方「刷新」立即采样一次）。</div>';
     return;
@@ -7067,9 +7245,11 @@ function renderBalanceChart(series) {
 
   // 色板序号只按**健康系列**推进：失效号用灰线但不占号，避免健康号换色。
   let liveIdx = 0;
+  const rowColors = [];
   rows.forEach((s, si) => {
     const dead = bhIsDead(s);
     const color = bhColorOf(s.uid, dead ? 0 : liveIdx++, dead);
+    rowColors[si] = color;
     // 先降采样再算坐标/画曲线：1434 点铺在 ~1700px 上每点仅 1.19px，
     // 控制点比像素还密，平滑展不开。每 3px 一个点既保留形状又让曲线成形
     // （保留桶内极值，尖峰不丢 —— 见 decimate 注释）。
@@ -7120,8 +7300,42 @@ function renderBalanceChart(series) {
     out += '<circle cx="' + last.x.toFixed(1) + '" cy="' + last.y.toFixed(1) + '" r="9" fill="transparent">' +
       '<title>' + esc(remarkText(s.uid, s.name || s.uid.slice(0, 8))) + '  当前 ' + fmtNum(last.c) + '</title></circle>';
   });
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+           '" visibility="hidden"/>';
   out += '</svg>';
   host.innerHTML = out;
+
+  // 悬停：按真实时间最近点（各账号采样时间并集）；某账号该时刻无采样显示「—」。
+  const hMs = new Set();
+  rows.forEach(s => (s.points || []).forEach(p => hMs.add(Number(p.t) * 1000)));
+  const hovTs = [...hMs].sort((a, b) => a - b);
+  const hovMaps = rows.map(s => {
+    const m = new Map();
+    (s.points || []).forEach(p => m.set(Number(p.t) * 1000, Number(p.c)));
+    return m;
+  });
+  const hovYs = hovTs.map(t => {
+    for (let i = 0; i < rows.length; i++) {
+      if (hovMaps[i].has(t)) return Y(hovMaps[i].get(t));
+    }
+    return PT + ih;
+  });
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: hovTs.map(t => X(t)),
+    guideY: [PT, PT + ih],
+    pointY: i => hovYs[i],
+    tipHtml: i => {
+      const t = hovTs[i];
+      let html = chartTipTime(fmtT(t));
+      rows.forEach((s, si) => {
+        const val = hovMaps[si].has(t) ? fmtNum(hovMaps[si].get(t)) : '—';
+        const nm = remarkText(s.uid, s.name || s.uid.slice(0, 8));
+        html += chartTipRow(rowColors[si] || 'var(--ink-3)', nm, val);
+      });
+      return html;
+    }
+  });
 
   const lg = $('bhLegend');
   // 账号名加 truncate 包装：超长名（如「汪羽杰（工作相关内容不要发v）」）会挤压卡头，
@@ -7132,164 +7346,260 @@ function renderBalanceChart(series) {
       '<span class="lg-name" title="' + esc(remarkText(s.uid, nm)) + '">' + remarkName(s.uid, esc(nm)) + '</span>';
   }).join(' ');
 }
-/* renderDailyBars 画「每日变化」分组柱状图：x = 日期，每账号一根。
-   与余额折线的区别：折线看"水位随时间"，这里看"每天的净变化量"（涨跌方向 + 幅度）。
-   不完整日（今日 / 服务中途启用那天）用低透明度 + 虚线描边标出 —— 否则
-   「今天只涨了一点」会被误读成「今天赚得少」，其实是当天还没采完。 */
+/* bhDailyFocusText 拼热力图读数条文案（纯函数，便于 node 切片测试）。
+   name 已由 remarkText 处理；v 为当日变化；full=false 表示该日采样不完整；
+   clipped=true 表示 |v| 超出色标（P90）。 */
+function bhDailyFocusText(name, day, v, full, clipped) {
+  const ds = String(day == null ? '' : day);
+  const md = ds.length >= 10 ? ds.slice(5) : ds;
+  let txt = md + ' · ' + String(name == null ? '' : name) + ' · ' +
+    (v > 0 ? '+' : '') + fmtNum(v);
+  if (full === false) txt += ' · ⚠ 采样不完整';
+  if (clipped) txt += ' · 超出色标';
+  return txt;
+}
+
+/* bhHmTarget 从事件目标向上找参与 hover 的热力图元素（格子 / 行头 / 列头）。 */
+function bhHmTarget(el, host) {
+  while (el && el !== host) {
+    if (el.getAttribute && (el.getAttribute('data-r') != null || el.getAttribute('data-c') != null)) return el;
+    el = el.parentNode;
+  }
+  return null;
+}
+/* bhHmHighlight 统一高亮所在行 / 所在列（r / c 可只给一个；都为 null 则清除）。 */
+function bhHmHighlight(host, r, c) {
+  if (!host || !host.querySelectorAll) return;
+  const els = host.querySelectorAll('.bh-hm-cell,.bh-hm-head,.bh-hm-colhd');
+  for (let i = 0; i < els.length; i++) {
+    const el = els[i];
+    const er = el.getAttribute ? el.getAttribute('data-r') : null;
+    const ec = el.getAttribute ? el.getAttribute('data-c') : null;
+    const on = (r != null && er === String(r)) || (c != null && ec === String(c));
+    if (el.classList) el.classList.toggle('hl', on);
+  }
+}
+function bhHmSetFocus(focus, text, live, pinned) {
+  if (!focus) return;
+  focus.textContent = text;
+  if (focus.classList) {
+    if (live) focus.classList.add('is-live'); else focus.classList.remove('is-live');
+    if (pinned) focus.classList.add('is-pinned'); else focus.classList.remove('is-pinned');
+  }
+}
+function bhHmCellText(cell) {
+  return bhDailyFocusText(
+    cell.getAttribute('data-name') || '',
+    cell.getAttribute('data-day') || '',
+    Number(cell.getAttribute('data-v') || 0),
+    cell.getAttribute('data-full') !== '0',
+    cell.getAttribute('data-clipped') === '1'
+  );
+}
+/* bhHmShowPinned 显示钉住的格子读数；没有钉住 / 格子已不在时回落提示文案。 */
+function bhHmShowPinned(host, focus) {
+  const pin = host && host._bhPin;
+  if (!pin || !host.querySelectorAll) {
+    bhHmSetFocus(focus, '鼠标移到格子上查看当天明细', false, false);
+    return false;
+  }
+  const cells = host.querySelectorAll('.bh-hm-cell');
+  let found = null;
+  for (let i = 0; i < cells.length; i++) {
+    const el = cells[i];
+    if (el.getAttribute && el.getAttribute('data-uid') === pin.uid && el.getAttribute('data-day') === pin.day) {
+      found = el; break;
+    }
+  }
+  if (!found) {
+    host._bhPin = null;
+    bhHmSetFocus(focus, '鼠标移到格子上查看当天明细', false, false);
+    return false;
+  }
+  for (let i = 0; i < cells.length; i++) {
+    const el = cells[i];
+    if (el.classList) el.classList.toggle('is-pinned', el === found);
+  }
+  bhHmSetFocus(focus, bhHmCellText(found), true, true);
+  return true;
+}
+function bhHmOnMove(host, ev) {
+  const t = bhHmTarget(ev && ev.target, host);
+  const focus = $('bhDailyFocus');
+  if (!t) {
+    bhHmHighlight(host, null, null);
+    bhHmShowPinned(host, focus);
+    return;
+  }
+  bhHmHighlight(host, t.getAttribute('data-r'), t.getAttribute('data-c'));
+  if (t.classList && t.classList.contains('bh-hm-cell')) {
+    bhHmSetFocus(focus, bhHmCellText(t), true, false);
+  } else {
+    bhHmShowPinned(host, focus);
+  }
+}
+function bhHmOnLeave(host) {
+  bhHmHighlight(host, null, null);
+  bhHmShowPinned(host, $('bhDailyFocus'));
+}
+function bhHmOnClick(host, ev) {
+  const t = bhHmTarget(ev && ev.target, host);
+  if (!t || !t.classList || !t.classList.contains('bh-hm-cell')) return;
+  const uid = t.getAttribute('data-uid') || '';
+  const day = t.getAttribute('data-day') || '';
+  const pin = host._bhPin;
+  if (pin && pin.uid === uid && pin.day === day) host._bhPin = null;
+  else host._bhPin = { uid: uid, day: day };
+  const cells = host.querySelectorAll ? host.querySelectorAll('.bh-hm-cell') : [];
+  for (let i = 0; i < cells.length; i++) {
+    const el = cells[i];
+    const on = !!host._bhPin && el.getAttribute &&
+      el.getAttribute('data-uid') === uid && el.getAttribute('data-day') === day;
+    if (el.classList) el.classList.toggle('is-pinned', on);
+  }
+  const focus = $('bhDailyFocus');
+  bhHmSetFocus(focus, bhHmCellText(t), true, !!host._bhPin);
+}
+
+/* renderDailyBars 画「每日变化」账号×日期热力图。
+   行 = 账号（series 顺序），列 = 所有出现过的日期并集（升序）。
+   颜色：绿=净增（var(--ok)）/ 红=净减（var(--bad)），深浅按 sqrt(|change|/P90) 压到
+   color-mix 透明度 —— sqrt 让中小值也有区分度，P90 截断避免单个异常值把其余刷成一片白。
+   三种特殊态可区分：change===0 → 中性空心格；无数据 → 空位（不画格）；
+   full===false → 斜纹叠加。超 P90 加右上角角标并在读数里注明。 */
 function renderDailyBars(series) {
   const host = $('bhDaily');
   if (!host) return;
+  series = series || [];
   // 收集所有日期（并集，升序）
   const daySet = new Set();
-  series.forEach(s => (s.daily || []).forEach(d => daySet.add(d.day)));
+  series.forEach(s => (s.daily || []).forEach(d => { if (d && d.day) daySet.add(d.day); }));
   const days = [...daySet].sort();
   if (!days.length) {
     host.innerHTML = '<div class="us-empty">暂无按日数据（需跨过零点后才出现第一天）。</div>';
     const lg = $('bhDailyLegend');
     if (lg) lg.innerHTML = '';
+    host._bhPin = null;
+    bhHmSetFocus($('bhDailyFocus'), '鼠标移到格子上查看当天明细', false, false);
+    host.onmousemove = null;
+    host.onmouseleave = null;
+    host.onclick = null;
     return;
   }
-  // 每个账号每天的变化值，以及是否有任一不完整
-  const map = new Map(); // uid -> {day: {change, full}}
-  const fullMap = new Map();
-  series.forEach(s => {
-    const m = {};
-    (s.daily || []).forEach(d => { m[d.day] = d.change; if (!d.full) fullMap.set(s.uid + '|' + d.day, true); });
-    map.set(s.uid, m);
+
+  const rowData = series.map(s => {
+    const dm = new Map();
+    (s.daily || []).forEach(d => { if (d && d.day) dm.set(d.day, d); });
+    return { s: s, dm: dm };
   });
-  // y 轴范围：正负分开，零轴居中
-  let hi = 0, lo = 0;
-  series.forEach(s => (s.daily || []).forEach(d => {
-    if (d.change > hi) hi = d.change;
-    if (d.change < lo) lo = d.change;
+
+  // 色标归一化：>=8 个非零值时取 P90(|change|)，不足 8 个用 max（不足 8 个时 P90 不可靠）。
+  const nzAbs = [];
+  rowData.forEach(row => row.dm.forEach((d, day) => {
+    const v = Number(d.change);
+    if (daySet.has(day) && Number.isFinite(v) && v !== 0) nzAbs.push(Math.abs(v));
   }));
-  // ⭐ 离群点裁剪（20261021）：纵轴用 P95 分位而非极值，超出者单独标记。
-  // 为什么：一次 +4414 的到账（如新手礼包）会把轴拉到 ±4414，其余日常 ±500
-  // 的波动被压成 2px 短线 —— 韦伯-费希纳定律：人读的是**比例**，轴被离群值
-  // 撑开后，真正想看的「今天比昨天多赚多少」在视觉上消失，80% 的像素在
-  // 表达「接近零」（数据墨水比极低）。
-  // 做法：把 |change| 排序取 P95 作为轴范围，超出者画成贴顶的三角标记 +
-  // title 标注真实值 —— 既保留离群点的存在感，又让主体数据可读。
-  const absVals = [];
-  series.forEach(sr => (sr.daily || []).forEach(d => {
-    if (!d || typeof d.change !== 'number') return;
-    if (!days.includes(d.day)) return;
-    absVals.push(Math.abs(d.change));
-  }));
-  if (absVals.length >= 8) {
-    absVals.sort((a, b) => a - b);
-    const p95 = absVals[Math.floor(absVals.length * 0.95)];
-    // 只用 P95 收窄「明显比主体大一个量级」的离群点；不无条件裁剪，
-    // 否则数据本身就在高位时会被误裁。判据：极值 > P95 的 3 倍才启用。
-    const curMax = Math.max(Math.abs(hi), Math.abs(lo));
-    if (p95 > 0 && curMax > p95 * 3) {
-      hi = Math.min(hi, p95 * 1.12);
-      lo = Math.max(lo, -p95 * 1.12);
-    }
+  nzAbs.sort((a, b) => a - b);
+  let scale = 0;
+  if (nzAbs.length) {
+    scale = nzAbs.length >= 8
+      ? nzAbs[Math.min(nzAbs.length - 1, Math.floor((nzAbs.length - 1) * 0.9))]
+      : nzAbs[nzAbs.length - 1];
   }
 
-  // 上下独立缩放 + 各留 12% 余量（不再强制对称）。
-  // 为什么：强制对称（hi=lo=-span）在"几乎只涨"的数据上会把下半区留成
-  // 5 倍空白（实测 +1998/-393 → 轴 ±1998），视觉上又空又怪，且正柱贴顶。
-  // 独立缩放让柱高比例真实反映数值比例。
-  // 边界断言（§十：不得产出物理上不可能的值）：日变化可正可负，故只在
-  // 该侧确有数据时才外扩；两侧都无数据时兜底 ±1 避免除零。
-  if (hi > 0) hi *= 1.12;
-  if (lo < 0) lo *= 1.12;
-  // 单侧有数据时，给另一侧留一点呼吸空间，否则零轴贴边、柱子像被裁掉。
-  if (hi > 0 && lo === 0) lo = -Math.max(1, hi * 0.15);
-  if (lo < 0 && hi === 0) hi = Math.max(1, -lo * 0.15);
-  if (hi === 0 && lo === 0) { hi = 1; lo = -1; }
+  // 今日列：用浏览器本地日期（与服务端时区可能不同，但这里只判断窗口里有没有「今天那格」）。
+  const now = new Date();
+  const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' +
+    String(now.getDate()).padStart(2, '0');
 
-  // 坐标系 1:1（同余额折线，见 measureWidth 注释）。
-  const W = measureWidth(host), H = 180, PL = 56, PR = 12, PT = 14, PB = 34;
-  const iw = W - PL - PR, ih = H - PT - PB;
-  const Y = v => PT + ih - ih * ((v - lo) / (hi - lo));
-  const zeroY = Y(0);
+  // 自适应格宽：目标 18~24px，窄容器最低 10px（再窄就横向滚动，不糊成一团）。
+  const HEAD_W = 150, GAP = 1;
+  const nDays = days.length;
+  const colW = Math.max(10, Math.min(24,
+    Math.floor((measureWidth(host) - HEAD_W - GAP * nDays) / nDays) || 10));
 
-  const nAcc = Math.max(1, series.length);
-  const groupW = iw / days.length;
-  const bw = Math.max(2, Math.min(14, (groupW - 8 - Math.max(0, nAcc - 1)) / nAcc));
+  // 日期标签稀疏显示：沿用「天数/3+1，夹 2~10」的间隔（与上方水位图同一口径）。
+  const every = Math.max(1,
+    Math.ceil(nDays / Math.max(2, Math.min(10, Math.ceil(nDays / 3) + 1))));
 
-  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img">';
-  // 网格（4 档）+ 零轴加粗
-  for (let i = 0; i <= 4; i++) {
-    const v = lo + (hi - lo) * i / 4;
-    const y = Y(v);
-    const isZero = Math.abs(v) < Math.max(hi, -lo) / 8;
-    out += '<line class="' + (isZero ? 'ax' : 'gl') + '" x1="' + PL + '" y1="' + y.toFixed(1) +
-      '" x2="' + (W - PR) + '" y2="' + y.toFixed(1) + '"/>';
-    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' +
-      (v > 0 ? '+' : '') + fmtNum(Math.round(v)) + '</text>';
-  }
-  // 色板序号只按健康系列推进，与折线同一口径（见 bhColorOf 注释）——
-  // 否则同一账号在两张图上颜色不同。
-  const barColor = new Map();
-  let barLive = 0;
-  series.forEach(s => {
-    const dead = bhIsDead(s);
-    barColor.set(s.uid, bhColorOf(s.uid, dead ? 0 : barLive++, dead));
-  });
-  // 每日一组柱
+  let out = '<div class="bh-hm-scroll"><div class="bh-hm" role="grid" style="grid-template-columns:' +
+    HEAD_W + 'px repeat(' + nDays + ',' + colW + 'px)">';
+  out += '<div class="bh-hm-corner" style="grid-row:1;grid-column:1" aria-hidden="true">' +
+    '<span>账号</span><span class="bh-hm-num">合计</span><span class="bh-hm-num">今日</span></div>';
   days.forEach((day, di) => {
-    const gx = PL + di * groupW;
-    series.forEach((s, si) => {
-      const v = (map.get(s.uid) || {})[day];
-      if (v === undefined) return;
-      const color = barColor.get(s.uid) || 'var(--ink-3)';
-      // 组内柱之间留 1px 缝：无缝隙时相邻两柱会被知觉成一个整体
-      // （格式塔共边界效应），看不出"两根独立的柱"。
-      const gap = nAcc > 1 ? 1 : 0;
-      const x = gx + (groupW - (bw * nAcc + gap * (nAcc - 1))) / 2 + si * (bw + gap);
-      const y0 = Math.min(zeroY, Y(v)), h = Math.max(1, Math.abs(Y(v) - zeroY));
-      const incomplete = fullMap.get(s.uid + '|' + day);
-      // <title> 必须挂在柱子自己身上：作为 <svg> 根的直接子节点时浏览器把它当整图
-      // 说明，于是**所有柱子共用第一条**（issue #289；token 图同理，见 renderUsageChart）。
-      const tip = '<title>' + esc(remarkText(s.uid, s.name || s.uid.slice(0, 8))) + '  ' + esc(day) + '\n' +
-        (v > 0 ? '+' : '') + fmtNum(v) + (incomplete ? '\n⚠️ 该日采样不完整（当天未结束或中途启用）' : '') + '</title>';
-      // 零值画一条中性底痕（与 buka 规范一致：0 值也要可见）
-      if (v === 0) {
-        out += '<rect x="' + x.toFixed(1) + '" y="' + (zeroY - 1).toFixed(1) + '" width="' + bw.toFixed(1) +
-          '" height="2" fill="var(--line)" rx="1">' + tip + '</rect>';
-      } else {
-        // 离群点（超出裁剪后的轴范围）：柱子贴边 + 顶部三角标记，
-        // 让读者一眼看出「这根比轴还高」，而不是误以为它只有这么高。
-        const clippedHi = v > hi, clippedLo = v < lo;
-        out += '<rect x="' + x.toFixed(1) + '" y="' + y0.toFixed(1) + '" width="' + bw.toFixed(1) +
-          '" height="' + h.toFixed(1) + '" fill="' + (v > 0 ? 'var(--ok)' : 'var(--bad)') + '"' +
-          (incomplete ? ' opacity=".38" stroke="' + color + '" stroke-width="1" stroke-dasharray="2 2"' : '') +
-          ' rx="1.5">' + tip + '</rect>';
-        if (clippedHi || clippedLo) {
-          const ty = clippedHi ? PT : PT + ih;
-          out += '<path d="M' + (x + bw / 2).toFixed(1) + ' ' + (clippedHi ? ty : ty - 5).toFixed(1) +
-            ' l-3.5 ' + (clippedHi ? 5 : -5) + ' h7 z" fill="var(--ink-2)" opacity=".9">' +
-            '<title>超出纵轴范围（已裁剪），实际 ' + (v > 0 ? '+' : '') + fmtNum(v) + '</title></path>';
-        }
-      }
-    });
-    // x 轴日期标签（稀疏）
-    // 与上方「积分水位」图同一口径（天数 / 3 + 1，夹在 2~10 之间），保证可纵向对照。
-    const every = Math.max(1, Math.ceil(days.length / Math.max(2, Math.min(10, Math.ceil(days.length / 3) + 1))));
-    if (di % every === 0) {
-      out += '<text class="tk" x="' + (gx + groupW / 2).toFixed(1) + '" y="' + (H - 12) +
-        '" text-anchor="middle">' + esc(day.slice(5)) + '</text>';
-    }
+    out += '<div class="bh-hm-colhd" data-c="' + di + '" role="columnheader" aria-label="' + esc(day) + '"' +
+      ' style="grid-row:1;grid-column:' + (di + 2) + '">' +
+      (di % every === 0 ? '<span class="bh-hm-daytxt">' + esc(day.slice(5)) + '</span>' : '') +
+      '</div>';
   });
-  out += '</svg>';
+
+  rowData.forEach((row, si) => {
+    const s = row.s;
+    const dead = bhIsDead(s);
+    const nm = remarkText(s.uid, s.name || String(s.uid || '').slice(0, 8));
+    const sum = (s.daily || []).reduce((a, d) => a + (Number(d.change) || 0), 0);
+    const sumTxt = (sum > 0 ? '+' : '') + fmtNum(sum);
+    const todayRec = row.dm.get(today);
+    const todayTxt = todayRec
+      ? ((Number(todayRec.change) > 0 ? '+' : '') + fmtNum(todayRec.change))
+      : '—';
+    const deadTag = dead ? '<span class="bh-hm-dead">·已失效</span>' : '';
+    out += '<div class="bh-hm-head' + (dead ? ' is-dead' : '') + '" data-r="' + si +
+      '" role="rowheader" aria-label="' +
+      esc(nm + (dead ? ' ·已失效' : '') + ' 合计 ' + sumTxt + ' 今日 ' + todayTxt) + '"' +
+      ' style="grid-row:' + (si + 2) + ';grid-column:1">' +
+      '<span class="bh-hm-name">' + esc(nm) + deadTag + '</span>' +
+      '<span class="bh-hm-num bh-hm-sum">' + esc(sumTxt) + '</span>' +
+      '<span class="bh-hm-num bh-hm-today">' + esc(todayTxt) + '</span>' +
+      '</div>';
+
+    days.forEach((day, di) => {
+      const rec = row.dm.get(day);
+      if (!rec) return;                       // 无数据：空位（不画色格）
+      const v = Number(rec.change) || 0;
+      const isFull = rec.full !== false;
+      const abs = Math.abs(v);
+      const clipped = scale > 0 && abs > scale;
+      const ratio = scale > 0 ? Math.min(1, Math.sqrt(abs / scale)) : 0;
+      let cls = 'bh-hm-cell';
+      if (v > 0) cls += ' is-pos';
+      else if (v < 0) cls += ' is-neg';
+      else cls += ' is-zero';
+      if (!isFull) cls += ' is-partial';
+      if (clipped) cls += ' is-clipped';
+      if (dead) cls += ' is-dead';
+      const pct = Math.round(12 + 88 * ratio);
+      const bg = v === 0 ? '' :
+        'background:color-mix(in srgb, var(--' + (v > 0 ? 'ok' : 'bad') + ') ' + pct + '%, transparent);';
+      const label = bhDailyFocusText(nm, day, v, isFull, clipped);
+      out += '<div class="' + cls + '" data-r="' + si + '" data-c="' + di + '"' +
+        ' data-uid="' + esc(s.uid) + '" data-day="' + esc(day) + '"' +
+        ' data-name="' + esc(nm) + '" data-v="' + esc(v) + '"' +
+        ' data-full="' + (isFull ? '1' : '0') + '" data-clipped="' + (clipped ? '1' : '0') + '"' +
+        ' role="gridcell" aria-label="' + esc(label) + '"' +
+        ' style="grid-row:' + (si + 2) + ';grid-column:' + (di + 2) + ';' + bg + '"></div>';
+    });
+  });
+  out += '</div></div>';
   host.innerHTML = out;
 
-  // 图例：柱色表示**涨跌**（绿=净增、红=净减），不表示账号——账号由组内
-  // 左→右的位置区分（与下方表格行序一致）。故这里只说明颜色语义，
-  // 再按位置列出账号顺序，避免"颜色=账号"的错误暗示。
   const lg = $('bhDailyLegend');
   if (lg) lg.innerHTML =
-    '<span class="lg-key"><i class="sw" style="background:var(--ok)"></i>净增</span>' +
-    '<span class="lg-key"><i class="sw" style="background:var(--bad)"></i>净减</span>' +
-    '<span class="lg-sep"></span>' +
-    '<span class="lg-order">组内左→右：' +
-    series.map((s, i) => (i + 1) + '. ' + remarkName(s.uid, esc(s.name || s.uid.slice(0, 8)))).join('　') +
-    '</span>';
+    '<span class="bh-hm-scale">' +
+      '<span class="bh-hm-scaletxt">−' + esc(fmtNum(scale)) + ' / 0 / +' + esc(fmtNum(scale)) + '</span>' +
+      '<i class="bh-hm-scalebar" aria-hidden="true"></i>' +
+    '</span>' +
+    '<span class="lg-key"><i class="bh-hm-sw is-partial"></i>斜纹=采样不完整</span>' +
+    '<span class="lg-key"><i class="bh-hm-sw is-zero"></i>空心=零变化</span>' +
+    '<span class="lg-key"><i class="bh-hm-sw is-void"></i>空白=无采样</span>';
+
+  bhHmShowPinned(host, $('bhDailyFocus'));
+  // 属性赋值而非 addEventListener：innerHTML 重渲染后不会重复绑定。
+  host.onmousemove = function (ev) { bhHmOnMove(host, ev); };
+  host.onmouseleave = function () { bhHmOnLeave(host); };
+  host.onclick = function (ev) { bhHmOnClick(host, ev); };
 }
+
 /* 取某账号的「今日/昨日」变化（用于表格列）。 */
 function dayChangeOf(s, which) {
   const d = s.daily || [];
@@ -7497,7 +7807,7 @@ async function loadBalance() {
     const rows = inRealm.filter(s => !isDead(s));
     const deadRows = inRealm.filter(isDead);
     renderBalanceChart(inRealm);  // 折线画全部：失效号用灰线保留历史轨迹（表格才做统计剔除）
-    renderDailyBars(inRealm);    // 同上：柱子也画全，灰线/灰柱表示已失效
+    renderDailyBars(inRealm);    // 同上：热力图行也画全，失效号整行降透明度并标「·已失效」
     // 分域小计：同域内可加（语义成立）；**不做跨域总计**——cn 与 global 的
     // 积分不同源、不可互换，相加得出的数没有意义（见 BH_REALMS 注释）。
     let total = 0, delta = 0;
