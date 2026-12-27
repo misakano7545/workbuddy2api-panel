@@ -574,9 +574,14 @@ type Snapshot struct {
 	TPSByAccount    []AccountTPSSeries `json:"tps_by_account,omitempty"`
 	CreditByAccount []CreditAgg        `json:"credit_by_account"`
 	CreditByModel   []CreditAgg        `json:"credit_by_model"`
-	Buckets         int                `json:"buckets"`
-	FileBytes       int64              `json:"file_bytes"`
-	Since           string             `json:"since,omitempty"`
+	// DeepSeekRef 窗口内 token 按 DeepSeek 官网价折算的参考（见 deepseek_ref.go）；
+	// 只按 token 量与官价计算，与积分样本无关（无样本时 per_100_cny 为 0）。
+	DeepSeekRef *DeepSeekRef `json:"deepseek_ref,omitempty"`
+	// DeepSeekRefByModel 按实际模型（ByModel 同 key）的官网价折算，见 deepseek_ref.go。
+	DeepSeekRefByModel []DeepSeekRefRow `json:"deepseek_ref_by_model,omitempty"`
+	Buckets            int              `json:"buckets"`
+	FileBytes          int64            `json:"file_bytes"`
+	Since              string           `json:"since,omitempty"`
 	// LastError/FailedFlushes 落盘健康观测：失败计数与最近一次错误（面板可显示
 	// 「用量文件已 N 轮没写成功」）；零值省略，健康时不出现。
 	LastError     string `json:"last_error,omitempty"`
@@ -688,26 +693,33 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	// 即时间序（同前缀内同格式排序；"d:" 恒早于 "h:"——日桶只来自 90 天前的小时折叠）。
 	since := ""
 	matched := 0
+	dsRef := newDSRefAcc()
+	dsModelAgg := map[string]*dsModelAcc{}
 	for i := range bs {
 		b := &bs[i]
 		if b.Scope < since || since == "" {
 			since = b.Scope
 		}
+		// 一次解析，窗口过滤与官网价折算共用同一个时刻（"d:" 日桶 = 当日 00:00）。
+		bts, btOK := bucketTime(b.Scope)
 		if windowed {
-			ts, ok := bucketTime(b.Scope)
 			// 解析失败的脏桶不进窗口聚合（也不该出现在任何口径里）。
-			if !ok {
+			if !btOK {
 				continue
 			}
-			if !from.IsZero() && ts.Before(from) {
+			if !from.IsZero() && bts.Before(from) {
 				continue
 			}
-			if !to.IsZero() && ts.After(to) {
+			if !to.IsZero() && bts.After(to) {
 				continue
 			}
 		}
 		matched++
 		total.add(b)
+		if btOK {
+			// 官网价参考：小时桶按桶起点判峰谷；日桶无小时信息按谷价（下界）。
+			dsRef.add(b, bts, strings.HasPrefix(b.Scope, "h:"))
+		}
 
 		if realmAgg[b.Realm] == nil {
 			realmAgg[b.Realm] = &aggAcc{}
@@ -731,6 +743,19 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 			modelAgg[mName] = &aggAcc{}
 		}
 		modelAgg[mName].add(b)
+		// 按模型（与 by_model 同 key）累计官网价等效费用与实测积分。
+		// 只在命中官价或确有积分样本时建行，不给别家模型造 0 行。
+		if btOK {
+			mp := dsModelPriceFor(mName)
+			if mp != nil || b.CRN > 0 {
+				dm := dsModelAgg[mName]
+				if dm == nil {
+					dm = &dsModelAcc{}
+					dsModelAgg[mName] = dm
+				}
+				dm.addBucket(b, bts, strings.HasPrefix(b.Scope, "h:"), mp)
+			}
+		}
 
 		if strings.HasPrefix(b.Scope, "h:") {
 			scope := strings.TrimPrefix(b.Scope, "h:")
@@ -805,6 +830,8 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		LastError:       lastErr,
 		FailedFlushes:   failedFlushes,
 	}
+	snap.DeepSeekRef = dsRef.finish(snap.Totals.Credits, snap.Totals.CreditSamples)
+	snap.DeepSeekRefByModel = dsModelRows(dsModelAgg)
 	for i := range snap.ByAccount {
 		snap.ByAccount[i].Realm = acctRealm[snap.ByAccount[i].Key]
 	}

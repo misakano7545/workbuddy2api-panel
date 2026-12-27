@@ -32,10 +32,15 @@ let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: prefGet
 const restOpen = Object.create(null);
 let mdAll = [], mdProbes = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
+// mdUsageCost 近 24h 按模型的官网价折算（deepseek_ref_by_model），模型页「24h 官网成本」列用。
+let mdUsageCost = {};
 let reqFilter = { q: '', outcome: '' };
 let logTab = 'events';
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
+// usDsRefIdx「100 积分 ≈ 官网价」卡片当前选中的 DeepSeek 参考模型下标
+// （列表由 /panel/api/usage 的 deepseek_ref.models 给；默认第 0 个 = V4 Flash）。
+let usDsRefIdx = 0;
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 
 const $ = id => document.getElementById(id);
@@ -1687,6 +1692,15 @@ if (usStatsEl && typeof usStatsEl.addEventListener === 'function') {
     const card = ev.target.closest('[data-kpi-act]');
     if (card && card.dataset.kpiAct === 'tokenUnit') toggleTokenUnit();
   });
+}// 官网价参考卡片（dsRef）：点一下换下一个参考模型（Flash → Pro → …，列表后端给）。
+const usCreditStatsEl = $('usCreditStats');
+if (usCreditStatsEl && typeof usCreditStatsEl.addEventListener === 'function') {
+  usCreditStatsEl.addEventListener('click', ev => {
+    const card = ev.target.closest('[data-kpi-act]');
+    if (!card || card.dataset.kpiAct !== 'dsRef') return;
+    const ms = (usageData && usageData.deepseek_ref && usageData.deepseek_ref.models) || [];
+    if (ms.length > 1) { usDsRefIdx = (usDsRefIdx + 1) % ms.length; renderUsage(usageData); }
+  });
 }if ($('accGroupFilter')) {
   $('accGroupFilter').onchange = () => {
     accGroupFilter = $('accGroupFilter').value;
@@ -1917,24 +1931,27 @@ function imageRateCell(m) {
 
 async function loadModels(force) {
   const tb = $('mdBody');
-  tb.innerHTML = '<tr><td colspan="9"><div class="empty">正在向上游查询…</div></td></tr>';
+  tb.innerHTML = '<tr><td colspan="10"><div class="empty">正在向上游查询…</div></td></tr>';
   try {
     // 探测、模型锁与最近请求都是本地可选增强：任一失败不影响模型目录本身。
     // 可用性标签不额外发推理请求，只用模型锁和最近真实请求结果合成。
     // force=true（「重新获取」按钮）：带 refresh=1 让后端清掉 global 目录 1h 缓存，
     // 真正重新问一次上游，否则点多少次都是同一份缓存（issue #216 现象 3）。
-    const [d, pr, st, rm] = await Promise.all([
+    const [d, pr, st, rm, us] = await Promise.all([
       api('models' + (force ? '?refresh=1' : '')),
       api('model_probes').catch(() => ({})),
       api('overview').catch(() => ({})),
       api('request_metrics').catch(() => ({})),
+      api('usage?hours=24').catch(() => ({})),
     ]);
     mdAll = d.models || [];
     mdProbes = pr.probes || {};
     mdLocks = Array.isArray(st.model_locks) ? st.model_locks : [];
     mdRecent = Array.isArray(rm.recent) ? rm.recent : [];
+    mdUsageCost = {};
+    (us.deepseek_ref_by_model || []).forEach(r => { mdUsageCost[r.key] = r; });
     if (!mdAll.length) {
-      tb.innerHTML = '<tr><td colspan="9"><div class="empty">上游未返回模型</div></td></tr>';
+      tb.innerHTML = '<tr><td colspan="10"><div class="empty">上游未返回模型</div></td></tr>';
       $('mdCount').textContent = '';
       $('mdNote').textContent = '上游未返回模型';
       return;
@@ -1955,7 +1972,7 @@ async function loadModels(force) {
     refreshEffortDowngradeNote(); // 模型目录到位后才知道哪些档位会降级
   } catch (e) {
     mdAll = [];
-    tb.innerHTML = '<tr><td colspan="9"><div class="empty">' + esc(e.message) + '</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="10"><div class="empty">' + esc(e.message) + '</div></td></tr>';
     $('mdCount').textContent = '';
   }
 }
@@ -2170,7 +2187,18 @@ function mdRowHtml(m, pr) {
     '<td>' + (m.default_effort && !m.image_generation ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span style="color:var(--ink-3)">—</span>') + '</td>' +
     '<td class="efs" style="white-space:normal">' + effs + '</td>' +
     '<td class="num">' + (m.context_length ? Math.round(m.context_length / 1000) + 'K' : '—') + '</td>' +
-    outCell(m, pr) + vis + '</tr>';
+    outCell(m, pr) + mdCostCell(m.id) + vis + '</tr>';
+}
+
+/* mdCostCell 模型行的「24h 官网成本」：取 /panel/api/usage?hours=24 的
+   deepseek_ref_by_model（同一套 DeepSeek 官网价折算）。测试 VM 里没有该全局 → 空占位。 */
+function mdCostCell(id) {
+  const m = typeof mdUsageCost === 'undefined' ? null : mdUsageCost;
+  const r = m && (m[id] || m[String(id).replace(/^(cn|global):/, '')]);
+  if (!r || !r.has_price) return '<td class="num">—</td>';
+  const tip = '近 24h 按 DeepSeek 官网价折算：¥' + Number(r.cny || 0).toFixed(2) +
+    (Number(r.per_100_cny) > 0 ? ' · 100 积分 ≈ ¥' + Number(r.per_100_cny).toFixed(2) : '');
+  return '<td class="num" title="' + esc(tip) + '">¥' + Number(r.cny || 0).toFixed(2) + '</td>';
 }
 
 // mdTestResults 单模型测试的最近结果（模型 id → 一小段 HTML）。放在渲染数据里而不是
@@ -2184,7 +2212,7 @@ function renderModels() {
   // 即回到排序规则给出的原位置——不额外记忆旧下标，避免两套顺序互相漂移。
   const list = sorted.filter(m => !m.hidden).concat(sorted.filter(m => m.hidden));
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="9"><div class="empty">没有符合当前筛选条件的模型</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="10"><div class="empty">没有符合当前筛选条件的模型</div></td></tr>';
   } else {
     tb.innerHTML = list.map(m => mdRowHtml(m, mdProbeOf(m.id))).join('');
   }
@@ -4166,12 +4194,13 @@ function usStat(v, k, cls) {
 
 /* usKpi 用量页的指标卡。比账号池的 .stat 多两样：语义色轨（cls）与副标题（sub，
    放"占比 / 均速率"这类解释性数字）；bar 是卡片内的构成条 HTML，只有需要时才传。 */
-function usKpi(v, k, cls, sub, bar, act) {
+function usKpi(v, k, cls, sub, bar, act, actTip) {
   // act：可选动作名，非空时整张卡可点（目前只有「总 token」用它切单位）。
   // 做成整卡可点而不是加小按钮：KPI 卡本身够大，加按钮反而挤；且用户的直觉
   // 就是「点这个数字看看另一种写法」。
   const actAttr = act
-    ? ' data-kpi-act="' + esc(act) + '" style="cursor:pointer" title="点击切换单位（英文 / 中文数量级）"'
+    ? ' data-kpi-act="' + esc(act) + '" style="cursor:pointer" title="' +
+      esc(actTip || '点击切换单位（英文 / 中文数量级）') + '"'
     : '';
   return '<div class="kpi ' + (cls || '') + '"' + actAttr + '>' +
     '<div class="k">' + esc(k) + '</div>' +
@@ -4203,7 +4232,7 @@ function usPct(part, total) {
 
 /* usRow 生成一行。mid 是插在「名称」之后、请求数之前的额外单元格（如「域」列）。
    withPerf 控制延迟/速率两列；列开关显式传入，避免调用方改动后与表头错列。 */
-function usRow(name, sub, a, mid, withPerf, nameHtml) {
+function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
   return '<tr>' +
     '<td class="mark" aria-hidden="true"></td>' +
     '<td>' + (nameHtml || esc(name)) + (sub ? '<div class="note">' + esc(sub) + '</div>' : '') + '</td>' +
@@ -4219,6 +4248,7 @@ function usRow(name, sub, a, mid, withPerf, nameHtml) {
       ? '<td class="num">' + fmtMs(a.avg_latency_ms) + '</td>' +
         '<td class="num">' + fmtRate(a.avg_tokens_per_second) + '</td>'
       : '') +
+    (tail || '') +
     '</tr>';
 }
 
@@ -4227,7 +4257,7 @@ function usRow(name, sub, a, mid, withPerf, nameHtml) {
    现在合成一个 box：表头由维度定义生成，行渲染复用 usRow，切换零请求。 */
 const US_DIMS = {
   account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 12 },
-  model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 8 },
+  model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 9 },
   realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
 };
 
@@ -4250,6 +4280,7 @@ function usDimHead(dim) {
     '<th class="num">请求</th><th class="num">失败</th>' +
     '<th class="num">Prompt</th><th class="num">缓存命中率</th><th class="num">Completion</th><th class="num">合计</th>' +
     (m.withPerf ? '<th class="num">均延迟</th><th class="num">均速率</th>' : '') +
+    (dim === 'model' ? '<th class="num" title="按 DeepSeek 官网价折算（峰谷/周末/节假日口径同 dsh）；未命中官价表的模型显示 —">官网等效成本</th>' : '') +
     '</tr>';
 }
 
@@ -4282,6 +4313,9 @@ function renderUsageDim() {
     realm: (d.by_realm || []).length,
   });
   $('usDimHead').innerHTML = usDimHead(usDim);
+  // 按模型行的官网等效成本（deepseek_ref_by_model，key 与 by_model 同口径）。
+  const dsRefRows = {};
+  (d.deepseek_ref_by_model || []).forEach(r => { dsRefRows[r.key] = r; });
   $('usDimBody').innerHTML = rows.map(x => {
     const isAcct = usDim === 'account';
     const key = isAcct ? String(x.key || '').slice(0, 8) : x.key;
@@ -4301,9 +4335,20 @@ function renderUsageDim() {
       x,
       isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' + planCell : '',
       m.withPerf,
-      isAcct ? remarkNameWithUID(x.key, esc(key)) : '');
+      isAcct ? remarkNameWithUID(x.key, esc(key)) : '',
+      usDim === 'model' ? usModelCostCell(dsRefRows[x.key]) : '');
   }).join('') || '<tr><td colspan="' + m.span + '" class="empty">暂无数据</td></tr>';
   $('usDimNote').textContent = rows.length + ' 行 · 请求数含失败尝试';
+}
+
+/* usModelCostCell 按模型行的「官网等效成本」单元格（data 来自 deepseek_ref_by_model，
+   与顶部「100 积分 ≈ 官网价」卡片同一窗口、同一峰谷口径）。 */
+function usModelCostCell(r) {
+  if (!r) return '<td class="num">—</td>';
+  if (!r.has_price) return '<td class="num" title="该模型不在 DeepSeek 官价表内，不折算">—</td>';
+  const tip = 'DeepSeek 官网价折算：本窗口等效 ¥' + Number(r.cny || 0).toFixed(2) +
+    (Number(r.per_100_cny) > 0 ? ' · 100 积分 ≈ ¥' + Number(r.per_100_cny).toFixed(2) : '');
+  return '<td class="num" title="' + esc(tip) + '">¥' + Number(r.cny || 0).toFixed(2) + '</td>';
 }
 
 /* 积分扣除：按账号 / 按模型两个维度共用一张表（同上，两个 box 合成一个）。 */
@@ -4411,15 +4456,29 @@ function renderUsage(d) {
   $('usNote').textContent = note;
   $('usNote').title = note; // 窄屏单行截断时靠悬停看全
 
-  // 积分扣除的四张卡片与说明。
+  // DeepSeek 官网价参考（口径见 internal/usage/deepseek_ref.go，同 dsh 的定价算法）：
+  // 100 积分按窗口内 token 构成折算成官网价多少元；点卡片切换参考模型。
+  const dref = usageData.deepseek_ref || {};
+  const drefMs = Array.isArray(dref.models) ? dref.models : [];
+  if (usDsRefIdx >= drefMs.length) usDsRefIdx = 0;
+  const drefCur = drefMs[usDsRefIdx] || null;
+  const drefVal = drefCur && Number(drefCur.per_100_cny) > 0
+    ? '¥' + Number(drefCur.per_100_cny).toFixed(2) : '—';
+  const drefSub = drefCur
+    ? ('DeepSeek ' + drefCur.label + ' 官价 · 本窗口等效 ¥' + Number(drefCur.cny || 0).toFixed(2) +
+       (drefMs.length > 1 ? ' · 点击切模型' : ''))
+    : '本窗口无积分 / token 数据';
+  // 积分扣除的卡片与说明（5 张原有 + 1 张官网价参考）。
   $('usCreditStats').innerHTML =
-    usKpi(fmtCredit(t.credits), '扣除积分', 'c-accent', '按上游 usage.credit 累计') +
+    usKpi(fmtCredit(t.credits), '扣除积分', 'c-accent', ' 按上游 usage.credit 累计') +
     usKpi(fmtTok(t.credit_tokens), '匹配 Token', 'c-mute', '与积分同时观测到的 Token') +
     usKpi(fmtCreditRatio(t.credits_per_1m_tokens, t.credit_samples, t.credit_tokens),
       '平均积分 / 1M Token', 'c-ok', '越低越划算') +
     usKpi(String(t.credit_samples || 0), '有效积分样本', 'c-mute', '缺字段的历史不参与折算') +
     usKpi(cacheRateText(t.cache_hit_tokens, t.cache_miss_tokens), '缓存命中率', 'c-mute',
-      '上游前缀缓存命中 / (命中+未命中)；低命中意味着费用数倍放大');
+      '上游前缀缓存命中 / (命中+未命中)；低命中意味着费用数倍放大') +
+    usKpi(drefVal, '100 积分 ≈ 官网价', 'c-ok', drefSub, '', 'dsRef',
+      drefMs.length > 1 ? '点击切换 DeepSeek 参考模型：' + drefMs.map(m => m.label).join(' / ') : '按 DeepSeek 官网价折算');
   $('usCreditNote').textContent =
     (usageData.credit_by_account || []).length + ' 个账号 · ' +
     (usageData.credit_by_model || []).length + ' 个模型倍率分组 · 仅统计与积分同时观测到的 Token';
