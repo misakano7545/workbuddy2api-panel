@@ -63,7 +63,7 @@ func (e entry) has(uid string) bool {
 // Config 路由依赖；Available 返回"可用账号"（healthy 且未占满在途）的有序 uid 列表，
 // 由 pool.AvailableUIDs 提供。Store 可为 redisstore.Noop（纯内存）。
 type Config struct {
-	TTL        time.Duration
+	TTL time.Duration
 	// TTLFor 按模型返回粘性 TTL（如按模型缓存有效期自动调参）；nil 或返回 <=0
 	// 时回落 TTL。可在运行期经 SetTTLFor 热替换。
 	TTLFor     func(model string) time.Duration
@@ -78,6 +78,10 @@ type Config struct {
 	// 校验，会话会被钉在这个号上反复失败——正是"限额后换不动号"的观感来源。
 	AvailableForModel func(model string) []string
 
+	// PersistPath 非空时把绑定快照落盘到该 JSON 文件（重启恢复用；redisstore 未配
+	// 时的本地兜底）。空 = 不落盘。见 persist.go。
+	PersistPath string
+
 	// HistoryDepth 每个会话保留的候选账号数量（MRU 列表长度）。
 	// 0 或负数取默认 3；1 = 退回单值绑定（与引入本字段之前的行为逐字一致）。
 	//
@@ -89,10 +93,11 @@ type Config struct {
 
 // Router 会话粘性路由器。
 type Router struct {
-	mu      sync.RWMutex
-	entries map[string]entry
-	cfg     Config
-	stop    chan struct{}
+	mu           sync.RWMutex
+	entries      map[string]entry
+	cfg          Config
+	stop         chan struct{}
+	persistTimer *time.Timer // 本地落盘去抖定时器（见 persist.go）
 }
 
 // New 构建路由器。若 cfg.Store 为 nil 则用 Noop（纯内存）；cfg.Available 为 nil 视为空池。
@@ -150,14 +155,16 @@ func (r *Router) StartGC() {
 	}()
 }
 
-// StopGC 停止后台 GC（幂等）。
+// StopGC 停止后台 GC（幂等），并同步冲一次粘性绑定落盘（升级/重启不丢粘性）。
 func (r *Router) StopGC() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.stop != nil {
-		close(r.stop)
-		r.stop = nil
+	stop := r.stop
+	r.stop = nil
+	r.mu.Unlock()
+	if stop != nil {
+		close(stop)
 	}
+	r.flushPersist()
 }
 
 // LoadFromStore 启动时从 redisstore 恢复绑定（内存覆盖本地，读操作仅此处发生）。
@@ -262,6 +269,7 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 			promoted := promote(e2.uids, uid)
 			r.entries[key] = entry{uids: promoted, lastActive: now, model: model}
 			r.cfg.Store.SetBind(key, promoted[0], ttl)
+			r.schedulePersistLocked()
 			return uid, true
 		}
 		// 全部候选「此刻」都不可用（典型：2~3 个暖号同时 inFlightFull，或一起落在
@@ -313,6 +321,7 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 	}
 	r.entries[key] = entry{uids: next, lastActive: now, model: model}
 	r.cfg.Store.SetBind(key, uid, ttl)
+	r.schedulePersistLocked()
 	return uid, true
 }
 
@@ -367,6 +376,7 @@ func (r *Router) touch(key, uid string, now time.Time, model string) {
 	ttl := r.ttlForModel(model)
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, ttl)
+	r.schedulePersist()
 }
 
 // Bind 显式把会话 key 绑定到 uid（幂等覆盖旧值），并异步镜像到 redisstore。
@@ -395,6 +405,7 @@ func (r *Router) BindForModel(key, uid, model string) {
 		r.entries[key] = prev
 		r.mu.Unlock()
 		r.cfg.Store.SetBind(key, uid, ttl)
+		r.schedulePersist()
 		return
 	}
 	var uids []string
@@ -409,6 +420,7 @@ func (r *Router) BindForModel(key, uid, model string) {
 	r.entries[key] = entry{uids: uids, lastActive: now, model: model}
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, ttl)
+	r.schedulePersist()
 }
 
 // Demote 把 uid 从会话的 MRU 首位降级（后移），但**保留在候选列表里**。
@@ -450,6 +462,7 @@ func (r *Router) Demote(key, uid string) bool {
 		ttl := r.ttlForModel(e.model)
 		r.mu.Unlock()
 		r.cfg.Store.SetBind(key, lead, ttl)
+		r.schedulePersist()
 		return true
 	}
 	demoted := make([]string, 0, len(e.uids))
@@ -475,6 +488,7 @@ func (r *Router) Demote(key, uid string) bool {
 	if mirror {
 		r.cfg.Store.SetBind(key, lead, ttl)
 	}
+	r.schedulePersist()
 	return true
 }
 
@@ -488,6 +502,7 @@ func (r *Router) Unbind(key string) bool {
 	r.mu.Unlock()
 	if found {
 		r.cfg.Store.DelBind(key)
+		r.schedulePersist()
 	}
 	return found
 }
@@ -514,6 +529,9 @@ func (r *Router) gcOnce(now time.Time) int {
 	r.mu.Unlock()
 	for _, key := range expiredKeys {
 		r.cfg.Store.DelBind(key)
+	}
+	if len(expiredKeys) > 0 {
+		r.schedulePersist()
 	}
 	return len(expiredKeys)
 }

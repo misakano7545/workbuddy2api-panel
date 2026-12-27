@@ -223,6 +223,9 @@ func main() {
 			// realm 感知闭包：带前缀模型名按 realm 过滤可用账号（跨 realm 不泄漏）；
 			// 裸名走 cn（现状零回归）。闭包内部 resolveModel 剥前缀，再按 realm 过滤。
 			AvailableForModel: realmAwareAvailableForModel(p),
+			// 粘性绑定本地落盘（与 state 同目录）：没配 Upstash 时重启不再清零，
+			// 重启后会话首轮仍落回原号、不丢上游前缀缓存。见 internal/session/persist.go。
+			PersistPath: stateSibling(cfg.StateFile, "session-sticky.json"),
 		})
 		sessRouter.LoadFromStore() // 启动时从 Redis 恢复粘性（读操作仅此处）
 		sessRouter.StartGC()
@@ -618,6 +621,8 @@ func main() {
 	requestLog.SetObserver(cacheStats.Observe)
 	if sessRouter != nil {
 		sessRouter.SetTTLFor(cacheStats.TTLFor)
+		// 本地落盘恢复放在 SetTTLFor 之后：过期判定用（cachestat 的）按模型 TTL。
+		sessRouter.LoadFromFile()
 	}
 	cacheStats.Start()
 	defer cacheStats.Stop()
@@ -677,8 +682,8 @@ func main() {
 		RedisMode:        redisMode,
 		StickyCount:      sessCount,
 		// 模型缓存时间统计快照（面板「配置」页展示）。
-		CacheStats: func() any { return cacheStats.Snapshot() },
-		RescueToday:      server.RescueToday,
+		CacheStats:  func() any { return cacheStats.Snapshot() },
+		RescueToday: server.RescueToday,
 		// 一键解除 11140 连坐暂停（gate 在 gateway Handler 里，面板只拿闭包）。
 		ReleaseRestriction: func() map[string]string {
 			if gw == nil {
