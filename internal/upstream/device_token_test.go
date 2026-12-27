@@ -141,8 +141,12 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFileTooLarge 文件超过 4KB 上限时忽略不注入。
+// TestDeviceTokenFileTooLarge 文件超过当前上限时忽略不注入。默认上限已抬到 64KiB（#441），
+// 这里经 SetDeviceTokenMaxLen 压回 4096 验证拒绝路径仍生效；默认上限下的真令牌接受见
+// TestDeviceTokenFileAcceptsRealV3Length。
 func TestDeviceTokenFileTooLarge(t *testing.T) {
+	oldLimit := DeviceTokenMaxLen
+	defer func() { DeviceTokenMaxLen = oldLimit }()
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
 	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 5000)), 0o600); err != nil {
@@ -152,22 +156,26 @@ func TestDeviceTokenFileTooLarge(t *testing.T) {
 	defer save()
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	c := &Client{DeviceTokenFile: fp}
+	c.SetDeviceTokenMaxLen(4096)
 	if tok := c.resolveDeviceToken(a); tok != "" {
-		t.Errorf("resolveDeviceToken() = %q want empty (file too large)", tok)
+		t.Errorf("resolveDeviceToken() = %q want empty (file too large for 4096 limit)", tok)
 	}
 }
 
-// TestDeviceTokenFileAcceptsRealV3Length 真机 v3 令牌 1.2–1.3KB，不能被旧的 1KB 上限拒绝；
+// TestDeviceTokenFileAcceptsRealV3Length 真机 v3 令牌干净机器约 1.2KB、软件多的机器 22–30KB
+// （#441：旧 4096 上限会误拒后者），默认 64KiB 上限下都必须接受；
 // 含控制字符/内部换行的内容必须拒绝（防头注入）。
 func TestDeviceTokenFileAcceptsRealV3Length(t *testing.T) {
 	dir := t.TempDir()
 	longTok := "v3:" + strings.Repeat("a", 1246)
+	bigTok := "v3:" + strings.Repeat("a", 30000) // ~30KB：软件多的真机令牌量级（#441 回归：旧 4096 会误拒）
 	cases := []struct {
 		name string
 		body string
 		want string
 	}{
 		{"real_length", longTok + "\n", longTok},
+		{"real_length_30k", bigTok + "\n", bigTok},
 		{"embedded_newline", "v3:abc\ndef", ""},
 		{"embedded_space", "v3:abc def", ""},
 	}
@@ -305,6 +313,9 @@ func TestPushedDeviceTokenPriorityAndTTL(t *testing.T) {
 // TestDeviceTokenStatusMasksAndValidation 状态只回脱敏前缀，不泄露完整令牌；输入校验拒绝非法值。
 func TestDeviceTokenStatusMasksAndValidation(t *testing.T) {
 	c := &Client{}
+	oldLimit := DeviceTokenMaxLen
+	defer func() { DeviceTokenMaxLen = oldLimit }()
+	c.SetDeviceTokenMaxLen(4096) // 压小上限：让下面校验表里的 5000 x 超长项仍被拒；默认 64KiB 接受见 AcceptsRealV3Length
 	longTok := "v3:" + strings.Repeat("a", 1246)
 	st, err := c.SetPushedDeviceToken("u1", longTok, time.Hour)
 	if err != nil {

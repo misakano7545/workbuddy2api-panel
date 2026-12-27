@@ -67,7 +67,7 @@ func TestWinePath(t *testing.T) {
 	}
 }
 
-// TestFetchDeviceTokenViaSDKArgs 验证传给辅助脚本的参数 / 环境与长令牌解析（真机 v3 约 1.2KB）。
+// TestFetchDeviceTokenViaSDKArgs 验证传给辅助脚本的参数 / 环境与长令牌解析（真机 v3 令牌 1.2–30KB 随软件清单而变，此处取 1.2KB 下限样本）。
 func TestFetchDeviceTokenViaSDKArgs(t *testing.T) {
 	work := t.TempDir()
 	tok := "v3:" + strings.Repeat("a", 1200)

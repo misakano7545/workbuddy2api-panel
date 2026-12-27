@@ -1,11 +1,11 @@
 # X-Device-Token 供给与接入（内置供给器 / 外部供给器）
 
 WorkBuddy 5.13.x 桌面端在登录、刷新、对话等第一方请求都带 `X-Device-Token`（`v3:...`，
-1.2–1.3 KB）。本仓库**不下载、不分发**官方 `native/turing-sdk` / Node / Wine，
+尺寸随软件清单增长：干净机器实测约 1.2KB，软件多的机器 22–30KB）。本仓库**不下载、不分发**官方 `native/turing-sdk` / Node / Wine，
 也不伪造令牌：令牌必须由官方 SDK 生成（SDK 目录由用户自备），再交给网关。
 
 > 仅用于个人自用、本人合法授权的账号。令牌是设备凭据：不要提交、截图或贴到公开 issue。
-> 真机 `v3:` 令牌约 1218–1250 字节，仓库上限 4096 字节（只接受单行可见 ASCII）。
+> 真机 `v3:` 令牌尺寸随软件清单差异很大（实测 1.2KB–30KB，issue #441），网关默认上限 64KiB、可经 `device_token_max_len` 调整（只接受单行可见 ASCII）。
 
 ## 1. 供给方式
 
@@ -105,7 +105,7 @@ node scripts/device-token/generate.cjs --sdk <sdk> --out <file> \
 4. 账号凭证文件里的 `device_token`
 5. **`upstream.device_token`** 静态全局兜底（启用按号推送且无全局推送时，未推送的 uid 不回退本项）
 
-`upstream.device_token_file` / `device_token` / `device_token_intl` 面板保存配置即热生效，无需重启。
+`upstream.device_token_file` / `device_token` / `device_token_intl` / `device_token_max_len` 面板保存配置即热生效，无需重启（最后一项默认 65536 字节，环境变量 `WB2A_DEVICE_TOKEN_MAX_LEN`；背景见 issue #441）。
 
 ### 面板推送 API（Bearer 面板 `api_key`）
 
