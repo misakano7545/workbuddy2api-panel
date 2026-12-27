@@ -903,64 +903,122 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// 「每日变化」柱状图：每根柱子必须自带 <title> 子节点。
-// 挂在 <svg> 根下（兄弟节点）时浏览器把它当整图说明，所有柱子共用第一条 ——
-// 表现是「悬停任意柱子永远是同一行」（issue #289）。故断言标题数 == 柱子数、
-// 互不相同、且全部出现在 <rect> 开闭标签之间。
-func TestAppJSDailyBarsTitlePerBar(t *testing.T) {
+// 「每日变化」热力图：账号×日期网格 + 鼠标焦点读数 + 三种特殊态可区分。
+// 旧实现是分组柱状图、每根柱自带 <title>；改成热力图后改为断言 DOM class 与
+// 纯函数 bhDailyFocusText 的输出（不用原生 title，避免 issue #289 的冒泡共用问题）。
+func TestAppJSDailyHeatmap(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; daily bars test skipped")
+		t.Skip("node not installed; daily heatmap test skipped")
 	}
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const escStart = src.indexOf('function esc(');
-const escEnd = src.indexOf('function ago(');
-const deadStart = src.indexOf('function bhIsDead(');
-const deadEnd = src.indexOf('function disabledAge(');
-const mwStart = src.indexOf('function measureWidth(');
-const mwEnd = src.indexOf('function lineWidthFor(');
-const numStart = src.indexOf('function fmtNum(');
-const numEnd = src.indexOf('function fmtTokens(');
-const start = src.indexOf('function renderDailyBars(');
+const start = src.indexOf('function bhDailyFocusText(');
 const end = src.indexOf('function dayChangeOf(');
-if ([escStart, escEnd, deadStart, deadEnd, mwStart, mwEnd, numStart, numEnd, start, end].some(v => v < 0)) {
-  throw new Error('daily bars helpers not found');
+if (start < 0 || end < 0 || end <= start) throw new Error('daily heatmap helpers not found');
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
 }
+const focusHost = { textContent: '', classList: mkClassList() };
 const host = { innerHTML: '', clientWidth: 760 };
 const legendHost = { innerHTML: '' };
+const nodes = { bhDaily: host, bhDailyLegend: legendHost, bhDailyFocus: focusHost };
 const ctx = {
   Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON,
-  CHART_FALLBACK_W: 760,
-  BH_COLORS: ['#111', '#222', '#333'],
-  overviewData: { accounts: [] },
-  remarkName: (uid, html) => html,
+  document: { getElementById: id => nodes[id] || null },
+  $: id => nodes[id] || null,
+  esc: s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+  fmtNum: v => { const n = Number(v) || 0; const neg = n < 0; const s = String(Math.abs(Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); return (neg ? '-' : '') + s; },
   remarkText: (uid, name) => name,
-  getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }),
-  document: { getElementById: id => (id === 'bhDailyLegend' ? legendHost : host) },
-  $: id => (id === 'bhDailyLegend' ? legendHost : host),
+  bhIsDead: s => !!(s && s.dead),
+  measureWidth: () => 760,
 };
 vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(deadStart, deadEnd) +
-  src.slice(mwStart, mwEnd) + src.slice(numStart, numEnd) + src.slice(start, end) +
-  '\nthis.renderDailyBars=renderDailyBars;', ctx);
-ctx.renderDailyBars([
-  { uid: 'a', name: 'A', daily: [{ day: '2026-11-16', change: -455, full: false }, { day: '2026-11-17', change: 0, full: true }] },
-  { uid: 'b', name: 'B', daily: [{ day: '2026-11-16', change: 120, full: true }, { day: '2026-11-17', change: -30, full: true }] },
-]);
-const svg = host.innerHTML;
-const titles = [...svg.matchAll(/<title>([\s\S]*?)<\/title>/g)].map(m => m[1]);
+vm.runInContext("'use strict';\n" + src.slice(start, end) +
+  '\nthis.renderDailyBars=renderDailyBars; this.bhDailyFocusText=bhDailyFocusText;', ctx);
+const d = new Date();
+const today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const bDaily = [];
+for (let i = 1; i <= 9; i++) bDaily.push({ day: '2020-02-0' + i, change: i, full: true });
+bDaily.push({ day: '2020-02-10', change: 100, full: true });
+const series = [
+  { uid: 'a', name: 'A账号', daily: [
+    { day: '2020-01-01', change: -455, full: false },
+    { day: '2020-01-02', change: 0, full: true },
+    { day: '2020-01-03', change: 120, full: true },
+    { day: today, change: 77, full: true },
+  ] },
+  { uid: 'b', name: 'B账号', daily: bDaily },
+  { uid: 'c', name: 'C空号', dead: true, daily: [] },
+];
+ctx.renderDailyBars(series);
+const html = host.innerHTML;
+const legendHtml = legendHost.innerHTML;
+const heads = [...html.matchAll(/<div class="(bh-hm-head[^"]*)"([^>]*)>([\s\S]*?)<\/div>/g)]
+  .map(m => ({ cls: m[1], attrs: m[2], body: m[3] }));
+const cells = [...html.matchAll(/<div class="([^"]*\bbh-hm-cell\b[^"]*)"([^>]*)>/g)]
+  .map(m => ({ cls: m[1], attrs: m[2] }));
+const byRow = [0, 0, 0];
+cells.forEach(c => {
+  const m = /data-r="(\d+)"/.exec(c.attrs);
+  if (m) byRow[Number(m[1])]++;
+});
+const cellOf = (r, day) => cells.find(c => c.attrs.includes('data-r="' + r + '"') && c.attrs.includes('data-day="' + day + '"'));
+const partialCell = cellOf(0, '2020-01-01');
+const zeroCell = cellOf(0, '2020-01-02');
+const clippedCell = cellOf(0, '2020-01-03');
+const focus0 = ctx.bhDailyFocusText('A账号', '2026-12-25', -1420, false, true);
+const focus1 = ctx.bhDailyFocusText('A账号', '2026-12-25', 120, true, false);
+const beforeEmpty = {
+  rows: heads.length,
+  rowCells: byRow,
+  rowHeadA: !!(heads[0] && heads[0].body.includes('A账号') && heads[0].body.includes('-258') && heads[0].body.includes('+77')),
+  rowHeadCDead: !!(heads[2] && heads[2].cls.includes('is-dead') && heads[2].body.includes('C空号') &&
+    heads[2].body.includes('·已失效') && heads[2].body.includes('—')),
+  partial: !!(partialCell && partialCell.cls.includes('is-partial') && partialCell.cls.includes('is-neg')),
+  zeroNeutral: !!(zeroCell && zeroCell.cls.includes('is-zero') &&
+    !/var\(--ok\)|var\(--bad\)|color-mix/.test(zeroCell.attrs)),
+  clipped: !!(clippedCell && clippedCell.cls.includes('is-clipped') && clippedCell.attrs.includes('data-clipped="1"')),
+  ariaAll: cells.length > 0 && cells.every(c => c.attrs.includes('aria-label="')),
+  ariaSample: !!(clippedCell && clippedCell.attrs.includes('A账号') && clippedCell.attrs.includes('2020-01-03')),
+  noNativeTitle: cells.every(c => !/\btitle=/.test(c.attrs)),
+  legendScale: legendHtml.includes('−100 / 0 / +100'),
+  legendStates: legendHtml.includes('斜纹=采样不完整') && legendHtml.includes('空心=零变化') && legendHtml.includes('空白=无采样'),
+  legendNoNames: !legendHtml.includes('A账号') && !legendHtml.includes('组内左→右'),
+  focusHasAll: focus0.includes('12-25') && focus0.includes('A账号') && focus0.includes('-1,420') &&
+    focus0.includes('采样不完整') && focus0.includes('超出色标'),
+  focusPositive: focus1.includes('+120') && !focus1.includes('采样不完整'),
+};
+ctx.renderDailyBars([]);
+const emptyState = host.innerHTML.includes('us-empty');
+const emptyLegend = legendHost.innerHTML === '';
+const emptyFocus = focusHost.textContent === '鼠标移到格子上查看当天明细';
 process.stdout.write(JSON.stringify({
-  barCount: (svg.match(/<rect/g) || []).length,
-  closedRects: (svg.match(/<\/rect>/g) || []).length,
-  titleCount: titles.length,
-  uniqueTitles: new Set(titles).size,
-  aTitles: titles.filter(x => x.startsWith('A ')).length,
-  bTitles: titles.filter(x => x.startsWith('B ')).length,
-  incompleteWarn: titles.filter(x => x.includes('采样不完整')).length,
+  rows: beforeEmpty.rows,
+  rowCells: beforeEmpty.rowCells,
+  rowHeadA: beforeEmpty.rowHeadA,
+  rowHeadCDead: beforeEmpty.rowHeadCDead,
+  partial: beforeEmpty.partial,
+  zeroNeutral: beforeEmpty.zeroNeutral,
+  clipped: beforeEmpty.clipped,
+  ariaAll: beforeEmpty.ariaAll,
+  ariaSample: beforeEmpty.ariaSample,
+  noNativeTitle: beforeEmpty.noNativeTitle,
+  legendScale: beforeEmpty.legendScale,
+  legendStates: beforeEmpty.legendStates,
+  legendNoNames: beforeEmpty.legendNoNames,
+  focusHasAll: beforeEmpty.focusHasAll,
+  focusPositive: beforeEmpty.focusPositive,
+  emptyState, emptyLegend, emptyFocus,
 }));`
-	f, err := os.CreateTemp(t.TempDir(), "daily-bars-*.cjs")
+	f, err := os.CreateTemp(t.TempDir(), "daily-heatmap-*.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,13 +1028,142 @@ process.stdout.write(JSON.stringify({
 	f.Close()
 	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
 	if err != nil {
-		t.Fatalf("daily bars node test failed: %v\n%s", err, out)
+		t.Fatalf("daily heatmap node test failed: %v\n%s", err, out)
 	}
-	// 4 根柱（含 A 的零值底痕）各一条自己的标题；不完整日只有 A/11-16 那一条带警告。
-	const want = `{"barCount":4,"closedRects":4,"titleCount":4,"uniqueTitles":4,` +
-		`"aTitles":2,"bTitles":2,"incompleteWarn":1}`
+	const want = `{"rows":3,"rowCells":[4,10,0],"rowHeadA":true,"rowHeadCDead":true,` +
+		`"partial":true,"zeroNeutral":true,"clipped":true,"ariaAll":true,"ariaSample":true,` +
+		`"noNativeTitle":true,"legendScale":true,"legendStates":true,"legendNoNames":true,` +
+		`"focusHasAll":true,"focusPositive":true,"emptyState":true,"emptyLegend":true,"emptyFocus":true}`
 	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("daily bars=%s\nwant %s", out, want)
+		t.Fatalf("daily heatmap=%s\nwant %s", out, want)
+	}
+}
+
+// 折线/时序图公共悬停：按真实 x 最近点（非等距索引）、tooltip .show 切换、
+// 竖向准线可见性、以及 TTFT 真实图表 tipHtml 的内容。
+func TestAppJSChartHoverTooltip(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; chart hover test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const escStart = src.indexOf('function esc(');
+const escEnd = src.indexOf('function ago(');
+const fmtStart = src.indexOf('function fmtTok(');
+const fmtEnd = src.indexOf('function usStat(');
+const start = src.indexOf('function parsePointTime(');
+const end = src.indexOf('function fmtTokTip(');
+if ([escStart, escEnd, fmtStart, fmtEnd, start, end].some(v => v < 0)) {
+  throw new Error('chart hover helpers not found');
+}
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
+}
+const guide = {
+  attrs: {},
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+  getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; },
+};
+const tooltip = { classList: mkClassList(), style: {}, innerHTML: '', className: '' };
+const rect = { left: 0, top: 0, width: 1200, height: 240 };
+const svg = { getBoundingClientRect: () => rect };
+const parent = {
+  querySelector: sel => sel === '.chart-tooltip' ? tooltip : null,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 1200, height: 300 }),
+};
+const host = {
+  innerHTML: '', textContent: '',
+  parentElement: parent,
+  querySelector: sel => sel === 'svg' ? svg : (sel === '.hoverline' ? guide : null),
+  getBoundingClientRect: () => rect,
+};
+const note = { textContent: '' };
+const ctx = {
+  Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON, parseFloat,
+  document: {
+    getElementById: id => id === 'usTtftChart' ? host : note,
+    createElement: () => ({ className: '', classList: mkClassList(), style: {}, innerHTML: '' }),
+  },
+  $: id => id === 'usTtftChart' ? host : note,
+  smoothPath: pts => 'M' + pts.map(p => p.x + ',' + p.y).join(' '),
+};
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(fmtStart, fmtEnd) +
+  src.slice(start, end) +
+  '\nthis.chartNearestX=chartNearestX; this.chartHoverBind=chartHoverBind; this.renderUsageTtftChart=renderUsageTtftChart;', ctx);
+const nearest = ctx.chartNearestX([10, 500, 520, 1190], 480);
+const meta = {
+  W: 1200, H: 240, xs: [10, 500, 1190], guideY: [20, 200],
+  pointY: i => 100 - i * 10,
+  tipHtml: i => '<div class="tt-time">T' + i + '</div><div class="tt-row">V' + i + '</div>',
+};
+ctx.chartHoverBind(host, meta);
+host.onmousemove({ clientX: 500 });
+const afterMove = {
+  show: tooltip.classList.contains('show'),
+  tip: tooltip.innerHTML.includes('T1') && tooltip.innerHTML.includes('V1'),
+  guideVis: guide.attrs.visibility === 'visible',
+  guideX: guide.attrs.x1,
+  guideY1: guide.attrs.y1,
+  left: tooltip.style.left,
+  top: tooltip.style.top,
+};
+host.onmouseleave();
+const afterLeave = {
+  showRemoved: !tooltip.classList.contains('show'),
+  guideHidden: guide.attrs.visibility === 'hidden',
+};
+ctx.renderUsageTtftChart([
+  { t: '2026-09-30T09', scope: 'hour', avg_ttfb_ms: 1200, requests: 7 },
+  { t: '2026-09-30T10', scope: 'hour', avg_ttfb_ms: 350, requests: 3 },
+]);
+const realMeta = host._chartHover;
+const tip0 = realMeta.tipHtml(0);
+const tip1 = realMeta.tipHtml(1);
+host.onmousemove({ clientX: 58 });
+const realHover = tooltip.innerHTML;
+process.stdout.write(JSON.stringify({
+  nearest,
+  show: afterMove.show,
+  tip: afterMove.tip,
+  guideVis: afterMove.guideVis,
+  guideX: afterMove.guideX,
+  guideY1: afterMove.guideY1,
+  left: afterMove.left,
+  top: afterMove.top,
+  showRemoved: afterLeave.showRemoved,
+  guideHidden: afterLeave.guideHidden,
+  hoverlineRendered: host.innerHTML.includes('class="hoverline"'),
+  hasMeta: !!realMeta && realMeta.W === 1200 && realMeta.xs.length === 2,
+  ttftTip0: tip0.includes('2026-09-30T09') && tip0.includes('1.20s') && tip0.includes('7 次'),
+  ttftTip1: tip1.includes('2026-09-30T10') && tip1.includes('350ms') && tip1.includes('3 次'),
+  realHover: realHover.includes('1.20s') && realHover.includes('7 次') && tooltip.classList.contains('show'),
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "chart-hover-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("chart hover node test failed: %v\n%s", err, out)
+	}
+	const want = `{"nearest":1,"show":true,"tip":true,"guideVis":true,"guideX":"500.0","guideY1":"20",` +
+		`"left":"500px","top":"90px","showRemoved":true,"guideHidden":true,"hoverlineRendered":true,` +
+		`"hasMeta":true,"ttftTip0":true,"ttftTip1":true,"realHover":true}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("chart hover=%s\nwant %s", out, want)
 	}
 }
 
