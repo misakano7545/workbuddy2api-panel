@@ -903,20 +903,19 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// 「每日变化」热力图：账号×日期网格 + 鼠标焦点读数 + 三种特殊态可区分。
-// 旧实现是分组柱状图、每根柱自带 <title>；改成热力图后改为断言 DOM class 与
-// 纯函数 bhDailyFocusText 的输出（不用原生 title，避免 issue #289 的冒泡共用问题）。
+// 「每日变化」GitHub 日历热力图：每格=一天全体账号合计净变化；悬停/点格子看分账号明细。
+// 纯函数 bhDailyAgg / bhDailyTipHtml + VM 切片渲染/悬停/钉住/空态。
 func TestAppJSDailyHeatmap(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; daily heatmap test skipped")
+		t.Skip("node not installed; daily calendar test skipped")
 	}
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('function bhDailyFocusText(');
+const start = src.indexOf('function bhDailyAgg(');
 const end = src.indexOf('function dayChangeOf(');
-if (start < 0 || end < 0 || end <= start) throw new Error('daily heatmap helpers not found');
+if (start < 0 || end < 0 || end <= start) throw new Error('daily calendar helpers not found');
 function mkClassList() {
   const on = {};
   return {
@@ -927,7 +926,12 @@ function mkClassList() {
   };
 }
 const focusHost = { textContent: '', classList: mkClassList() };
-const host = { innerHTML: '', clientWidth: 760 };
+const tip = { innerHTML: '', style: {}, classList: mkClassList() };
+const host = {
+  innerHTML: '', clientWidth: 760,
+  querySelector: sel => sel === '.bh-daytip' ? tip : null,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 760, height: 200 }),
+};
 const legendHost = { innerHTML: '' };
 const nodes = { bhDaily: host, bhDailyLegend: legendHost, bhDailyFocus: focusHost };
 const ctx = {
@@ -938,87 +942,142 @@ const ctx = {
   fmtNum: v => { const n = Number(v) || 0; const neg = n < 0; const s = String(Math.abs(Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); return (neg ? '-' : '') + s; },
   remarkText: (uid, name) => name,
   bhIsDead: s => !!(s && s.dead),
+  bhColorOf: (uid, idx, dead) => dead ? 'var(--ink-3)' : 'var(--bh-' + (idx % 8) + ')',
   measureWidth: () => 760,
 };
 vm.createContext(ctx);
 vm.runInContext("'use strict';\n" + src.slice(start, end) +
-  '\nthis.renderDailyBars=renderDailyBars; this.bhDailyFocusText=bhDailyFocusText;', ctx);
-const d = new Date();
-const today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-const bDaily = [];
-for (let i = 1; i <= 9; i++) bDaily.push({ day: '2020-02-0' + i, change: i, full: true });
-bDaily.push({ day: '2020-02-10', change: 100, full: true });
+  '\nthis.renderDailyBars=renderDailyBars; this.bhDailyAgg=bhDailyAgg; this.bhDailyTipHtml=bhDailyTipHtml;', ctx);
+
 const series = [
-  { uid: 'a', name: 'A账号', daily: [
-    { day: '2020-01-01', change: -455, full: false },
-    { day: '2020-01-02', change: 0, full: true },
-    { day: '2020-01-03', change: 120, full: true },
-    { day: today, change: 77, full: true },
+  { uid: 'a', name: 'A账号', current: 1000, daily: [
+    { day: '2024-01-23', change: -200, full: true },
+    { day: '2024-01-24', change: 0, full: true },
+    { day: '2024-01-25', change: 50, full: false },
+    { day: '2024-01-26', change: 5, full: true },
+    { day: '2024-01-28', change: 1000, full: true },
+    { day: '2024-01-29', change: 10, full: true },
+    { day: '2024-01-30', change: 20, full: true },
+    { day: '2024-01-31', change: 30, full: true },
+    { day: '2024-02-02', change: 40, full: true },
+    { day: '2024-02-03', change: 50, full: true },
   ] },
-  { uid: 'b', name: 'B账号', daily: bDaily },
-  { uid: 'c', name: 'C空号', dead: true, daily: [] },
+  { uid: 'b', name: 'B账号', dead: true, current: 500, daily: [
+    { day: '2024-01-25', change: 25, full: true },
+    { day: '2024-02-02', change: 10, full: true },
+    { day: '2024-02-03', change: 20, full: true },
+  ] },
 ];
+const agg = ctx.bhDailyAgg(series);
+const aggByDay = {};
+agg.forEach(e => { aggByDay[e.day] = e; });
+const e23 = aggByDay['2024-01-23'];
+const e24 = aggByDay['2024-01-24'];
+const e25 = aggByDay['2024-01-25'];
+const aggOk = agg.length === 10 && !aggByDay['2024-01-27'] && !aggByDay['2024-02-01'] &&
+  e23.total === -200 && e23.full === true &&
+  e24.total === 0 && e24.parts.length === 2 && e24.parts[0].value === 0 && e24.parts[1].value === null &&
+  e25.total === 75 && e25.full === false && e25.parts[0].value === 50 && e25.parts[0].full === false &&
+  e25.parts[1].value === 25 && e25.parts[1].dead === true && e25.parts[1].current === 500;
+const tip25 = ctx.bhDailyTipHtml(e25);
+const tip24 = ctx.bhDailyTipHtml(e24);
+const tip28 = ctx.bhDailyTipHtml(Object.assign({}, aggByDay['2024-01-28'], { clipped: true }));
+const tipOk = tip25.includes('01-25 周四') && tip25.includes('合计 +75') &&
+  tip25.includes('采样不完整') && tip25.includes('A账号') && tip25.includes('+50') &&
+  tip25.includes('B账号') && tip25.includes('·已失效') && tip25.includes('+25') &&
+  tip25.includes('当前 1,000') && tip25.includes('当前 500');
+const tipZeroOk = tip24.includes('01-24 周三') && tip24.includes('合计 0') && tip24.includes('—');
+const tipClipOk = tip28.includes('超出色标') && tip28.includes('01-28 周日');
+
 ctx.renderDailyBars(series);
 const html = host.innerHTML;
 const legendHtml = legendHost.innerHTML;
-const heads = [...html.matchAll(/<div class="(bh-hm-head[^"]*)"([^>]*)>([\s\S]*?)<\/div>/g)]
-  .map(m => ({ cls: m[1], attrs: m[2], body: m[3] }));
-const cells = [...html.matchAll(/<div class="([^"]*\bbh-hm-cell\b[^"]*)"([^>]*)>/g)]
+const buttons = [...html.matchAll(/<button type="button" class="([^"]*)"([^>]*)>/g)]
   .map(m => ({ cls: m[1], attrs: m[2] }));
-const byRow = [0, 0, 0];
-cells.forEach(c => {
-  const m = /data-r="(\d+)"/.exec(c.attrs);
-  if (m) byRow[Number(m[1])]++;
-});
-const cellOf = (r, day) => cells.find(c => c.attrs.includes('data-r="' + r + '"') && c.attrs.includes('data-day="' + day + '"'));
-const partialCell = cellOf(0, '2020-01-01');
-const zeroCell = cellOf(0, '2020-01-02');
-const clippedCell = cellOf(0, '2020-01-03');
-const focus0 = ctx.bhDailyFocusText('A账号', '2026-12-25', -1420, false, true);
-const focus1 = ctx.bhDailyFocusText('A账号', '2026-12-25', 120, true, false);
+const cells = buttons.filter(b => /\bbh-cal-cell\b/.test(b.cls));
+const cellOf = day => cells.find(c => c.attrs.includes('data-cal-day="' + day + '"'));
+const c23 = cellOf('2024-01-23');
+const c24 = cellOf('2024-01-24');
+const c25 = cellOf('2024-01-25');
+const c28 = cellOf('2024-01-28');
+const c29 = cellOf('2024-01-29');
 const beforeEmpty = {
-  rows: heads.length,
-  rowCells: byRow,
-  rowHeadA: !!(heads[0] && heads[0].body.includes('A账号') && heads[0].body.includes('-258') && heads[0].body.includes('+77')),
-  rowHeadCDead: !!(heads[2] && heads[2].cls.includes('is-dead') && heads[2].body.includes('C空号') &&
-    heads[2].body.includes('·已失效') && heads[2].body.includes('—')),
-  partial: !!(partialCell && partialCell.cls.includes('is-partial') && partialCell.cls.includes('is-neg')),
-  zeroNeutral: !!(zeroCell && zeroCell.cls.includes('is-zero') &&
-    !/var\(--ok\)|var\(--bad\)|color-mix/.test(zeroCell.attrs)),
-  clipped: !!(clippedCell && clippedCell.cls.includes('is-clipped') && clippedCell.attrs.includes('data-clipped="1"')),
+  weeksRows: html.includes('data-weeks="2"') && html.includes('data-rows="7"'),
+  dayCells: cells.length,
+  blankCells: (html.match(/class="bh-cal-blank is-void"/g) || []).length,
+  padCells: (html.match(/class="bh-cal-pad"/g) || []).length,
+  months: html.includes('>1月<') && html.includes('>2月<'),
+  dows: html.includes('>一<') && html.includes('>三<') && html.includes('>五<'),
+  negRed: !!(c23 && c23.cls.includes('is-neg') && c23.attrs.includes('var(--bad)')),
+  zeroNeutral: !!(c24 && c24.cls.includes('is-zero') && !/var\(--ok\)|var\(--bad\)|color-mix/.test(c24.attrs)),
+  posGreen: !!(c29 && c29.cls.includes('is-pos') && c29.attrs.includes('var(--ok)')),
+  partial: !!(c25 && c25.cls.includes('is-partial')),
+  clipped: !!(c28 && c28.cls.includes('is-clipped') && c28.attrs.includes('data-clipped="1"')),
   ariaAll: cells.length > 0 && cells.every(c => c.attrs.includes('aria-label="')),
-  ariaSample: !!(clippedCell && clippedCell.attrs.includes('A账号') && clippedCell.attrs.includes('2020-01-03')),
-  noNativeTitle: cells.every(c => !/\btitle=/.test(c.attrs)),
-  legendScale: legendHtml.includes('−100 / 0 / +100'),
-  legendStates: legendHtml.includes('斜纹=采样不完整') && legendHtml.includes('空心=零变化') && legendHtml.includes('空白=无采样'),
-  legendNoNames: !legendHtml.includes('A账号') && !legendHtml.includes('组内左→右'),
-  focusHasAll: focus0.includes('12-25') && focus0.includes('A账号') && focus0.includes('-1,420') &&
-    focus0.includes('采样不完整') && focus0.includes('超出色标'),
-  focusPositive: focus1.includes('+120') && !focus1.includes('采样不完整'),
+  ariaDetail: !!(c25 && c25.attrs.includes('01-25 周四') && c25.attrs.includes('A账号') &&
+    c25.attrs.includes('B账号') && c25.attrs.includes('+50') && c25.attrs.includes('采样不完整')),
+  noNativeTitle: !/\btitle=/.test(html),
+  legendScale: legendHtml.includes('−200 / 0 / +200'),
+  legendStates: legendHtml.includes('斜纹=采样不完整') && legendHtml.includes('空心=合计 0') && legendHtml.includes('空白=无采样'),
+  focusHint: focusHost.textContent === '鼠标移到格子上查看当天各账号明细 · 点格子钉住' && !focusHost.classList.contains('is-pinned'),
 };
+function fakeCell(day) {
+  const cls = mkClassList();
+  return {
+    classList: cls,
+    getAttribute: k => k === 'data-cal-day' ? day : null,
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 16, height: 16 }),
+  };
+}
+const fc25 = fakeCell('2024-01-25');
+host.onmousemove({ target: fc25 });
+const hoverOk = tip.classList.contains('show') && tip.innerHTML.includes('A账号') &&
+  tip.innerHTML.includes('+50') && tip.innerHTML.includes('B账号') && tip.innerHTML.includes('+25') &&
+  tip.innerHTML.includes('当前 1,000') && fc25.classList.contains('is-hover') &&
+  tip.style.left === '108px' && tip.style.top === '50px';
+const hoverFocusStillHint = focusHost.textContent === '鼠标移到格子上查看当天各账号明细 · 点格子钉住';
+host.onclick({ target: fc25 });
+const pinOk = fc25.classList.contains('is-pinned') && tip.classList.contains('show') &&
+  focusHost.textContent.includes('01-25 周四') && focusHost.textContent.includes('合计 +75') &&
+  focusHost.textContent.includes('采样不完整') && focusHost.classList.contains('is-pinned');
+host.onmouseleave();
+const leaveOk = tip.classList.contains('show') && tip.innerHTML.includes('A账号') &&
+  tip.innerHTML.includes('B账号') && !fc25.classList.contains('is-hover') && fc25.classList.contains('is-pinned') &&
+  focusHost.textContent.includes('01-25 周四');
+host.onclick({ target: fc25 });
+const unpinOk = !fc25.classList.contains('is-pinned') && !tip.classList.contains('show') &&
+  focusHost.textContent === '鼠标移到格子上查看当天各账号明细 · 点格子钉住' && !focusHost.classList.contains('is-pinned');
+host.onclick({ target: fc25 });
+host.onclick({ target: { getAttribute: () => null } });
+const blankUnpinOk = !fc25.classList.contains('is-pinned') && !focusHost.classList.contains('is-pinned') && !tip.classList.contains('show');
+
 ctx.renderDailyBars([]);
 const emptyState = host.innerHTML.includes('us-empty');
 const emptyLegend = legendHost.innerHTML === '';
-const emptyFocus = focusHost.textContent === '鼠标移到格子上查看当天明细';
+const emptyFocus = focusHost.textContent === '鼠标移到格子上查看当天各账号明细 · 点格子钉住';
 process.stdout.write(JSON.stringify({
-  rows: beforeEmpty.rows,
-  rowCells: beforeEmpty.rowCells,
-  rowHeadA: beforeEmpty.rowHeadA,
-  rowHeadCDead: beforeEmpty.rowHeadCDead,
-  partial: beforeEmpty.partial,
+  aggOk, tipOk, tipZeroOk, tipClipOk,
+  weeksRows: beforeEmpty.weeksRows,
+  dayCells: beforeEmpty.dayCells,
+  blankCells: beforeEmpty.blankCells,
+  padCells: beforeEmpty.padCells,
+  months: beforeEmpty.months,
+  dows: beforeEmpty.dows,
+  negRed: beforeEmpty.negRed,
   zeroNeutral: beforeEmpty.zeroNeutral,
+  posGreen: beforeEmpty.posGreen,
+  partial: beforeEmpty.partial,
   clipped: beforeEmpty.clipped,
   ariaAll: beforeEmpty.ariaAll,
-  ariaSample: beforeEmpty.ariaSample,
+  ariaDetail: beforeEmpty.ariaDetail,
   noNativeTitle: beforeEmpty.noNativeTitle,
   legendScale: beforeEmpty.legendScale,
   legendStates: beforeEmpty.legendStates,
-  legendNoNames: beforeEmpty.legendNoNames,
-  focusHasAll: beforeEmpty.focusHasAll,
-  focusPositive: beforeEmpty.focusPositive,
+  focusHint: beforeEmpty.focusHint,
+  hoverOk, hoverFocusStillHint, pinOk, leaveOk, unpinOk, blankUnpinOk,
   emptyState, emptyLegend, emptyFocus,
 }));`
-	f, err := os.CreateTemp(t.TempDir(), "daily-heatmap-*.cjs")
+	f, err := os.CreateTemp(t.TempDir(), "daily-calendar-*.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1028,14 +1087,17 @@ process.stdout.write(JSON.stringify({
 	f.Close()
 	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
 	if err != nil {
-		t.Fatalf("daily heatmap node test failed: %v\n%s", err, out)
+		t.Fatalf("daily calendar node test failed: %v\n%s", err, out)
 	}
-	const want = `{"rows":3,"rowCells":[4,10,0],"rowHeadA":true,"rowHeadCDead":true,` +
-		`"partial":true,"zeroNeutral":true,"clipped":true,"ariaAll":true,"ariaSample":true,` +
-		`"noNativeTitle":true,"legendScale":true,"legendStates":true,"legendNoNames":true,` +
-		`"focusHasAll":true,"focusPositive":true,"emptyState":true,"emptyLegend":true,"emptyFocus":true}`
+	const want = `{"aggOk":true,"tipOk":true,"tipZeroOk":true,"tipClipOk":true,` +
+		`"weeksRows":true,"dayCells":10,"blankCells":2,"padCells":2,"months":true,"dows":true,` +
+		`"negRed":true,"zeroNeutral":true,"posGreen":true,"partial":true,"clipped":true,` +
+		`"ariaAll":true,"ariaDetail":true,"noNativeTitle":true,"legendScale":true,` +
+		`"legendStates":true,"focusHint":true,"hoverOk":true,"hoverFocusStillHint":true,` +
+		`"pinOk":true,"leaveOk":true,"unpinOk":true,"blankUnpinOk":true,` +
+		`"emptyState":true,"emptyLegend":true,"emptyFocus":true}`
 	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("daily heatmap=%s\nwant %s", out, want)
+		t.Fatalf("daily calendar=%s\nwant %s", out, want)
 	}
 }
 

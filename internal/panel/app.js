@@ -7330,159 +7330,174 @@ function renderBalanceChart(series) {
       '<span class="lg-name" title="' + esc(remarkText(s.uid, nm)) + '">' + remarkName(s.uid, esc(nm)) + '</span>';
   }).join(' ');
 }
-/* bhDailyFocusText 拼热力图读数条文案（纯函数，便于 node 切片测试）。
-   name 已由 remarkText 处理；v 为当日变化；full=false 表示该日采样不完整；
-   clipped=true 表示 |v| 超出色标（P90）。 */
-function bhDailyFocusText(name, day, v, full, clipped) {
-  const ds = String(day == null ? '' : day);
-  const md = ds.length >= 10 ? ds.slice(5) : ds;
-  let txt = md + ' · ' + String(name == null ? '' : name) + ' · ' +
-    (v > 0 ? '+' : '') + fmtNum(v);
-  if (full === false) txt += ' · ⚠ 采样不完整';
-  if (clipped) txt += ' · 超出色标';
+/* ── 「每日变化」GitHub contribution 日历 ─────────────────────────
+   用户口径（20261227）：不是「账号×日期」矩阵，而是
+     - 每格 = 一天，颜色 = 当天全体账号合计净变化（绿=净增 / 红=净减）；
+     - 悬停/点格子出当天分账号明细（浮层卡片 + 下方读数条）；
+     - 列=周（ISO 周一对齐），行=周一到周日 7 行，顶部按月份标月。
+   颜色归一化同前：scale=P90(|total|)（非零天≥8 用 P90，否则 max）；
+   ratio=sqrt(|total|/scale) 压到 color-mix 透明度；total=0 中性空心；
+   |total|>scale 加角标；当天任一账号 full===false → 整格斜纹。 */
+
+/* bhDailyAgg 按 day 聚合所有账号：返回按日期升序的
+   {day, total, full, parts:[{uid,name,value,full,dead,current}]}。
+   - total = 当天有数据账号的 change 之和；
+   - full = 当天所有有记录账号均 full!==false（无记录账号不算不完整）；
+   - parts 始终包含全部 series（保持传入顺序），当天无记录的账号 value=null，
+     这样 tip 能按账号逐行显示 —；当天所有账号都没记录时该 day 不在聚合里。 */
+function bhDailyAgg(series) {
+  series = series || [];
+  const daySet = new Set();
+  series.forEach(s => (s.daily || []).forEach(d => { if (d && d.day) daySet.add(d.day); }));
+  const days = [...daySet].sort();
+  const partsByDay = new Map();
+  days.forEach(day => partsByDay.set(day, []));
+  series.forEach(s => {
+    const dm = new Map();
+    (s.daily || []).forEach(d => { if (d && d.day) dm.set(d.day, d); });
+    const dead = bhIsDead(s);
+    const name = s.name || String(s.uid || '').slice(0, 8);
+    const current = s.current == null ? null : Number(s.current);
+    days.forEach(day => {
+      const rec = dm.get(day);
+      if (rec) {
+        partsByDay.get(day).push({
+          uid: s.uid, name: name, value: Number(rec.change) || 0,
+          full: rec.full !== false, dead: dead, current: current,
+        });
+      } else {
+        partsByDay.get(day).push({
+          uid: s.uid, name: name, value: null,
+          full: true, dead: dead, current: current,
+        });
+      }
+    });
+  });
+  return days.map(day => {
+    const parts = partsByDay.get(day);
+    let total = 0, full = true;
+    parts.forEach(p => {
+      if (p.value !== null) total += p.value;
+      if (!p.full) full = false;
+    });
+    return { day: day, total: total, full: full, parts: parts };
+  });
+}
+
+/* 日期 / 星期工具：统一走 UTC 计算日历日，避免本地时区 DST 让加减一天漂移。 */
+function bhCalParse(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day == null ? '' : day));
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+function bhCalFmt(ts) {
+  const d = new Date(ts);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' +
+    String(d.getUTCDate()).padStart(2, '0');
+}
+/* bhCalDow 返回周一=0 … 周日=6（ISO 周对齐用）。 */
+function bhCalDow(ts) { return (new Date(ts).getUTCDay() + 6) % 7; }
+
+/* bhDailyDayLabel 把 YYYY-MM-DD 转成「MM-DD 周X」（tip/读数条共用）。 */
+function bhDailyDayLabel(day) {
+  const ts = bhCalParse(day);
+  if (ts === null) return String(day == null ? '' : day);
+  const dow = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(ts).getUTCDay()];
+  return bhCalFmt(ts).slice(5) + ' ' + dow;
+}
+function bhDailySigned(v) { return (v > 0 ? '+' : '') + fmtNum(v); }
+
+/* bhDailyTipHtml 生成当天明细浮层（纯函数）：头=日期+合计(+超色标/不完整)，
+   下面每个账号一行（色点 + 名称 + 当日变化；无数据显示 —；有 current 时附小字）。 */
+function bhDailyTipHtml(e) {
+  if (!e) return '';
+  let head = '<div class="tt-time">' + esc(bhDailyDayLabel(e.day)) + ' · 合计 ' +
+    esc(bhDailySigned(Number(e.total) || 0));
+  if (e.clipped) head += ' · 超出色标';
+  if (!e.full) head += ' · ⚠ 采样不完整';
+  head += '</div>';
+  let liveIdx = 0;
+  let rows = '';
+  (e.parts || []).forEach(p => {
+    const color = bhColorOf(p.uid, p.dead ? 0 : liveIdx++, p.dead);
+    const showName = remarkText(p.uid, p.name || String(p.uid || '').slice(0, 8)) +
+      (p.dead ? '·已失效' : '');
+    const hasVal = p.value !== null && p.value !== undefined;
+    const valTxt = hasVal ? bhDailySigned(Number(p.value) || 0) : '—';
+    let cur = '';
+    if (p.current !== null && p.current !== undefined) {
+      cur = '<span class="tt-cur">当前 ' + esc(fmtNum(p.current)) + '</span>';
+    }
+    rows += '<div class="tt-row"><span class="tt-dot" style="background:' + esc(color) + '"></span>' +
+      '<span class="tt-label' + (p.dead ? ' is-dead' : '') + '">' + esc(showName) + '</span>' +
+      '<span class="tt-val">' + esc(valTxt) + cur + '</span></div>';
+  });
+  return head + rows;
+}
+
+function bhDailyHintText() { return '鼠标移到格子上查看当天各账号明细 · 点格子钉住'; }
+
+/* bhDailyFocusSummary 下方读数条（钉住态）的日期摘要。 */
+function bhDailyFocusSummary(e) {
+  if (!e) return bhDailyHintText();
+  let txt = bhDailyDayLabel(e.day) + ' · 合计 ' + bhDailySigned(Number(e.total) || 0);
+  if (e.clipped) txt += ' · 超出色标';
+  if (!e.full) txt += ' · 采样不完整';
   return txt;
 }
 
-/* bhHmTarget 从事件目标向上找参与 hover 的热力图元素（格子 / 行头 / 列头）。 */
-function bhHmTarget(el, host) {
+/* bhDailyAria 日历格 aria-label：日期/合计/状态 + 各账号当日明细。 */
+function bhDailyAria(e) {
+  if (!e) return '';
+  let txt = bhDailyFocusSummary(e);
+  (e.parts || []).forEach(p => {
+    const nm = remarkText(p.uid, p.name || String(p.uid || '').slice(0, 8)) + (p.dead ? '·已失效' : '');
+    const val = (p.value === null || p.value === undefined) ? '—' : bhDailySigned(Number(p.value) || 0);
+    txt += '；' + nm + ' ' + val;
+  });
+  return txt;
+}
+
+function bhCalTarget(el, host) {
   while (el && el !== host) {
-    if (el.getAttribute && (el.getAttribute('data-r') != null || el.getAttribute('data-c') != null)) return el;
+    if (el.getAttribute && el.getAttribute('data-cal-day')) return el;
     el = el.parentNode;
   }
   return null;
 }
-/* bhHmHighlight 统一高亮所在行 / 所在列（r / c 可只给一个；都为 null 则清除）。 */
-function bhHmHighlight(host, r, c) {
-  if (!host || !host.querySelectorAll) return;
-  const els = host.querySelectorAll('.bh-hm-cell,.bh-hm-head,.bh-hm-colhd');
-  for (let i = 0; i < els.length; i++) {
-    const el = els[i];
-    const er = el.getAttribute ? el.getAttribute('data-r') : null;
-    const ec = el.getAttribute ? el.getAttribute('data-c') : null;
-    const on = (r != null && er === String(r)) || (c != null && ec === String(c));
-    if (el.classList) el.classList.toggle('hl', on);
-  }
-}
-function bhHmSetFocus(focus, text, live, pinned) {
+function bhCalSetFocus(focus, text, pinned) {
   if (!focus) return;
   focus.textContent = text;
   if (focus.classList) {
-    if (live) focus.classList.add('is-live'); else focus.classList.remove('is-live');
     if (pinned) focus.classList.add('is-pinned'); else focus.classList.remove('is-pinned');
   }
 }
-function bhHmCellText(cell) {
-  return bhDailyFocusText(
-    cell.getAttribute('data-name') || '',
-    cell.getAttribute('data-day') || '',
-    Number(cell.getAttribute('data-v') || 0),
-    cell.getAttribute('data-full') !== '0',
-    cell.getAttribute('data-clipped') === '1'
-  );
-}
-/* bhHmShowPinned 显示钉住的格子读数；没有钉住 / 格子已不在时回落提示文案。 */
-function bhHmShowPinned(host, focus) {
-  const pin = host && host._bhPin;
-  if (!pin || !host.querySelectorAll) {
-    bhHmSetFocus(focus, '鼠标移到格子上查看当天明细', false, false);
-    return false;
-  }
-  const cells = host.querySelectorAll('.bh-hm-cell');
-  let found = null;
-  for (let i = 0; i < cells.length; i++) {
-    const el = cells[i];
-    if (el.getAttribute && el.getAttribute('data-uid') === pin.uid && el.getAttribute('data-day') === pin.day) {
-      found = el; break;
-    }
-  }
-  if (!found) {
-    host._bhPin = null;
-    bhHmSetFocus(focus, '鼠标移到格子上查看当天明细', false, false);
-    return false;
-  }
-  for (let i = 0; i < cells.length; i++) {
-    const el = cells[i];
-    if (el.classList) el.classList.toggle('is-pinned', el === found);
-  }
-  bhHmSetFocus(focus, bhHmCellText(found), true, true);
-  return true;
-}
-function bhHmOnMove(host, ev) {
-  const t = bhHmTarget(ev && ev.target, host);
-  const focus = $('bhDailyFocus');
-  if (!t) {
-    bhHmHighlight(host, null, null);
-    bhHmShowPinned(host, focus);
-    return;
-  }
-  bhHmHighlight(host, t.getAttribute('data-r'), t.getAttribute('data-c'));
-  if (t.classList && t.classList.contains('bh-hm-cell')) {
-    bhHmSetFocus(focus, bhHmCellText(t), true, false);
-  } else {
-    bhHmShowPinned(host, focus);
-  }
-}
-function bhHmOnLeave(host) {
-  bhHmHighlight(host, null, null);
-  bhHmShowPinned(host, $('bhDailyFocus'));
-}
-function bhHmOnClick(host, ev) {
-  const t = bhHmTarget(ev && ev.target, host);
-  if (!t || !t.classList || !t.classList.contains('bh-hm-cell')) return;
-  const uid = t.getAttribute('data-uid') || '';
-  const day = t.getAttribute('data-day') || '';
-  const pin = host._bhPin;
-  if (pin && pin.uid === uid && pin.day === day) host._bhPin = null;
-  else host._bhPin = { uid: uid, day: day };
-  const cells = host.querySelectorAll ? host.querySelectorAll('.bh-hm-cell') : [];
-  for (let i = 0; i < cells.length; i++) {
-    const el = cells[i];
-    const on = !!host._bhPin && el.getAttribute &&
-      el.getAttribute('data-uid') === uid && el.getAttribute('data-day') === day;
-    if (el.classList) el.classList.toggle('is-pinned', on);
-  }
-  const focus = $('bhDailyFocus');
-  bhHmSetFocus(focus, bhHmCellText(t), true, !!host._bhPin);
-}
 
-/* renderDailyBars 画「每日变化」账号×日期热力图。
-   行 = 账号（series 顺序），列 = 所有出现过的日期并集（升序）。
-   颜色：绿=净增（var(--ok)）/ 红=净减（var(--bad)），深浅按 sqrt(|change|/P90) 压到
-   color-mix 透明度 —— sqrt 让中小值也有区分度，P90 截断避免单个异常值把其余刷成一片白。
-   三种特殊态可区分：change===0 → 中性空心格；无数据 → 空位（不画格）；
-   full===false → 斜纹叠加。超 P90 加右上角角标并在读数里注明。 */
+/* renderDailyBars 画「每日变化」日历热力图（GitHub contribution 风格）。
+   列=周（周一对齐）、行=周一到周日；每格一天，颜色=全体账号合计净变化；
+   悬停出当天分账号明细浮层，点格子钉住（mouseleave 后仍显示）；再点同格/空白取消。 */
 function renderDailyBars(series) {
   const host = $('bhDaily');
   if (!host) return;
   series = series || [];
-  // 收集所有日期（并集，升序）
-  const daySet = new Set();
-  series.forEach(s => (s.daily || []).forEach(d => { if (d && d.day) daySet.add(d.day); }));
-  const days = [...daySet].sort();
-  if (!days.length) {
+  const agg = bhDailyAgg(series);
+  if (!agg.length) {
     host.innerHTML = '<div class="us-empty">暂无按日数据（需跨过零点后才出现第一天）。</div>';
-    const lg = $('bhDailyLegend');
-    if (lg) lg.innerHTML = '';
+    const lg0 = $('bhDailyLegend');
+    if (lg0) lg0.innerHTML = '';
     host._bhPin = null;
-    bhHmSetFocus($('bhDailyFocus'), '鼠标移到格子上查看当天明细', false, false);
+    bhCalSetFocus($('bhDailyFocus'), bhDailyHintText(), false);
     host.onmousemove = null;
     host.onmouseleave = null;
     host.onclick = null;
     return;
   }
 
-  const rowData = series.map(s => {
-    const dm = new Map();
-    (s.daily || []).forEach(d => { if (d && d.day) dm.set(d.day, d); });
-    return { s: s, dm: dm };
-  });
-
-  // 色标归一化：>=8 个非零值时取 P90(|change|)，不足 8 个用 max（不足 8 个时 P90 不可靠）。
+  // 色标：非零天 >=8 取 P90(|total|)，不足 8 天用 max。
   const nzAbs = [];
-  rowData.forEach(row => row.dm.forEach((d, day) => {
-    const v = Number(d.change);
-    if (daySet.has(day) && Number.isFinite(v) && v !== 0) nzAbs.push(Math.abs(v));
-  }));
+  agg.forEach(e => {
+    if (Number.isFinite(e.total) && e.total !== 0) nzAbs.push(Math.abs(e.total));
+  });
   nzAbs.sort((a, b) => a - b);
   let scale = 0;
   if (nzAbs.length) {
@@ -7490,98 +7505,194 @@ function renderDailyBars(series) {
       ? nzAbs[Math.min(nzAbs.length - 1, Math.floor((nzAbs.length - 1) * 0.9))]
       : nzAbs[nzAbs.length - 1];
   }
-
-  // 今日列：用浏览器本地日期（与服务端时区可能不同，但这里只判断窗口里有没有「今天那格」）。
-  const now = new Date();
-  const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' +
-    String(now.getDate()).padStart(2, '0');
-
-  // 自适应格宽：目标 18~24px，窄容器最低 10px（再窄就横向滚动，不糊成一团）。
-  const HEAD_W = 150, GAP = 1;
-  const nDays = days.length;
-  const colW = Math.max(10, Math.min(24,
-    Math.floor((measureWidth(host) - HEAD_W - GAP * nDays) / nDays) || 10));
-
-  // 日期标签稀疏显示：沿用「天数/3+1，夹 2~10」的间隔（与上方水位图同一口径）。
-  const every = Math.max(1,
-    Math.ceil(nDays / Math.max(2, Math.min(10, Math.ceil(nDays / 3) + 1))));
-
-  let out = '<div class="bh-hm-scroll"><div class="bh-hm" role="grid" style="grid-template-columns:' +
-    HEAD_W + 'px repeat(' + nDays + ',' + colW + 'px)">';
-  out += '<div class="bh-hm-corner" style="grid-row:1;grid-column:1" aria-hidden="true">' +
-    '<span>账号</span><span class="bh-hm-num">合计</span><span class="bh-hm-num">今日</span></div>';
-  days.forEach((day, di) => {
-    out += '<div class="bh-hm-colhd" data-c="' + di + '" role="columnheader" aria-label="' + esc(day) + '"' +
-      ' style="grid-row:1;grid-column:' + (di + 2) + '">' +
-      (di % every === 0 ? '<span class="bh-hm-daytxt">' + esc(day.slice(5)) + '</span>' : '') +
-      '</div>';
+  const byDay = {};
+  agg.forEach(e => {
+    e.clipped = scale > 0 && Math.abs(e.total) > scale;
+    byDay[e.day] = e;
   });
 
-  rowData.forEach((row, si) => {
-    const s = row.s;
-    const dead = bhIsDead(s);
-    const nm = remarkText(s.uid, s.name || String(s.uid || '').slice(0, 8));
-    const sum = (s.daily || []).reduce((a, d) => a + (Number(d.change) || 0), 0);
-    const sumTxt = (sum > 0 ? '+' : '') + fmtNum(sum);
-    const todayRec = row.dm.get(today);
-    const todayTxt = todayRec
-      ? ((Number(todayRec.change) > 0 ? '+' : '') + fmtNum(todayRec.change))
-      : '—';
-    const deadTag = dead ? '<span class="bh-hm-dead">·已失效</span>' : '';
-    out += '<div class="bh-hm-head' + (dead ? ' is-dead' : '') + '" data-r="' + si +
-      '" role="rowheader" aria-label="' +
-      esc(nm + (dead ? ' ·已失效' : '') + ' 合计 ' + sumTxt + ' 今日 ' + todayTxt) + '"' +
-      ' style="grid-row:' + (si + 2) + ';grid-column:1">' +
-      '<span class="bh-hm-name">' + esc(nm) + deadTag + '</span>' +
-      '<span class="bh-hm-num bh-hm-sum">' + esc(sumTxt) + '</span>' +
-      '<span class="bh-hm-num bh-hm-today">' + esc(todayTxt) + '</span>' +
-      '</div>';
+  const validTs = [];
+  agg.forEach(e => { const ts = bhCalParse(e.day); if (ts !== null) validTs.push(ts); });
+  if (!validTs.length) {
+    host.innerHTML = '<div class="us-empty">暂无按日数据（需跨过零点后才出现第一天）。</div>';
+    const lgBad = $('bhDailyLegend');
+    if (lgBad) lgBad.innerHTML = '';
+    host._bhPin = null;
+    bhCalSetFocus($('bhDailyFocus'), bhDailyHintText(), false);
+    return;
+  }
+  let minTs = Infinity, maxTs = -Infinity;
+  validTs.forEach(ts => { if (ts < minTs) minTs = ts; if (ts > maxTs) maxTs = ts; });
+  const DAY = 86400000;
+  const startTs = minTs - bhCalDow(minTs) * DAY;
+  const endTs = maxTs + (6 - bhCalDow(maxTs)) * DAY;
+  const totalDays = Math.round((endTs - startTs) / DAY) + 1;
+  const nWeeks = totalDays / 7;
 
-    days.forEach((day, di) => {
-      const rec = row.dm.get(day);
-      if (!rec) return;                       // 无数据：空位（不画色格）
-      const v = Number(rec.change) || 0;
-      const isFull = rec.full !== false;
-      const abs = Math.abs(v);
-      const clipped = scale > 0 && abs > scale;
-      const ratio = scale > 0 ? Math.min(1, Math.sqrt(abs / scale)) : 0;
-      let cls = 'bh-hm-cell';
-      if (v > 0) cls += ' is-pos';
-      else if (v < 0) cls += ' is-neg';
-      else cls += ' is-zero';
-      if (!isFull) cls += ' is-partial';
-      if (clipped) cls += ' is-clipped';
-      if (dead) cls += ' is-dead';
-      const pct = Math.round(12 + 88 * ratio);
-      const bg = v === 0 ? '' :
-        'background:color-mix(in srgb, var(--' + (v > 0 ? 'ok' : 'bad') + ') ' + pct + '%, transparent);';
-      const label = bhDailyFocusText(nm, day, v, isFull, clipped);
-      out += '<div class="' + cls + '" data-r="' + si + '" data-c="' + di + '"' +
-        ' data-uid="' + esc(s.uid) + '" data-day="' + esc(day) + '"' +
-        ' data-name="' + esc(nm) + '" data-v="' + esc(v) + '"' +
-        ' data-full="' + (isFull ? '1' : '0') + '" data-clipped="' + (clipped ? '1' : '0') + '"' +
-        ' role="gridcell" aria-label="' + esc(label) + '"' +
-        ' style="grid-row:' + (si + 2) + ';grid-column:' + (di + 2) + ';' + bg + '"></div>';
-    });
+  // 月份标签：在进入新月份的第一周列顶标「N月」；同列已有标签时保留先到者。
+  const monthLabels = {};
+  let lastMonth = '';
+  for (let ts = startTs; ts <= endTs; ts += DAY) {
+    if (ts < minTs || ts > maxTs) continue;
+    const m = new Date(ts).getUTCMonth() + 1;
+    if (m !== lastMonth) {
+      const wk = Math.floor((ts - startTs) / DAY / 7);
+      if (!monthLabels[wk]) monthLabels[wk] = m + '月';
+      lastMonth = m;
+    }
+  }
+
+  // 自适应格宽：clamp 12~20px；窄容器/周数多 → 横向滚动（.bh-cal-scroll overflow-x:auto）。
+  const LABEL_W = 22, GAP = 3;
+  const rawCell = Math.floor((measureWidth(host) - LABEL_W - nWeeks * GAP) / nWeeks);
+  const cellPx = Math.max(12, Math.min(20, Number.isFinite(rawCell) ? rawCell : 16));
+
+  let out = '<div class="bh-cal-scroll"><div class="bh-cal" role="grid" aria-rowcount="7" aria-colcount="' + nWeeks +
+    '" data-weeks="' + nWeeks + '" data-rows="7" style="grid-template-columns:' + LABEL_W +
+    'px repeat(' + nWeeks + ',' + cellPx + 'px);grid-template-rows:14px repeat(7,' + cellPx +
+    'px);gap:' + GAP + 'px">';
+  Object.keys(monthLabels).forEach(wk => {
+    out += '<div class="bh-cal-month" style="grid-row:1;grid-column:' + (Number(wk) + 2) + '">' +
+      esc(monthLabels[wk]) + '</div>';
   });
-  out += '</div></div>';
+  [['一', 0], ['三', 2], ['五', 4]].forEach(it => {
+    out += '<div class="bh-cal-dow" aria-hidden="true" style="grid-row:' + (it[1] + 2) +
+      ';grid-column:1">' + it[0] + '</div>';
+  });
+
+  for (let idx = 0; idx < totalDays; idx++) {
+    const ts = startTs + idx * DAY;
+    const wk = Math.floor(idx / 7);
+    const row = idx % 7;
+    const rowGrid = row + 2, colGrid = wk + 2;
+    if (ts < minTs || ts > maxTs) {
+      out += '<div class="bh-cal-pad" aria-hidden="true" style="grid-row:' + rowGrid +
+        ';grid-column:' + colGrid + '"></div>';
+      continue;
+    }
+    const day = bhCalFmt(ts);
+    const e = byDay[day];
+    if (!e) {
+      out += '<div class="bh-cal-blank is-void" data-cal-blank="' + esc(day) + '" role="gridcell" aria-label="' +
+        esc(day + ' 无采样') + '" style="grid-row:' + rowGrid + ';grid-column:' + colGrid + '"></div>';
+      continue;
+    }
+    const v = e.total;
+    const abs = Math.abs(v);
+    const ratio = scale > 0 ? Math.min(1, Math.sqrt(abs / scale)) : 0;
+    let cls = 'bh-cal-cell';
+    if (v > 0) cls += ' is-pos';
+    else if (v < 0) cls += ' is-neg';
+    else cls += ' is-zero';
+    if (!e.full) cls += ' is-partial';
+    if (e.clipped) cls += ' is-clipped';
+    const pct = Math.round(12 + 88 * ratio);
+    const bg = v === 0 ? '' :
+      'background:color-mix(in srgb, var(--' + (v > 0 ? 'ok' : 'bad') + ') ' + pct + '%, transparent);';
+    out += '<button type="button" class="' + cls + '" data-cal-day="' + esc(day) + '"' +
+      ' data-total="' + esc(v) + '" data-full="' + (e.full ? '1' : '0') +
+      '" data-clipped="' + (e.clipped ? '1' : '0') + '" role="gridcell" aria-label="' +
+      esc(bhDailyAria(e)) + '" style="grid-row:' + rowGrid + ';grid-column:' + colGrid + ';' + bg + '"></button>';
+  }
+  out += '</div></div><div class="chart-tooltip bh-daytip" role="tooltip"></div>';
   host.innerHTML = out;
 
   const lg = $('bhDailyLegend');
   if (lg) lg.innerHTML =
-    '<span class="bh-hm-scale">' +
-      '<span class="bh-hm-scaletxt">−' + esc(fmtNum(scale)) + ' / 0 / +' + esc(fmtNum(scale)) + '</span>' +
-      '<i class="bh-hm-scalebar" aria-hidden="true"></i>' +
+    '<span class="bh-cal-scale">' +
+      '<span class="bh-cal-scaletxt">−' + esc(fmtNum(scale)) + ' / 0 / +' + esc(fmtNum(scale)) + '</span>' +
+      '<i class="bh-cal-scalebar" aria-hidden="true"></i>' +
     '</span>' +
-    '<span class="lg-key"><i class="bh-hm-sw is-partial"></i>斜纹=采样不完整</span>' +
-    '<span class="lg-key"><i class="bh-hm-sw is-zero"></i>空心=零变化</span>' +
-    '<span class="lg-key"><i class="bh-hm-sw is-void"></i>空白=无采样</span>';
+    '<span class="lg-key"><i class="bh-cal-sw is-partial"></i>斜纹=采样不完整</span>' +
+    '<span class="lg-key"><i class="bh-cal-sw is-zero"></i>空心=合计 0</span>' +
+    '<span class="lg-key"><i class="bh-cal-sw is-void"></i>空白=无采样</span>';
 
-  bhHmShowPinned(host, $('bhDailyFocus'));
-  // 属性赋值而非 addEventListener：innerHTML 重渲染后不会重复绑定。
-  host.onmousemove = function (ev) { bhHmOnMove(host, ev); };
-  host.onmouseleave = function () { bhHmOnLeave(host); };
-  host.onclick = function (ev) { bhHmOnClick(host, ev); };
+  const focus = $('bhDailyFocus');
+  const tip = host.querySelector ? host.querySelector('.bh-daytip') : null;
+  if (host._bhPin && !byDay[host._bhPin]) host._bhPin = null;
+  let pinnedEl = null;
+  if (host._bhPin && host.querySelector) {
+    try { pinnedEl = host.querySelector('button[data-cal-day="' + host._bhPin + '"]'); }
+    catch (e) { pinnedEl = null; }
+  }
+  let hoverEl = null;
+  function setHover(cell) {
+    if (hoverEl && hoverEl.classList) hoverEl.classList.remove('is-hover');
+    hoverEl = cell || null;
+    if (hoverEl && hoverEl.classList) hoverEl.classList.add('is-hover');
+  }
+  function showTip(day, cell) {
+    const e = byDay[day];
+    if (!tip || !e) return;
+    tip.innerHTML = bhDailyTipHtml(e);
+    if (tip.classList) tip.classList.add('show');
+    if (tip.style && host.getBoundingClientRect && cell && cell.getBoundingClientRect) {
+      const hr = host.getBoundingClientRect();
+      const cr = cell.getBoundingClientRect();
+      let left = cr.left - hr.left + cr.width / 2;
+      const w = hr.width || 0;
+      if (w > 0) {
+        const pad = Math.min(80, w / 2);
+        left = Math.max(pad, Math.min(w - pad, left));
+      }
+      tip.style.left = left + 'px';
+      tip.style.top = (cr.top - hr.top) + 'px';
+    }
+  }
+  function hideTip() { if (tip && tip.classList) tip.classList.remove('show'); }
+  function syncFocus() {
+    const e = host._bhPin ? byDay[host._bhPin] : null;
+    bhCalSetFocus(focus, e ? bhDailyFocusSummary(e) : bhDailyHintText(), !!host._bhPin);
+  }
+  function syncPinClass(cell) {
+    if (pinnedEl && pinnedEl !== cell && pinnedEl.classList) pinnedEl.classList.remove('is-pinned');
+    pinnedEl = cell || null;
+    if (pinnedEl && pinnedEl.classList) pinnedEl.classList.add('is-pinned');
+  }
+  syncFocus();
+  if (host._bhPin && pinnedEl) {
+    syncPinClass(pinnedEl);
+    showTip(host._bhPin, pinnedEl);
+  }
+  // 属性赋值（非 addEventListener）：innerHTML 重渲染后天然去重。
+  host.onmousemove = function (ev) {
+    const cell = bhCalTarget(ev && ev.target, host);
+    if (!cell) {
+      setHover(null);
+      if (host._bhPin && pinnedEl) showTip(host._bhPin, pinnedEl); else hideTip();
+      return;
+    }
+    setHover(cell);
+    showTip(cell.getAttribute('data-cal-day'), cell);
+  };
+  host.onmouseleave = function () {
+    setHover(null);
+    if (host._bhPin && pinnedEl) showTip(host._bhPin, pinnedEl); else hideTip();
+  };
+  host.onclick = function (ev) {
+    const cell = bhCalTarget(ev && ev.target, host);
+    if (!cell) {
+      if (host._bhPin) {
+        host._bhPin = null;
+        syncPinClass(null);
+        syncFocus();
+        hideTip();
+      }
+      return;
+    }
+    const day = cell.getAttribute('data-cal-day');
+    if (host._bhPin === day) {
+      host._bhPin = null;
+      syncPinClass(null);
+      syncFocus();
+      hideTip();
+    } else {
+      host._bhPin = day;
+      syncPinClass(cell);
+      syncFocus();
+      showTip(day, cell);
+    }
+  };
 }
 
 /* 取某账号的「今日/昨日」变化（用于表格列）。 */
