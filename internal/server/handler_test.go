@@ -1953,6 +1953,43 @@ func TestStatusEndpoint(t *testing.T) {
 	}
 }
 
+// TestStatusCreditsTodayUsed /status 的 credits.today_used 来自 usage.Recorder 的实测
+// 扣费积分（今日 00:00 起，本地自然日），并给 by_realm(today_used_by_realm)；昨日不计。
+func TestStatusCreditsTodayUsed(t *testing.T) {
+	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999})
+	p.SetCredits("u1", 42, 0)
+	rec := usage.New("")
+	now := time.Now()
+	rec.Add(now, "cn", "u1", "glm-5.2", usage.Delta{Credit: 12.5, HasCredit: true}, true)
+	rec.Add(now, "global", "u2", "glm-5.2", usage.Delta{Credit: 2.5, HasCredit: true}, true)
+	rec.Add(now.AddDate(0, 0, -1), "cn", "u1", "glm-5.2", usage.Delta{Credit: 100, HasCredit: true}, true)
+	h := NewHandler(Config{Pool: p, Upstream: upstream.New(), Usage: rec})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/status", nil))
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body)
+	}
+	var body struct {
+		Credits struct {
+			Available        int64              `json:"available"`
+			TodayUsed        float64            `json:"today_used"`
+			TodayUsedByRealm map[string]float64 `json:"today_used_by_realm"`
+		} `json:"credits"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("status not json: %v", err)
+	}
+	if body.Credits.Available != 42 {
+		t.Errorf("available=%d want 42", body.Credits.Available)
+	}
+	if body.Credits.TodayUsed != 15 {
+		t.Errorf("today_used=%v want 15（昨日 100 不计）", body.Credits.TodayUsed)
+	}
+	if body.Credits.TodayUsedByRealm["cn"] != 12.5 || body.Credits.TodayUsedByRealm["global"] != 2.5 {
+		t.Errorf("today_used_by_realm=%v want cn=12.5 global=2.5", body.Credits.TodayUsedByRealm)
+	}
+}
+
 // TestStatusInFlightFull /status 透出满载计数：healthy 且占满在途的账号数。
 func TestStatusInFlightFull(t *testing.T) {
 	p := testPoolWith(
