@@ -64,9 +64,10 @@ type borrowCall struct {
 // borrowUpstream 记录上游每次收到的模型与凭证；默认只对免费 free 模型回 6004，
 // limitAll=true 时所有模型都回 6004（用于验证链尾不循环）。
 type borrowUpstream struct {
-	mu       sync.Mutex
-	calls    []borrowCall
-	limitAll bool
+	mu        sync.Mutex
+	calls     []borrowCall
+	limitAll  bool
+	limitBody string // 空则用 rateLimit6004Body
 }
 
 func (b *borrowUpstream) client() *upstream.Client {
@@ -81,12 +82,16 @@ func (b *borrowUpstream) client() *upstream.Client {
 			b.mu.Lock()
 			b.calls = append(b.calls, borrowCall{model: model, authz: r.Header.Get("Authorization")})
 			limitAll := b.limitAll
+			limitBody := b.limitBody
 			b.mu.Unlock()
 			if limitAll || model == "deepseek-v4.1-flash" {
+				if limitBody == "" {
+					limitBody = rateLimit6004Body
+				}
 				return &http.Response{
 					StatusCode: http.StatusTooManyRequests,
 					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(rateLimit6004Body)),
+					Body:       io.NopCloser(strings.NewReader(limitBody)),
 				}, nil
 			}
 			return &http.Response{

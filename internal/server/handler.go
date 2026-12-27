@@ -2476,6 +2476,38 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			noPickFailed = true
 			break
 		}
+		// 免费额度用尽标记消费（少打一次免费请求）：选中账号若在当前模型带未过期
+		// 标记，且账号域配置了 realm 前缀付费 fallback，则本次直接改走付费线。
+		// 同一账号、不占 MaxRotate；付费目标也要健康可选，否则把该号记入 tried
+		// （原模型与付费模型两边）避免反复选中，然后按既有轮换/fallback 出口继续。
+		if h.cfg.Pool != nil && h.cfg.ModelFallback != nil {
+			if _, marked := h.cfg.Pool.FreeQuotaMarked(acct.UID, curModel, time.Now()); marked {
+				fb := h.cfg.ModelFallback()
+				if to, ok := markedPaidTarget(fb, realm, acct.Realm(), curModel, marked,
+					func(rm, m string) bool { return h.allowedModel(rm, m) && !h.hiddenModel(rm, m) }); ok {
+					if h.cfg.Pool.PickByUIDForModel(acct.UID, to) != nil {
+						from := curModel
+						// 原模型对本号也算已尝试：若付费线随后也失败并回原模型，
+						// 不要再让本号重新撞一次免费线标记。
+						triedFor(from)[acct.UID] = true
+						applyFallback(to)
+						st.modelEff = to
+						routeRealm = acct.Realm()
+						log.Printf("model fallback: %s -> %s (free quota mark, uid=%s)", from, to, acct.UID)
+					} else {
+						// 付费线对该号不可用（自身冷却等）：跳过本号，不让它继续
+						// 在原模型上被反复选中（标记是 AuditOnly，不会拦截选号）。
+						triedFor(curModel)[acct.UID] = true
+						triedFor(to)[acct.UID] = true
+						if stickyUID != "" && acct.UID == stickyUID {
+							demoteSticky()
+						}
+						i-- // 换号不消耗 MaxRotate
+						continue
+					}
+				}
+			}
+		}
 		st.uid = acct.UID
 		// 同步昵称：请求流水行只写 uid8 时无法直观看是哪一号，昵称随本次选号带入日志行。
 		st.nick = acct.Nickname
@@ -4252,6 +4284,28 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		if s := strings.TrimSpace(body); s != "" {
 			modelReason = s
 		}
+		// 免费额度用尽标记：账号所属域存在 <acctRealm>:<model> 付费 fallback 时，
+		// 6004/14003 只打 AuditOnly 标记（不把账号从原模型选池封掉），后续请求
+		// 直接按标记走付费线、少打一次免费请求；标记到期自动回免费线。
+		// 未命中（cn 账号 / 没配 realm 级键）→ 原冷却逻辑零变化。
+		markFreeQuotaExhausted := func() bool {
+			if !modelRateLimited || model == "" {
+				return false
+			}
+			_, to, ok := h.realmPaidFallback(uid, model)
+			if !ok {
+				return false
+			}
+			now := time.Now()
+			until := now.Add(freeQuotaMarkTTL)
+			if at, hasReset := upstream.ParseRateReset(body); hasReset && at.After(now) {
+				until = at
+			}
+			// resetAt 用最终 Until（无权威墙钟时等于 TTL 截止），台账展示与到期一致。
+			h.cfg.Pool.MarkFreeQuotaExhausted(uid, model, until, until,
+				fmt.Sprintf("免费额度用尽(6004/14003)，已转付费线 %s", to))
+			return true
+		}
 		if resetAt, ok := upstream.ParseRateReset(body); ok {
 			// 额度窗口登记（pool/window.go）：上游按**首次请求**起算新一轮配额窗口，
 			// 到点没有请求进来窗口就不开始——额度一直空转，下一条真实请求来的时候
@@ -4264,6 +4318,9 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 				h.cfg.Pool.ScheduleModelWindow(uid, model, resetAt, !upstream.IsModelBusy(body), time.Now())
 			}
 			if modelRateLimited {
+				if markFreeQuotaExhausted() {
+					return
+				}
 				h.cfg.Pool.CooldownSoftForModel(uid, h.softCooldown(), resetAt, model, modelReason)
 				return
 			}
@@ -4277,6 +4334,11 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 			retryAfter = time.Now().Add(uerr.RetryAfter)
 		}
 		if modelRateLimited {
+			// 6004/14003 且账号域有付费 fallback：只打免费额度用尽标记（12h / resetAt），
+			// 不冷却拦截原模型选池（见 markFreeQuotaExhausted 注释）。
+			if markFreeQuotaExhausted() {
+				return
+			}
 			// 14003 是「模型繁忙」：没有恢复时刻，上游文案就是让客户端换模型/稍后
 			// 重试，不是这个号被限流。给独立短窗口（10s 起、封顶 1m），不套 soft_rate
 			// 的 600s→2h 阶梯，否则一次抖动就是十分钟不可用。
