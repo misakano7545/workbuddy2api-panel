@@ -187,6 +187,7 @@ func main() {
 	p.SetReserveCreditsByUID(cfg.Pool.ReserveCreditsByUID) // 账号级覆盖（#68）：空表 = 不启用
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring, cfg.ExpiringSoonDur)
 	p.SetExpiringFirst(cfg.Pool.ExpiringTodayFirst, cfg.Pool.ExpiringFirstDays)
+	p.SetExpiringFirstPolicy(cfg.Pool.ExpiringFirstMinTotal, cfg.Pool.ExpiringFirstBypassSticky)
 	p.SetAccountPriority(cfg.Pool.AccountPriority) // 账号优先级/占比（issue #62）：空表 = 不启用
 	p.SetAccountShare(cfg.Pool.AccountShare)
 	// 选号策略（pool.selection_strategy）：weighted 缺省 / round_robin / sequential。
@@ -1305,6 +1306,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetWeights(newCfg.Pool.IdleWeightPerHour, newCfg.Pool.IdleWeightMax)
 	p.SetPreferExpiring(newCfg.Pool.PreferExpiring, newCfg.ExpiringSoonDur)
 	p.SetExpiringFirst(newCfg.Pool.ExpiringTodayFirst, newCfg.Pool.ExpiringFirstDays)
+	p.SetExpiringFirstPolicy(newCfg.Pool.ExpiringFirstMinTotal, newCfg.Pool.ExpiringFirstBypassSticky)
 	sch.SetExpiringSoonWindow(newCfg.ExpiringSoonDur)
 	sch.SetKeepaliveRefreshWindow(newCfg.KeepaliveRefreshWindowDur)
 	p.SetModelQuotaSkipPercent(newCfg.Pool.ModelQuotaSkipPercent) // 窗口百分比阈值热生效（0 = 关闭）

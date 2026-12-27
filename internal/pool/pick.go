@@ -72,13 +72,27 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	// exclusiveHeld 只因为「模型免费号调不通」被挡下的号（见下方 relaxation）。
 	var exclusiveHeld []*entry
 	// expiringCands 到期积分优先清仓硬路由候选（仅硬路由开启时收集）：
-	// 健康/模型可用/在途未满/tried 仍须满足，但临时跳过保留积分、积分保底与媒体保留线，
-	// 允许把窗口内即将过期的积分烧穿。
-	var expiringCands []*entry
+	// 必须先满足健康/模型可用/在途未满/当日预算/tried；然后只临时跳过保留积分、
+	// 积分保底与媒体保留线，允许把窗口内即将过期的积分烧穿。锁定目标即使 S<H
+	// 仍继续入选到 S=0。硬路由在 priority/costTier/share/strategy/weighted 之前返回。
+	var expiringCands []expiringFirstCandidate
 	// 当前硬路由窗口天数（0 = 关闭）；锁内读取一次，候选循环与选号使用同一快照。
 	expiringDays := 0
 	if p.expiringFirstEnabled {
 		expiringDays = clampExpiringFirstDays(p.expiringFirstDays)
+	}
+	lockKey := expiringFirstLockKey(reqModel, realm)
+	lockedUID := ""
+	lockStillEligible := false
+	if expiringDays > 0 {
+		lockedUID = p.expiringFirstLocks[lockKey]
+		if lockedUID != "" {
+			if le := p.byUID[lockedUID]; le != nil {
+				// 锁是否继续保留看“账号本身是否仍合格”， temporarily in-flight full 不释放：
+				// 在途满只是本次请求换替补，不能把全局锁改写到别的号（否则并发下锁抖动）。
+				lockStillEligible = p.expiringFirstLockRetains(le, now, expiringDays, reqModel, realm)
+			}
+		}
 	}
 	for uid, e := range p.byUID {
 		if tried != nil && tried[uid] {
@@ -89,11 +103,10 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 		e.pruneExpiredModelCooldowns(now)
 		e.pruneExpiredModelCosts(now)
 		// 到期积分硬路由候选：与常规候选并行收集（常规候选仍用于无窗口目标时的回退）。
-		if expiringDays > 0 && realmOK(e) && e.exactCredits() > 0 {
-			if _, ok := expiringDeadlineWithin(e, now, expiringDays); ok &&
-				p.selectableIgnoringBalance(e, now, reqModel) &&
-				!p.exclusiveBlockedForRealmModel(e, reqModel, realm) {
-				expiringCands = append(expiringCands, e)
+		// 用窗口内到期总额 S、紧迫度 U 与最低总额 H 判定；锁定目标可低于 H 继续服务。
+		if expiringDays > 0 {
+			if st, ok := p.expiringFirstCandidateFor(e, now, expiringDays, lockedUID, reqModel, realm); ok {
+				expiringCands = append(expiringCands, expiringFirstCandidate{e: e, stats: st})
 			}
 		}
 		if !selectableOf(e) {
@@ -111,11 +124,11 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 		}
 		cands = append(cands, e)
 	}
-	// 到期积分优先清仓（硬路由）：只要窗口内存在到期且可选的候选，就把请求压到
-	// 最早到期的一个号上；该号窗口桶扣完后自动切下一个窗口内到期号，全池窗口内桶都
-	// 烧完（expiringCands 为空）才回到既有加权/策略路径。
-	if expiringDays > 0 && len(expiringCands) > 0 {
-		if selected := pickExpiringWithin(expiringCands, now, expiringDays); selected != nil {
+	// 到期积分优先清仓（硬路由）：只要窗口内存在合格候选，就锁定一个目标号持续烧，
+	// 直到其窗口内到期积分 S=0 或目标不可用才换下一个；全池烧完才回退既有路径。
+	// 排序按 U（每批剩余 ÷ 距今天数之和）降序，平手最早到期、UID；H 只做入场门槛。
+	if expiringDays > 0 {
+		if selected := p.pickExpiringFirstLocked(expiringCands, now, expiringDays, reqModel, realm, lockedUID, lockStillEligible); selected != nil {
 			selected.lastUsed = now // 锁内即时标记：下一个进入 pick 的 goroutine 立即看到本号已用
 			p.pickSeq++
 			selected.usedSeq = p.pickSeq
@@ -229,8 +242,16 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 		latEntries[i] = ws[i].e
 	}
 	latRef := latencyRefLocked(latEntries)
+	layer2RMaxValue := 0.0
+	if p.preferExpiring && p.expiringWindow > 0 {
+		entries := make([]*entry, len(ws))
+		for i := range ws {
+			entries[i] = ws[i].e
+		}
+		layer2RMaxValue = layer2RMaxOf(entries, now, p.expiringWindow)
+	}
 	for i := range ws {
-		ws[i].w = p.routingWeightOf(ws[i].e, maxCredits, now, latRef) / p.usageDiv(ws[i].e, uctx, now)
+		ws[i].w = p.routingWeightOfWithLayer2(ws[i].e, maxCredits, now, latRef, layer2RMaxValue) / p.usageDiv(ws[i].e, uctx, now)
 	}
 	// 等权重洗牌：仅当存在权重相等且候选数超过 top5 时，才对 ws 做 Fisher-Yates
 	// 洗牌（且**不消耗 p.randInt64N 注入源**，避免改变 pickWeighted 的确定性语义，
@@ -268,10 +289,9 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	}
 	// candsAll 保留截断前的全候选（权重降序），供 LRU 兜底在全量范围选最旧者，
 	// 避免 top5 字典序截断把等权重靠后账号饿死（惊群根因之一）。
+	// top5 截断移到 weighted 分支内（issue #435）：需求分档必须先于截断，否则队尾号
+	// 会占掉短名单名额；share/strategy 仍看全量 candsAll，行为不变。
 	candsAll := cands
-	if len(cands) > 5 {
-		cands = cands[:5]
-	}
 	var e *entry
 	// 账号占比（issue #62）：本层内配了占比的号独占抽签，按 share 归一化分流量
 	// （70/30 与 7/3 同义）。两条次序要求：
@@ -295,8 +315,14 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 		}
 	}
 	if e == nil {
-		eligible := make([]*entry, 0, len(cands))
-		for _, c := range cands {
+		// 普通加权路径：第二层（prefer_expiring）的 max(u1,u2) 已在权重计算里生效；
+		// 这里只做原有 top5 截断，不再有 hot/quota/tail 硬分档。
+		top := candsAll
+		if len(top) > 5 {
+			top = top[:5]
+		}
+		eligible := make([]*entry, 0, len(top))
+		for _, c := range top {
 			if now.Sub(c.lastUsed) >= minPickGap {
 				eligible = append(eligible, c)
 			}
@@ -306,6 +332,8 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 			// 用 usedSeq 单调序号而非 lastUsed 墙钟比较：Windows 等平台 time.Now() 精度
 			// ~0.5ms，快速连续选号时所有 lastUsed 完全相等，Before 全 false 会恒选
 			// candsAll[0] 导致集中。usedSeq 严格全序，与时间精度无关。
+			// 兜底仍扫全量（含队尾档）：并发短时间挤在同一档时可以溢出到下一档，
+			// 避免高档唯一账号被 minPickGap 锁死时请求无号可用/全部堆在一个人上。
 			e = candsAll[0]
 			for _, c := range candsAll[1:] {
 				if c.usedSeq < e.usedSeq {
@@ -313,7 +341,7 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 				}
 			}
 		} else {
-			e = p.pickWeighted(eligible, uctx) // eligible 保序 = top5 降序子集
+			e = p.pickWeighted(eligible, uctx) // eligible 保序 = 最优档 top5 降序子集
 		}
 	}
 	if explored {
@@ -530,8 +558,12 @@ func (p *Pool) pickWeighted(cands []*entry, uctx usageCtx) *entry {
 	weights := make([]int64, len(cands))
 	var total int64
 	latRef := latencyRefLocked(cands)
+	layer2RMaxValue := 0.0
+	if p.preferExpiring && p.expiringWindow > 0 {
+		layer2RMaxValue = layer2RMaxOf(cands, now, p.expiringWindow)
+	}
 	for i, e := range cands {
-		w := p.routingWeightOf(e, maxCredits, now, latRef) / p.usageDiv(e, uctx, now)
+		w := p.routingWeightOfWithLayer2(e, maxCredits, now, latRef, layer2RMaxValue) / p.usageDiv(e, uctx, now)
 		weights[i] = int64(w * scale)
 		total += weights[i]
 	}
@@ -689,9 +721,9 @@ func pickExpiringWithin(cands []*entry, now time.Time, days int) *entry {
 // HasExpiringFirstCandidate 报告当前是否存在「到期积分优先清仓」硬路由候选（只读）。
 // 供 handler 判断本次请求是否需要绕过会话粘性：只有 pickCost 确实会走硬路由时才
 // 绕过；窗口内无候选时会回退普通加权/策略路由，粘性照常解析/生效。
-// 判定与 pickCost 收集 expiringCands 同口径：realm、exactCredits > 0、窗口内有效
-// 到期桶、selectableIgnoringBalance（健康/模型规则/在途/当日预算，忽略保留积分）、
-// 非 exclusive 拦截。不写 lastUsed/usedSeq，也不考虑请求级 tried（首次选号时为空）。
+// 判定与 pickCost 收集 expiringCands 同口径：候选须通过 realm、exactCredits、窗口内
+// 到期总额 S（>= H，或为已锁定目标且 S>0）、selectableIgnoringBalance（健康/模型/
+// 在途/当日预算，忽略保留积分）与非 exclusive 拦截。不写 lastUsed/usedSeq。
 func (p *Pool) HasExpiringFirstCandidate(reqModel, realm string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -700,32 +732,47 @@ func (p *Pool) HasExpiringFirstCandidate(reqModel, realm string) bool {
 	}
 	days := clampExpiringFirstDays(p.expiringFirstDays)
 	now := time.Now()
+	lockedUID := p.expiringFirstLocks[expiringFirstLockKey(reqModel, realm)]
 	for _, e := range p.byUID {
-		if realm != "" && e.a.Realm() != realm {
-			continue
+		if _, ok := p.expiringFirstCandidateFor(e, now, days, lockedUID, reqModel, realm); ok {
+			return true
 		}
-		if e.exactCredits() <= 0 {
-			continue
-		}
-		if _, ok := expiringDeadlineWithin(e, now, days); !ok {
-			continue
-		}
-		if !p.selectableIgnoringBalance(e, now, reqModel) {
-			continue
-		}
-		if p.exclusiveBlockedForRealmModel(e, reqModel, realm) {
-			continue
-		}
-		return true
 	}
 	return false
+}
+
+// ShouldBypassStickyForExpiringFirst 报告 handler 是否应跳过会话粘性解析：
+// 需要硬路由目标存在且显式开启 expiring_first_bypass_sticky；默认 false 时旧会话
+// 保持粘性，硬路由只影响新会话/无粘性请求。
+func (p *Pool) ShouldBypassStickyForExpiringFirst(reqModel, realm string) bool {
+	p.mu.RLock()
+	bypass := p.expiringFirstBypassSticky
+	p.mu.RUnlock()
+	if !bypass {
+		return false
+	}
+	return p.HasExpiringFirstCandidate(reqModel, realm)
 }
 
 // selectableIgnoringBalance 与 selectable 同口径，但跳过保留积分停牌（reserveBlocked，
 // 含软线）：仅供到期积分硬路由使用——目标是把窗口内要过期的积分烧掉，允许用穿保留线。
 // 禁用/暂停/冷却/熔断/连败降权/模型规则/在途上限/当日积分预算仍然生效。
 func (p *Pool) selectableIgnoringBalance(e *entry, now time.Time, model string) bool {
-	if p.inFlightFull(e) || p.dailyCapped(e, now) {
+	return p.selectableIgnoringBalanceMode(e, now, model, false)
+}
+
+// selectableIgnoringBalanceForLock 与 selectableIgnoringBalance 相同，但忽略
+// inFlightFull：在途满只是当前请求的瞬时准入问题，不代表第一层锁定目标失效。
+// 当日预算/健康/模型可用性仍然生效（这些属于账号级不可用，需释放锁）。
+func (p *Pool) selectableIgnoringBalanceForLock(e *entry, now time.Time, model string) bool {
+	return p.selectableIgnoringBalanceMode(e, now, model, true)
+}
+
+func (p *Pool) selectableIgnoringBalanceMode(e *entry, now time.Time, model string, ignoreInFlight bool) bool {
+	if !ignoreInFlight && p.inFlightFull(e) {
+		return false
+	}
+	if p.dailyCapped(e, now) {
 		return false
 	}
 	if model != "" {
@@ -771,20 +818,41 @@ func (p *Pool) expiringUrgency(e *entry, now time.Time) float64 {
 // 而窗口边缘的紧迫度只有 expiringUrgencyMin(1.5)，两者相乘 (1+2)×1.5=4.5 远低于
 // 原权重 (1+10)=11。结果就是「只要落在窗口最后 22% 里，开了比不开还差」——勾了
 // 「快过期积分优先」反而更少被选中。取 max 把它收口成「只加不减」的纯增益。
+// routingWeightOf 是单账号测试/旧调用兼容入口：候选集只有该账号时，按自身 R 做 Rmax。
+// 生产路径（pickCost / pickWeighted / WeightedAvailableUIDs）必须用带 Rmax 的
+// routingWeightOfWithLayer2，保证同一轮候选的金额维度可比较。
 func (p *Pool) routingWeightOf(e *entry, maxCredits int64, now time.Time, latencyRef float64) float64 {
+	rmax := 0.0
+	if e != nil && p.preferExpiring && p.expiringWindow > 0 {
+		rmax = layer2Remaining(e, now, p.expiringWindow)
+	}
+	return p.routingWeightOfWithLayer2(e, maxCredits, now, latencyRef, rmax)
+}
+
+// routingWeightOfWithLayer2 在普通权重上叠加第二层快过期倍率（issue #435）。
+// 倍率 = max(金额维度 u1, 时间维度 u2)，仅 R>0 且窗口内有到期批时生效；
+// 组合公式固定为 max(normal, weightOfScaled(creditScale=0.2) × u)：
+// weightOfScaled 只缩放 credits 项（0.2×余额项），其余基础项/闲置补偿/延迟因子
+// 照常参与；不是把整个权重乘以 0.2。保证开启后永不低于关闭时的权重。
+// 未注入窗口时保持旧的固定虚拟实例倍率兼容口径。
+func (p *Pool) routingWeightOfWithLayer2(e *entry, maxCredits int64, now time.Time, latencyRef, rmax float64) float64 {
 	normal := p.weightOfScaled(e, maxCredits, now, 1, latencyRef)
 	if !p.preferExpiring {
 		return normal
 	}
-	u := p.expiringUrgency(e, now)
+	if p.expiringWindow <= 0 {
+		// 兼容口径：未注入 expiring_soon 窗口时旧的固定虚拟实例倍率（3x）。
+		u := p.expiringUrgency(e, now)
+		if u == 1 {
+			return normal
+		}
+		return normal * u
+	}
+	u := p.layer2Boost(e, now, rmax)
 	if u == 1 {
 		return normal
 	}
-	// 未注入窗口（u 走固定倍率回退）= 兼容口径：只叠倍率、不降权，与旧实现逐字节一致。
-	if p.expiringWindow <= 0 {
-		return normal * u
-	}
-	// 梯度生效：紧迫度为主轴、余额为次轴（expiringCreditScale），但不低于基线。
+	// 金额/时间维度生效：余额退为次轴，但不低于基线。
 	return math.Max(normal, p.weightOfScaled(e, maxCredits, now, expiringCreditScale, latencyRef)*u)
 }
 

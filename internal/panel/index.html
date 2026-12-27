@@ -2460,8 +2460,8 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
                 <input name="credit_floor_max_rate" type="number" min="0" step="0.01" placeholder="0">
                 <span class="hint">无实测账本时，目录倍率 ≤ 此值才放行（让便宜新模型跑出第一笔账本）；0 = 任何已知收费倍率都拦</span></label>
               <label class="fld"><span class="lb">快过期路由窗口</span>
-                <input name="expiring_soon" placeholder="168h">
-                <span class="hint">窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭</span></label>
+                <input name="expiring_soon" placeholder="720h">
+                <span class="hint">第二层「快过期积分优先」的窗口：只有窗口内有到期批次的账号参与；按今日剩余日均额度和距最早到期时间取较高倍率（1.5~20 倍）</span></label>
               <label class="fld"><span class="lb">会话粘性 TTL</span>
                 <input name="ttl" placeholder="30m">
                 <span class="hint">全局兜底值（数据不足/无模型值时用）；保存即热生效，按模型自动调参见下方「模型缓存时间统计」</span></label>
@@ -2478,17 +2478,24 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <input type="checkbox" name="expiring_today_first"></div>
             <label class="fld" style="max-width:340px"><span class="lb">清仓窗口（含今天）</span>
               <select name="expiring_first_days">
-                <option value="1">仅今日（1 天，默认）</option>
+                <option value="1">仅今日（1 天）</option>
                 <option value="2">今日 + 明日（2 天）</option>
                 <option value="3">今日起 3 天</option>
                 <option value="4">今日起 4 天</option>
                 <option value="5">今日起 5 天</option>
                 <option value="6">今日起 6 天</option>
-                <option value="7">今日起 7 天</option>
+                <option value="7">今日起 7 天（默认）</option>
               </select>
-              <span class="hint">窗口内的到期批次参与硬路由，仅在开关开启时生效；保存即热生效</span>
+              <span class="hint">窗口内的到期批次参与第一层硬路由，并决定面板「N天内合计」；保存即热生效</span>
             </label>
-            <div class="hint" style="margin-top:-2px">开启后若窗口内存在到期积分，所有请求优先打到窗口内到期批次最早的账号，该账号窗口桶扣完后自动切下一个窗口内到期账号（单号在途满则溢出到下一个），窗口内全部烧完自动恢复普通路由。期间绕过会话粘性并忽略保留积分/积分保底（允许烧穿），禁用/暂停/冷却/模型规则/在途上限/当日积分预算仍生效；保存即热生效。</div>
+            <label class="fld" style="max-width:340px"><span class="lb">硬路由最低到期总额（积分）</span>
+              <input name="expiring_first_min_total" type="number" min="0" step="0.1" placeholder="100">
+              <span class="hint">窗口内到期总额 S 达到此值才进入硬路由；选中后锁定到窗口内剩余 0 分才换号。0 = 不设门槛</span>
+            </label>
+            <div class="switch"><span class="lb">硬路由绕过会话粘性</span>
+              <input type="checkbox" name="expiring_first_bypass_sticky"></div>
+            <div class="hint" style="margin-top:-2px">关闭（默认）：旧会话保持粘性，硬路由只优先新会话/无粘性请求，保护前缀缓存。开启：所有请求都切到硬路由目标直到窗口内到期积分烧完。</div>
+            <div class="hint" style="margin-top:-2px">硬路由按窗口内每批「剩余积分 ÷ 距今天数」之和排序，选中后锁定到窗口内到期积分为 0 或目标不可用才换下一个；期间允许烧穿保留积分/积分保底/媒体保留线，禁用、暂停、冷却、模型规则、在途上限、当日积分预算仍生效；保存即热生效。</div>
           </div>
         </div>
 
