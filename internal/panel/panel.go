@@ -51,6 +51,8 @@ type Config struct {
 	// ModelTests 单模型测试最近结果的持久化仓库（model-tests.json）；nil 时
 	// /panel/api/model_tests 返回空集且不落盘（测试仍可用，只是不跨刷新保留）。
 	ModelTests *ModelTestStore
+	// ModelFavs 模型收藏置顶名单（model-favorites.json，纯面板排序用）；nil 时空集。
+	ModelFavs *ModelFavStore
 	// AutoTasksEnabled 与成长任务开关共用热配置；nil 时只允许手动启动后台任务。
 	AutoTasksEnabled func() bool
 	AuthDir          string // OAuth 登录完成后凭证落盘目录
@@ -328,6 +330,8 @@ func (p *Panel) routes() {
 	// 单模型测试：把一次最小对话钉在指定账号上（issue #334）。旁路观测，不动选号状态。
 	p.mux.HandleFunc("POST /panel/api/models/test", p.modelTest)
 	p.mux.HandleFunc("GET /panel/api/model_tests", p.modelTests)
+	p.mux.HandleFunc("GET /panel/api/model_favorites", p.modelFavorites)
+	p.mux.HandleFunc("POST /panel/api/model_favorite", p.setModelFavorite)
 	// (账号 × 模型) 手动开关：运维显式禁用某账号的某模型（永久语义，仅手动解）。
 	// 与上游触发的临时冷却（6004/11102）正交，且手动优先。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/model_toggle", p.modelToggle)

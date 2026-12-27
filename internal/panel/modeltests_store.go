@@ -22,18 +22,23 @@ const (
 
 // ModelTestRecord 一次单模型测试的结果（前端渲染与持久化同形）。
 type ModelTestRecord struct {
-	OK            bool      `json:"ok"`
-	Limited       bool      `json:"limited"`
-	ElapsedMS     int64     `json:"elapsed_ms"`
-	Detail        string    `json:"detail,omitempty"`
-	ResetAt       string    `json:"reset_at,omitempty"`
-	UID           string    `json:"uid,omitempty"`
-	Account       string    `json:"account,omitempty"`
-	Auto          bool      `json:"auto,omitempty"`
-	AccountRealm  string    `json:"account_realm,omitempty"`
-	Realm         string    `json:"realm,omitempty"`
-	RealmMismatch bool      `json:"realm_mismatch,omitempty"`
-	At            time.Time `json:"at"`
+	OK            bool   `json:"ok"`
+	Limited       bool   `json:"limited"`
+	ElapsedMS     int64  `json:"elapsed_ms"`
+	Detail        string `json:"detail,omitempty"`
+	ResetAt       string `json:"reset_at,omitempty"`
+	UID           string `json:"uid,omitempty"`
+	Account       string `json:"account,omitempty"`
+	Auto          bool   `json:"auto,omitempty"`
+	AccountRealm  string `json:"account_realm,omitempty"`
+	Realm         string `json:"realm,omitempty"`
+	RealmMismatch bool   `json:"realm_mismatch,omitempty"`
+	// Credit/CreditKnown 本次探测实扣积分（上游 usage.credit）；未知时不显示。
+	Credit      float64 `json:"credit,omitempty"`
+	CreditKnown bool    `json:"credit_known,omitempty"`
+	// TPS 调用参考速度（tok/s）；0 = 不可算。
+	TPS float64   `json:"tps,omitempty"`
+	At  time.Time `json:"at"`
 }
 
 // ModelTestStore 「模型 → 最近一次测试结果」的持久化仓库。

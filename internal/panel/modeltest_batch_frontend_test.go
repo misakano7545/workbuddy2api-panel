@@ -29,7 +29,7 @@ func TestModelBatchTestWiring(t *testing.T) {
 		`const targets = mdAll.filter(m => !m.hidden);`,
 		`r = await api('models/test', { method: 'POST', body: JSON.stringify({ model: id }) });`,
 		`await api('model_hidden', { method: 'POST', body: JSON.stringify({ id, hidden: true }) });`,
-		`else if (r.limited)`, `api('model_tests')`, `mdTestResults[id] = mdTestHtml(mt.tests[id]);`, `if (f.vis === 'visible' && m.hidden) return false;`,
+		`else if (r.limited)`, `api('model_tests')`, `mdTestResults[id] = mdTestHtml(mt.tests[id]);`, `if (f.vis === 'visible' && m.hidden) return false;`, `data-fav-id`, `api('model_favorite'`, `api('model_favorites')`, `mdFavs = new Set`, `credit_known`, `tok/s`,
 	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js 缺少 %q", want)
