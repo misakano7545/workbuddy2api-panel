@@ -4929,9 +4929,15 @@ function renderUsageChart(series) {
   // 既浪费垂直空间、又让「60%」看着只有半高（人按容器边界估计位置，会把画面中部
   // 当成均值，从而低估实际值）。截断轴在这里是诚实的——刻度明确写着 50% 起点。
   if (hasHit) {
-    const RATE_MIN = 0.5;
+    // 右轴下限自适应：命中率全部 ≥50% 时仍从 50% 起（0-50% 那半屏不浪费）；一旦存在
+    // 更低的真实样本（夜间零缓存小请求常见 30~50%），下限降到 0 —— 以前固定 50%
+    // 会把它们钳在底线上，看起来像「曲线跌到 0 / 这里没数据」。
+    let rateMin = 1;
+    for (const p of pts) if (p.rate !== null && p.rate < rateMin) rateMin = p.rate;
+    const RATE_MIN = rateMin >= 0.5 ? 0.5 : 0;
     const yRate = r => PT + ih - ih * ((r - RATE_MIN) / (1 - RATE_MIN));
-    for (const pct of [50, 75, 100]) {
+    const tickPcts = RATE_MIN === 0.5 ? [50, 75, 100] : [0, 25, 50, 75, 100];
+    for (const pct of tickPcts) {
       const y = yRate(pct / 100);
       out += '<text class="tk" x="' + (W - PR + 4) + '" y="' + (y + 3.5).toFixed(1) + '">' + pct + '%</text>';
     }
