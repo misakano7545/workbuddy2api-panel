@@ -1118,12 +1118,23 @@ type Client struct {
 	// 缺省 false（反代安全边界）；handler 在 chat 路径按请求把 clientIP 传入 ChatStream。
 	PassthroughIP bool
 
-	// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底来源：config upstream.device_token。
-	// 解析优先级：配置 DeviceTokenFile 时文件优先（读不到才回落）> auth.Auth.DeviceToken > DeviceToken（config）。
+	// DeviceToken 设备风控 Token（X-Device-Token 头）静态全局兜底来源：config upstream.device_token。
+	// 解析优先级见 internal/upstream/device_token.go（按号推送 > 文件/目录 > 全局推送 > 账号 > 本项）。
 	DeviceToken string
 
-	// DeviceTokenFile 设备 token 文件路径兜底（外部供给器持续刷新，1 分钟读取缓存）。
+	// DeviceTokenFile 设备 token 文件（或按号目录）路径，5 秒热读缓存。
 	DeviceTokenFile string
+
+	// DeviceTokenIntl 国际版是否也发送 X-Device-Token（默认 false：只在 CN 发）。
+	DeviceTokenIntl bool
+
+	// dtCfgMu 保护上面三个配置字段（面板保存配置热生效，与请求路径并发读写）。
+	dtCfgMu sync.RWMutex
+
+	// dtPushMu/dtPushGlobal/dtPushByUID 面板 API 推送的内存设备令牌（不落盘）。
+	dtPushMu     sync.RWMutex
+	dtPushGlobal *pushedDeviceToken
+	dtPushByUID  map[string]*pushedDeviceToken
 
 	ChatBaseCN    string
 	BillingBaseCN string

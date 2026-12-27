@@ -340,11 +340,13 @@ type Config struct {
 		// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。
 		ClientName string `json:"client_name"`
-		// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底；空 = 不注入。
-		// 配置 device_token_file 时文件优先；否则每号 auth 文件的 device_token 键优先于本项。
+		// DeviceToken 设备风控 Token（X-Device-Token 头）静态全局兜底；空 = 不注入。
+		// 解析优先级：按号推送 > device_token_file > 全局推送 > 账号凭证 > 本项（见 internal/upstream/device_token.go）。
 		DeviceToken string `json:"device_token"`
-		// DeviceTokenFile device token 文件路径（外部供给器持续刷新，1 分钟读取缓存；配置后优先于账号/全局静态值）。
+		// DeviceTokenFile device token 文件或按号目录路径（5 秒热读缓存；目录模式按 <dir>/<uid>.txt，缺号不回退）。
 		DeviceTokenFile string `json:"device_token_file"`
+		// DeviceTokenIntl 国际版是否也发 X-Device-Token（默认 false：只发 CN，避免多号共用设备令牌被关联）。
+		DeviceTokenIntl bool `json:"device_token_intl"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`
 		// DumpDir 非空时把 chat 请求的出站报文 + 上游原始响应落盘（诊断用，见
@@ -1396,6 +1398,11 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_DEVICE_TOKEN_FILE"); v != "" {
 		c.Upstream.DeviceTokenFile = v
 	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_INTL"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Upstream.DeviceTokenIntl = b
+		}
+	}
 	if v := os.Getenv("WB2A_DUMP_UPSTREAM"); v != "" {
 		c.Upstream.DumpDir = v
 	}
@@ -1535,7 +1542,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_TLS_FINGERPRINT", "upstream.tls_fingerprint", ""},
 		{"WB2A_CLIENT_VERSION", "upstream.client_version", ""}, {"WB2A_CLI_VERSION", "upstream.cli_version", ""},
 		{"WB2A_CLIENT_NAME", "upstream.client_name", ""}, {"WB2A_DEVICE_TOKEN", "upstream.device_token", ""},
-		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
+		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_DEVICE_TOKEN_INTL", "upstream.device_token_intl", "bool"}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
 		{"WB2A_SANITIZE_FINGERPRINTS", "features.sanitize_blacklist_fingerprints", "bool"},
 		{"WB2A_SANITIZE_BRAND_SCOPE", "features.sanitize_brand_scope", ""},
 		{"WB2A_PROMPT_MODE", "prompt.mode", ""}, {"WB2A_PROMPT_FILE", "prompt.file", ""},

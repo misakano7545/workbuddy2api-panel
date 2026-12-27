@@ -303,6 +303,12 @@ func TestOfficialParity(t *testing.T) {
 
 			var raw string
 			c := probeClient()
+			if tc.gl {
+				// 官方国际版桌面端抓包也带 X-Device-Token（夹具里 3 张 GL 头都有）；
+				// 本仓默认只给 CN 发（device_token_intl=false，防多号共用设备令牌被关联），
+				// 对齐官方字节时显式打开该开关。
+				c.DeviceTokenIntl = true
+			}
 			raw = rawCaptured(t, false, func(base string) {
 				req := tc.build(c, a, base)
 				if req == nil {
