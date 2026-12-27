@@ -18,7 +18,7 @@ func TestModelBatchTestWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	html, app := string(htmlBytes), string(appBytes)
-	for _, want := range []string{`id="mdTestAll"`, `id="btnModels"`} {
+	for _, want := range []string{`id="mdTestAll"`, `id="btnModels"`, `id="mdVis"`, `<option value="visible" selected>仅可见</option>`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index.html 缺少 %q", want)
 		}
@@ -29,7 +29,7 @@ func TestModelBatchTestWiring(t *testing.T) {
 		`const targets = mdAll.filter(m => !m.hidden);`,
 		`r = await api('models/test', { method: 'POST', body: JSON.stringify({ model: id }) });`,
 		`await api('model_hidden', { method: 'POST', body: JSON.stringify({ id, hidden: true }) });`,
-		`else if (r.limited)`,
+		`else if (r.limited)`, `api('model_tests')`, `mdTestResults[id] = mdTestHtml(mt.tests[id]);`, `if (f.vis === 'visible' && m.hidden) return false;`,
 	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js 缺少 %q", want)

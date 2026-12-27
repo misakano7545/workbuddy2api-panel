@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -53,7 +54,8 @@ func TestModelTestEndpoint(t *testing.T) {
 	}
 
 	sch := scheduler.New(scheduler.Config{Pool: p, Upstream: up})
-	pn := New(Config{Pool: p, Upstream: up, Scheduler: sch})
+	testStore := NewModelTestStore(filepath.Join(t.TempDir(), "model-tests.json"))
+	pn := New(Config{Pool: p, Upstream: up, Scheduler: sch, ModelTests: testStore})
 	if rec := post(pn, `{"uid":"nobody","model":"cn:m"}`); rec.Code != http.StatusNotFound {
 		t.Fatalf("未知账号 status=%d want 404 body=%s", rec.Code, rec.Body.String())
 	}
@@ -105,5 +107,24 @@ func TestModelTestEndpoint(t *testing.T) {
 	pnEmpty := New(Config{Pool: pEmpty, Upstream: up, Scheduler: schEmpty})
 	if rec := post(pnEmpty, `{"model":"cn:deepseek-v4.1-flash"}`); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("空池 auto status=%d want 503 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 结果持久化：GET /panel/api/model_tests 能读到最近一次结果（刷新/重新获取后恢复）。
+	if rec, ok := testStore.Snapshot()["cn:deepseek-v4.1-flash"]; !ok || !rec.OK || !rec.Auto || rec.UID != "cn-1" {
+		t.Fatalf("测试结果未落盘/字段不对：ok=%v rec=%+v", ok, rec)
+	}
+	getRec := httptest.NewRecorder()
+	pn.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/panel/api/model_tests", nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET model_tests status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	var listed struct {
+		Tests map[string]ModelTestRecord `json:"tests"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := listed.Tests["cn:deepseek-v4.1-flash"]; !ok || !r.OK {
+		t.Fatalf("GET model_tests 未返回持久化结果：%v", listed.Tests)
 	}
 }

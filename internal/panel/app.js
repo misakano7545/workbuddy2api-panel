@@ -25,7 +25,7 @@ let overviewData = null, cfgLoaded = null, updateData = null, updateBusy = false
 let logPin = true, loginState = null, loginTimer = null, loginStartAt = 0;
 let refTimer = null;
 /* 视图级筛选状态（模块级声明放在文件顶部，避免顶层 go() 早于声明执行时踩 TDZ）。 */
-let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: prefGet('mdSort') || 'default' };
+let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', vis: 'visible', sort: prefGet('mdSort') || 'default' };
 /* 收纳行（「其余 N 个账号，展开」）的展开状态。必须存在 DOM 之外：账号池/任务中心视图
    每 5s 轮询重建 tbody，只把状态放在 aria-expanded / hidden 里会被下一轮渲染收回
    （表现为点「展开」后什么都不点又自动收起）。键 = tbody id。 */
@@ -1796,12 +1796,13 @@ async function loadModels(force) {
     // 可用性标签不额外发推理请求，只用模型锁和最近真实请求结果合成。
     // force=true（「重新获取」按钮）：带 refresh=1 让后端清掉 global 目录 1h 缓存，
     // 真正重新问一次上游，否则点多少次都是同一份缓存（issue #216 现象 3）。
-    const [d, pr, st, rm, us] = await Promise.all([
+    const [d, pr, st, rm, us, mt] = await Promise.all([
       api('models' + (force ? '?refresh=1' : '')),
       api('model_probes').catch(() => ({})),
       api('overview').catch(() => ({})),
       api('request_metrics').catch(() => ({})),
       api('usage?hours=24').catch(() => ({})),
+      api('model_tests').catch(() => ({})),
     ]);
     mdAll = d.models || [];
     mdProbes = pr.probes || {};
@@ -1809,6 +1810,8 @@ async function loadModels(force) {
     mdRecent = Array.isArray(rm.recent) ? rm.recent : [];
     mdUsageCost = {};
     (us.deepseek_ref_by_model || []).forEach(r => { mdUsageCost[r.key] = r; });
+    // 单模型测试结果从服务端恢复（data/model-tests.json）：刷新 / 重新获取后还在。
+    Object.keys((mt && mt.tests) || {}).forEach(id => { mdTestResults[id] = mdTestHtml(mt.tests[id]); });
     if (!mdAll.length) {
       tb.innerHTML = '<tr><td colspan="10"><div class="empty">上游未返回模型</div></td></tr>';
       $('mdCount').textContent = '';
@@ -1857,6 +1860,9 @@ function mdSearchText(m) {
 // mdMatch 单个模型是否满足全部筛选条件。
 function mdMatch(m, f) {
   f = f || mdFilter;
+  // 下游可见性筛选：默认「仅可见」（隐藏的行只在高亮「仅隐藏 / 全部」时才出现）。
+  if (f.vis === 'visible' && m.hidden) return false;
+  if (f.vis === 'hidden' && !m.hidden) return false;
   if (f.q) {
     const text = mdSearchText(m);
     // 空格分词后逐个匹配：多关键词是 AND，便于"cn 视觉"这类组合查询。
@@ -2238,17 +2244,24 @@ function mdTestWho(r) {
   return (nick ? nick + ' · ' : '') + uid8;
 }
 
-// mdTestApply 把一次单模型测试的结果写回行内（mdTestResults[id]）并重渲染。
-function mdTestApply(id, r, who) {
+// mdTestHtml 把一次测试结果（服务端记录同形）转成行内两行 HTML；who 不给时按
+// 记录的 uid/account/auto 拼（持久化结果回来后用同一套渲染）。
+function mdTestHtml(r, who) {
   // 结论直接用服务端给的三态：通了 / 额度满（给了重置时刻）/ 其它错误带原始回执。
   const head = r.ok ? '✓ ' : (r.limited ? '⏳ 额度满 ' : '✗ ');
-  const bits = [(r.elapsed_ms / 1000).toFixed(1) + 's'];
+  const bits = [(Number(r.elapsed_ms || 0) / 1000).toFixed(1) + 's'];
   if (r.reset_at) bits.push('重置 ' + fmtLocalDateTime(r.reset_at));
   if (!r.ok && r.detail) bits.push(String(r.detail).slice(0, 60));
   // 点了国际站的模型却选了国内站的号：上游必然 11102/11158，先点名，别让人以为是号坏了。
   if (r.realm_mismatch) bits.push('号在' + (r.account_realm === 'global' ? '国际站' : '国内站'));
-  mdTestResults[id] = '<div class="id" style="color:' + (r.ok ? 'var(--ok)' : 'var(--err)') + '">' +
+  if (!who) who = (r.auto ? '自动 · ' : '') + mdTestWho(r);
+  return '<div class="id" style="color:' + (r.ok ? 'var(--ok)' : 'var(--err)') + '">' +
     esc(head + bits.join(' · ')) + '</div><div class="id" style="color:var(--ink-3)">' + esc(who) + '</div>';
+}
+
+// mdTestApply 把一次单模型测试的结果写回行内（mdTestResults[id]）并重渲染。
+function mdTestApply(id, r, who) {
+  mdTestResults[id] = mdTestHtml(r, who);
   renderModels();
 }
 
@@ -2317,9 +2330,9 @@ async function mdBatchTest() {
   toast('批量测试完成：' + parts.join(' · '), failN || errN ? 'err' : 'ok');
 }
 function resetModelFilter() {
-  mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
+  mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', vis: 'visible', sort: 'default' };
   $('mdQ').value = ''; $('mdRealm').value = ''; $('mdCap').value = '';
-  $('mdEffort').value = ''; $('mdPromo').value = ''; $('mdSort').value = 'default';
+  $('mdEffort').value = ''; $('mdPromo').value = ''; $('mdVis').value = 'visible'; $('mdSort').value = 'default';
   prefSet('mdSort', '');
   renderModels();
 }
@@ -2330,7 +2343,7 @@ $('mdQ').oninput = () => {
   clearTimeout(mdQTimer);
   mdQTimer = setTimeout(() => { mdFilter.q = $('mdQ').value.trim(); renderModels(); }, 120);
 };
-for (const [id, key] of [['mdRealm', 'realm'], ['mdCap', 'cap'], ['mdEffort', 'effort'], ['mdPromo', 'promo'], ['mdSort', 'sort']]) {
+for (const [id, key] of [['mdRealm', 'realm'], ['mdCap', 'cap'], ['mdEffort', 'effort'], ['mdPromo', 'promo'], ['mdVis', 'vis'], ['mdSort', 'sort']]) {
   const el = $(id);
   if (!el) continue;
   // 排序方式记住上次选择（issue #160）：其余筛选项是一次性查询，排序是长期偏好。
