@@ -116,6 +116,7 @@
     "passthrough_ip": false,
     "dump_dir": "",
     "dump_max_bytes": 0,
+    "auth_diag_dir": "",
     "restriction_hold_seconds": 1800
   },
   "features": {

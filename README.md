@@ -157,6 +157,15 @@ deepseek-v4.1-flash=global:deepseek-v4.1-flash
 
 统计状态持久化在状态文件同目录的 `cache-stats.json`。开关与参数在面板 **配置 → 模型缓存时间统计（会话粘性）** 区块查看和切换；同一区块展示每个模型的有效/失效样本数、最近有效/失效时间、有效最大 / 失效 P25、建议 TTL、当前生效 TTL 与来源（手动 / 自动 / 上一次生效 / 全局），数据来自 `GET /panel/api/cache_stats`。
 
+### 认证诊断落盘（`upstream.auth_diag_dir`）
+
+遇到 401 / `session_dead` / refresh 失败时自动把现场落到 JSONL，便于区分「网关瞬时拦截 / token 被吊销 / 别的客户端踢了 session」。
+
+- **默认**：落在状态文件同级的 `auth-diag/`（如 `data/auth-diag/auth-YYYYMMDD.jsonl`），**保留 7 天**，单文件封顶 4 MiB。
+- **关闭**：配置 `"auth_diag_dir": "off"`（或 `"false"`），或环境变量 `WB2A_AUTH_DIAG_DIR=off`。
+- **改目录**：`auth_diag_dir` 填绝对/相对路径，或 `WB2A_AUTH_DIAG_DIR=<dir>`。
+- **内容**：响应状态与关键头（含 `WWW-Authenticate`）、token 指纹（sha256 前 8 位 + 长度）、JWT 非 PII 声明、响应体摘要；**不会写入 access_token / refresh_token 明文**。
+
 ## 🎬 媒体生成：生图 / 改图 / 出视频 / MCP
 
 网关除了对话，还把 WorkBuddy 的**媒体模型**包成 OpenAI 形态的 HTTP 接口，并额外给出一个 **MCP（Model Context Protocol）** 端点——Claude Code / Codex / Cursor / DeepSeekRuntime（DSH）这类 agent 配一行就能拿到「出图 / 出视频」工具，不必自己实现一遍鉴权、轮询和记账。
