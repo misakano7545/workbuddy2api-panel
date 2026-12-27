@@ -4044,3 +4044,183 @@ run().catch(e => { console.error(e); process.exit(1); });`
 		t.Fatalf("realm join=%s\nwant %s", out, want)
 	}
 }
+
+// 用量页「使用日历」：GitHub contribution 风格渲染 + 悬停/钉住浮层。
+func TestAppJSUsageCalendar(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; usage calendar test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function usCalParse(');
+const end = src.indexOf('/* renderUsageChart 画堆叠柱状图。');
+if (start < 0 || end < 0 || end <= start) throw new Error('usage calendar helpers not found');
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
+}
+const focusHost = { textContent: '' };
+const noteHost = { textContent: '' };
+const legendHost = { innerHTML: '' };
+const tip = { innerHTML: '', style: {}, classList: mkClassList() };
+const host = {
+  innerHTML: '', clientWidth: 760,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 760, height: 220 }),
+  querySelector: sel => sel === '.us-cal-tip' ? tip : null,
+};
+const nodes = { usCal: host, usCalNote: noteHost, usCalLegend: legendHost, usChart: focusHost };
+const ctx = {
+  Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON,
+  document: { getElementById: id => nodes[id] || null },
+  $: id => nodes[id] || null,
+  esc: s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+  fmtNum: v => {
+    const n = Number(v) || 0;
+    const parts = String(Math.abs(n)).split('.');
+    let s = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    if (parts[1]) s += '.' + parts[1];
+    return (n < 0 ? '-' : '') + s;
+  },
+  fmtTok: n => {
+    n = Number(n || 0);
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+    return String(n);
+  },
+  measureWidth: () => 760,
+};
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(start, end) +
+  '\nthis.renderUsageCalendar=renderUsageCalendar; this.usCalTipHtml=usCalTipHtml;', ctx);
+
+const data = {
+  from: '2024-01-23', to: '2024-02-03', since: 'h:2023-12-01T10', generated: '2026-12-27T18:00:00+08:00',
+  days: [
+    { day: '2024-01-25', requests: 1234, errors: 3, prompt_tokens: 800000, completion_tokens: 200000, total_tokens: 1000000, cache_hit_tokens: 900000, cache_miss_tokens: 100000, credits: 123.456 },
+    { day: '2024-01-26', requests: 50, errors: 0, prompt_tokens: 400000, completion_tokens: 100000, total_tokens: 500000, cache_hit_tokens: 300000, cache_miss_tokens: 200000, credits: 12.5 },
+    { day: '2024-01-27', requests: 7, errors: 0, prompt_tokens: 80000, completion_tokens: 20000, total_tokens: 100000, cache_hit_tokens: 0, cache_miss_tokens: 0, credits: 0 },
+    { day: '2024-01-28', requests: 3, errors: 1, prompt_tokens: 8000, completion_tokens: 2000, total_tokens: 10000, cache_hit_tokens: 9000, cache_miss_tokens: 1000, credits: 1.25 },
+    { day: '2024-01-29', requests: 2, errors: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0, credits: 0 },
+    { day: '2024-01-31', requests: 0, errors: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0, credits: 0 },
+  ],
+};
+const tip25 = ctx.usCalTipHtml('2024-01-25', data.days[0]);
+const tip27 = ctx.usCalTipHtml('2024-01-27', data.days[2]);
+const tipNo = ctx.usCalTipHtml('2024-01-23', undefined);
+const tipZeroReq = ctx.usCalTipHtml('2024-01-31', data.days[5]);
+const tipOk = tip25.includes('01-25 周四') && tip25.includes('请求 1,234（失败 3）') &&
+  tip25.includes('总 tokens 1.00M') && tip25.includes('输入 800.0k / 输出 200.0k') &&
+  tip25.includes('缓存命中 90%') && tip25.includes('积分 123.46');
+const tipOk2 = tip27.includes('缓存命中 —') && tipNo.includes('无用量') && tipZeroReq.includes('无用量');
+
+ctx.renderUsageCalendar(data);
+const html = host.innerHTML;
+const legendHtml = legendHost.innerHTML;
+const cells = [...html.matchAll(/<button type="button" class="([^"]*)" data-uscal-day="([^"]+)" data-level="(\d)" aria-label="([^"]*)"/g)]
+  .map(m => ({ cls: m[1], day: m[2], level: Number(m[3]), aria: m[4] }));
+const byDay = {};
+cells.forEach(c => { byDay[c.day] = c; });
+const beforeEmpty = {
+  weeks: html.includes('data-weeks="2"') && html.includes('repeat(2,26px)'),
+  cells: cells.length,
+  pads: (html.match(/class="us-cal-pad"/g) || []).length,
+  months: html.includes('>1月<') && html.includes('>2月<'),
+  dows: html.includes('>一<') && html.includes('>三<') && html.includes('>五<'),
+  levels: byDay['2024-01-25'] && byDay['2024-01-25'].level === 4 &&
+    byDay['2024-01-26'] && byDay['2024-01-26'].level === 3 &&
+    byDay['2024-01-27'] && byDay['2024-01-27'].level === 2 &&
+    byDay['2024-01-28'] && byDay['2024-01-28'].level === 1 &&
+    byDay['2024-01-29'] && byDay['2024-01-29'].level === 1 &&
+    byDay['2024-01-31'] && byDay['2024-01-31'].level === 0 &&
+    byDay['2024-01-31'].cls.includes('is-empty') &&
+    byDay['2024-01-23'] && byDay['2024-01-23'].level === 0 &&
+    byDay['2024-01-23'].cls.includes('is-empty'),
+  ariaAll: cells.length > 0 && cells.every(c => c.aria.length > 0),
+  ariaDetail: !!(byDay['2024-01-25'] && byDay['2024-01-25'].aria.includes('请求 1,234') &&
+    byDay['2024-01-25'].aria.includes('总 tokens 1.00M') &&
+    byDay['2024-01-23'].aria.includes('无用量')),
+  noNativeTitle: !/\btitle=/.test(html),
+  legend: legendHtml.includes('少') && legendHtml.includes('多') &&
+    (legendHtml.match(/class="us-cal-sw"/g) || []).length === 5 &&
+    legendHtml.includes('每格=一天') && legendHtml.includes('颜色=当日总 tokens（分档）') &&
+    legendHtml.includes('空白=无用量'),
+  note: noteHost.textContent.includes('近 ~2 周') && noteHost.textContent.includes('记录自 2023-12-01') &&
+    noteHost.textContent.includes('每格一天，色深=当日总 tokens'),
+};
+function fakeCell(day) {
+  return {
+    classList: mkClassList(),
+    getAttribute: k => k === 'data-uscal-day' ? day : null,
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 26, height: 26 }),
+  };
+}
+const fc25 = fakeCell('2024-01-25');
+host.onmousemove({ target: fc25 });
+const hoverOk = tip.classList.contains('show') &&
+  tip.innerHTML.includes('01-25 周四') && tip.innerHTML.includes('请求 1,234') &&
+  tip.innerHTML.includes('总 tokens 1.00M') && tip.innerHTML.includes('缓存命中 90%') &&
+  tip.innerHTML.includes('积分 123.46') && fc25.classList.contains('is-hover') &&
+  tip.style.left === '113px' && tip.style.top === '50px';
+host.onmouseleave();
+const leaveHiddenOk = !tip.classList.contains('show') && !fc25.classList.contains('is-hover');
+host.onclick({ target: fc25 });
+const pinOk = fc25.classList.contains('is-pinned') && tip.classList.contains('show') &&
+  tip.innerHTML.includes('01-25 周四');
+host.onmouseleave();
+const pinnedLeaveOk = tip.classList.contains('show') && tip.innerHTML.includes('总 tokens 1.00M') &&
+  fc25.classList.contains('is-pinned');
+host.onclick({ target: fc25 });
+const unpinOk = !fc25.classList.contains('is-pinned') && !tip.classList.contains('show');
+host.onclick({ target: fc25 });
+host.onclick({ target: { getAttribute: () => null } });
+const blankUnpinOk = !fc25.classList.contains('is-pinned') && !tip.classList.contains('show');
+
+ctx.renderUsageCalendar({ days: [], from: '2024-01-23', to: '2024-02-03' });
+const emptyState = host.innerHTML.includes('us-empty');
+ctx.renderUsageCalendar({ error: 'boom' });
+const errorState = host.innerHTML.includes('us-empty') && host.innerHTML.includes('读取失败：boom') &&
+  noteHost.textContent === '—' && legendHost.innerHTML === '';
+process.stdout.write(JSON.stringify({
+  tipOk, tipOk2,
+  weeks: beforeEmpty.weeks,
+  cells: beforeEmpty.cells,
+  pads: beforeEmpty.pads,
+  months: beforeEmpty.months,
+  dows: beforeEmpty.dows,
+  levels: beforeEmpty.levels,
+  ariaAll: beforeEmpty.ariaAll,
+  ariaDetail: beforeEmpty.ariaDetail,
+  noNativeTitle: beforeEmpty.noNativeTitle,
+  legend: beforeEmpty.legend,
+  note: beforeEmpty.note,
+  hoverOk, leaveHiddenOk, pinOk, pinnedLeaveOk, unpinOk, blankUnpinOk,
+  emptyState, errorState,
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "usage-calendar-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("usage calendar node test failed: %v\n%s", err, out)
+	}
+	const want = `{"tipOk":true,"tipOk2":true,"weeks":true,"cells":12,"pads":2,"months":true,"dows":true,` +
+		`"levels":true,"ariaAll":true,"ariaDetail":true,"noNativeTitle":true,"legend":true,` +
+		`"note":true,"hoverOk":true,"leaveHiddenOk":true,"pinOk":true,"pinnedLeaveOk":true,` +
+		`"unpinOk":true,"blankUnpinOk":true,"emptyState":true,"errorState":true}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("usage calendar=%s\nwant %s", out, want)
+	}
+}

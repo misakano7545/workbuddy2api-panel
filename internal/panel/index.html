@@ -1441,6 +1441,38 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   .chart-tooltip .tt-label { color: var(--ink-2); max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
   .chart-tooltip .tt-val { margin-left: auto; font-weight: 700; font-family: var(--mono); color: var(--ink); }
 
+  /* 用量页「使用日历」：GitHub contribution 风格（自适应格宽 + 5 档绿阶 + 悬停明细）。 */
+  .us-cal-scroll { overflow-x: auto; padding-bottom: 2px; }
+  .us-cal { display: grid; width: max-content; align-items: center; }
+  .us-cal-month { font: 10px var(--mono); color: var(--ink-3); white-space: nowrap;
+    overflow: visible; align-self: end; justify-self: start; line-height: 1; }
+  .us-cal-dow { display: flex; align-items: center; justify-content: flex-end; padding-right: 4px;
+    font: 10px var(--mono); color: var(--ink-3); box-sizing: border-box; line-height: 1; }
+  .us-cal-cell { position: relative; width: 100%; height: 100%; padding: 0; margin: 0;
+    border: 0; border-radius: 3px; box-sizing: border-box; cursor: pointer;
+    appearance: none; -webkit-appearance: none; background: transparent;
+    transition: box-shadow .08s, opacity .12s; }
+  .us-cal-cell[data-level="0"] { background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+    border: 1px dashed var(--line-soft); }
+  .us-cal-cell[data-level="1"] { background: color-mix(in srgb, var(--ok) 22%, transparent); }
+  .us-cal-cell[data-level="2"] { background: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .us-cal-cell[data-level="3"] { background: color-mix(in srgb, var(--ok) 65%, transparent); }
+  .us-cal-cell[data-level="4"] { background: color-mix(in srgb, var(--ok) 100%, transparent); }
+  .us-cal-cell.is-hover { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent); }
+  .us-cal-cell.is-pinned { box-shadow: 0 0 0 2px var(--accent); z-index: 1; }
+  .us-cal-pad { visibility: hidden; }
+  .us-cal-swset { display: inline-flex; align-items: center; gap: 2px; }
+  .us-cal-sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+  .us-cal-sw[data-level="0"] { background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+    border: 1px dashed var(--line-soft); box-sizing: border-box; }
+  .us-cal-sw[data-level="1"] { background: color-mix(in srgb, var(--ok) 22%, transparent); }
+  .us-cal-sw[data-level="2"] { background: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .us-cal-sw[data-level="3"] { background: color-mix(in srgb, var(--ok) 65%, transparent); }
+  .us-cal-sw[data-level="4"] { background: color-mix(in srgb, var(--ok) 100%, transparent); }
+  #usCalLegend { padding: 2px 14px 10px; }
+  .chart-tooltip.us-cal-tip { white-space: normal; max-width: 320px; }
+  .us-cal-tip-row { margin: 2px 0; font: 11.5px var(--mono); color: var(--ink-2); white-space: nowrap; }
+
 /* 跨账号合计：默认收起的 <details>，summary 当分隔条用（与代理池的分节同款）。 */
 .exp-total { border-top: 1px solid var(--line-soft); }
 /* 左右留 14px：与上面表格的首列同一左内距（见 .acc.exp），否则 summary 的三角贴在
@@ -2056,6 +2088,16 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <span class="legend"><i class="sw sw-ttft"></i>首 token 等待 (TTFT)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
             </div>
             <div id="usTtftChart" class="uschart-body"></div>
+          </div>
+        </div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">使用日历</span>
+              <span class="note" id="usCalNote">—</span>
+            </div>
+            <div id="usCal" class="uschart-body"></div>
+            <div class="bh-daylegend" id="usCalLegend"></div>
           </div>
         </div>
       </div>

@@ -4820,6 +4820,271 @@ if ($('usSort')) $('usSort').onchange = () => {
   renderUsageDim();
 };
 
+/* ── 用量页「使用日历」（GitHub contribution 风格）──────────────────
+   固定看近 98 天（~14 周）每天的用量：每格=一天，颜色=当日总 tokens（5 档绿阶），
+   空白/无数据=淡虚线槽。悬停/点击出当天明细浮层（与 /api/usage_calendar 配套）。 */
+
+function usCalParse(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day == null ? '' : day));
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+function usCalFmt(ts) {
+  const d = new Date(ts);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' +
+    String(d.getUTCDate()).padStart(2, '0');
+}
+/* usCalDow 周一=0 … 周日=6。 */
+function usCalDow(ts) { return (new Date(ts).getUTCDay() + 6) % 7; }
+function usCalDayLabel(day) {
+  const ts = usCalParse(day);
+  if (ts === null) return String(day == null ? '' : day);
+  const dow = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(ts).getUTCDay()];
+  return usCalFmt(ts).slice(5) + ' ' + dow;
+}
+function usCalIsData(e) {
+  return !!e && ((Number(e.requests) || 0) > 0 || (Number(e.total_tokens) || 0) > 0);
+}
+/* usCalLevel 5 档里的数据档：0 = 无数据（调用方单独标）；有数据按 sqrt(v/max) 分 1~4。 */
+function usCalLevel(v, max) {
+  v = Number(v) || 0;
+  max = Number(max) || 0;
+  if (!(max > 0)) return 1;
+  const ratio = Math.sqrt(Math.max(0, v) / max);
+  if (ratio > 0.75) return 4;
+  if (ratio > 0.5) return 3;
+  if (ratio > 0.25) return 2;
+  return 1;
+}
+function usCalCellLabel(day, e) {
+  if (!usCalIsData(e)) return day + ' 无用量';
+  return day + ' 请求 ' + fmtNum(Number(e.requests) || 0) +
+    ' · 总 tokens ' + fmtTok(Number(e.total_tokens) || 0);
+}
+/* usCalTipHtml 当天用量明细浮层（纯函数，便于单测）。 */
+function usCalTipHtml(day, e) {
+  const head = '<div class="tt-time">' + esc(usCalDayLabel(day)) + '</div>';
+  if (!usCalIsData(e)) return head + '<div class="us-cal-tip-row">无用量</div>';
+  const req = Number(e.requests) || 0;
+  const err = Number(e.errors) || 0;
+  const hit = Number(e.cache_hit_tokens) || 0;
+  const miss = Number(e.cache_miss_tokens) || 0;
+  const den = hit + miss;
+  const hitTxt = den > 0 ? (hit / den * 100).toFixed(1).replace(/\.0$/, '') + '%' : '—';
+  const cr = Math.round((Number(e.credits) || 0) * 100) / 100;
+  return head +
+    '<div class="us-cal-tip-row">请求 ' + esc(fmtNum(req) + '（失败 ' + fmtNum(err) + '）') + '</div>' +
+    '<div class="us-cal-tip-row">总 tokens ' + esc(fmtTok(Number(e.total_tokens) || 0)) + '</div>' +
+    '<div class="us-cal-tip-row">输入 ' + esc(fmtTok(Number(e.prompt_tokens) || 0)) + ' / 输出 ' +
+      esc(fmtTok(Number(e.completion_tokens) || 0)) + '</div>' +
+    '<div class="us-cal-tip-row">缓存命中 ' + esc(hitTxt) + '</div>' +
+    '<div class="us-cal-tip-row">积分 ' + esc(fmtNum(cr)) + '</div>';
+}
+
+function usCalTarget(el, host) {
+  while (el && el !== host) {
+    if (el.getAttribute && el.getAttribute('data-uscal-day')) return el;
+    el = el.parentNode;
+  }
+  return null;
+}
+
+/* renderUsageCalendar 画使用日历网格。
+   - 行=周一..周日（左侧一/三/五），列=周（周一为列首），顶部按月标 N月；
+   - 范围 = 响应 from..to，首尾补隐形 .us-cal-pad 对齐整周；
+   - 格宽自适应：clamp(14..26, floor((可用宽-左标签)/周数)-gap)，宽屏放大铺满；
+   - 颜色档位 data-level 0..4：0=无数据空槽，1..4=当日总 tokens 的 sqrt 归一档；
+   - 悬停/点击出 .chart-tooltip.us-cal-tip，点击钉住（host._usCalPin 跨重渲染保留）。 */
+function renderUsageCalendar(data) {
+  const host = $('usCal');
+  if (!host) return;
+  const note = $('usCalNote');
+  const lg = $('usCalLegend');
+  function fail(msg) {
+    host.innerHTML = '<div class="us-empty">' + msg + '</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    host._usCalPin = null;
+    host.onmousemove = null;
+    host.onmouseleave = null;
+    host.onclick = null;
+  }
+  if (!data || data.error) {
+    fail('读取失败：' + esc((data && data.error) || '未知错误'));
+    return;
+  }
+  const days = Array.isArray(data.days) ? data.days : [];
+  const fromDay = data.from || '';
+  const toDay = data.to || '';
+  if (!days.length || !fromDay || !toDay) {
+    fail('暂无用量日历数据');
+    return;
+  }
+  const fromTs = usCalParse(fromDay);
+  const toTs = usCalParse(toDay);
+  if (fromTs === null || toTs === null || toTs < fromTs) {
+    fail('暂无用量日历数据');
+    return;
+  }
+  const DAY = 86400000;
+  const startTs = fromTs - usCalDow(fromTs) * DAY;
+  const endTs = toTs + (6 - usCalDow(toTs)) * DAY;
+  const totalDays = Math.round((endTs - startTs) / DAY) + 1;
+  const nWeeks = totalDays / 7;
+  const byDay = {};
+  let maxTok = 0;
+  days.forEach(d => {
+    if (!d || !d.day) return;
+    byDay[d.day] = d;
+    if (usCalIsData(d)) {
+      const v = Number(d.total_tokens) || 0;
+      if (v > maxTok) maxTok = v;
+    }
+  });
+
+  // 月份标签：进入新月份的第一周列顶标「N月」。
+  const monthLabels = {};
+  let lastMonth = '';
+  for (let ts = startTs; ts <= endTs; ts += DAY) {
+    if (ts < fromTs || ts > toTs) continue;
+    const m = new Date(ts).getUTCMonth() + 1;
+    if (m !== lastMonth) {
+      const wk = Math.floor((ts - startTs) / DAY / 7);
+      if (!monthLabels[wk]) monthLabels[wk] = m + '月';
+      lastMonth = m;
+    }
+  }
+
+  const LABEL_W = 22, GAP = 3;
+  const rawCell = Math.floor((measureWidth(host) - LABEL_W) / nWeeks) - GAP;
+  const cell = Math.max(14, Math.min(26, Number.isFinite(rawCell) ? rawCell : 16));
+  let out = '<div class="us-cal-scroll"><div class="us-cal" role="grid" aria-rowcount="7" aria-colcount="' +
+    nWeeks + '" data-weeks="' + nWeeks + '" style="grid-template-columns:' + LABEL_W +
+    'px repeat(' + nWeeks + ',' + cell + 'px);grid-template-rows:14px repeat(7,' + cell +
+    'px);gap:' + GAP + 'px">';
+  Object.keys(monthLabels).forEach(wk => {
+    out += '<div class="us-cal-month" style="grid-row:1;grid-column:' + (Number(wk) + 2) + '">' +
+      esc(monthLabels[wk]) + '</div>';
+  });
+  [['一', 0], ['三', 2], ['五', 4]].forEach(it => {
+    out += '<div class="us-cal-dow" aria-hidden="true" style="grid-row:' + (it[1] + 2) +
+      ';grid-column:1">' + it[0] + '</div>';
+  });
+  for (let idx = 0; idx < totalDays; idx++) {
+    const ts = startTs + idx * DAY;
+    const rowGrid = (idx % 7) + 2;
+    const colGrid = Math.floor(idx / 7) + 2;
+    if (ts < fromTs || ts > toTs) {
+      out += '<div class="us-cal-pad" aria-hidden="true" style="grid-row:' + rowGrid +
+        ';grid-column:' + colGrid + '"></div>';
+      continue;
+    }
+    const day = usCalFmt(ts);
+    const e = byDay[day];
+    const has = usCalIsData(e);
+    const level = has ? usCalLevel(Number(e.total_tokens) || 0, maxTok) : 0;
+    out += '<button type="button" class="us-cal-cell' + (has ? '' : ' is-empty') +
+      '" data-uscal-day="' + esc(day) + '" data-level="' + level + '" aria-label="' +
+      esc(usCalCellLabel(day, has ? e : null)) +
+      '" style="grid-row:' + rowGrid + ';grid-column:' + colGrid + '"></button>';
+  }
+  out += '</div></div><div class="chart-tooltip us-cal-tip" role="tooltip"></div>';
+  host.innerHTML = out;
+
+  const nDaysSpan = Math.round((toTs - fromTs) / DAY) + 1;
+  const nWeeksSpan = Math.max(1, Math.round(nDaysSpan / 7));
+  if (note) {
+    const sinceTxt = data.since ? String(data.since).replace(/^[hd]:/, '').slice(0, 10) : '—';
+    note.textContent = '近 ~' + nWeeksSpan + ' 周（记录自 ' + sinceTxt +
+      '）· 每格一天，色深=当日总 tokens';
+  }
+  if (lg) {
+    let sw = '';
+    for (let l = 0; l <= 4; l++) sw += '<i class="us-cal-sw" data-level="' + l + '" aria-hidden="true"></i>';
+    lg.innerHTML = '<span class="lg-key">少</span><span class="us-cal-swset">' + sw +
+      '</span><span class="lg-key">多</span>' +
+      '<span class="lg-sep"></span><span class="lg-key">每格=一天 · 颜色=当日总 tokens（分档）· 空白=无用量</span>';
+  }
+
+  const tip = host.querySelector ? host.querySelector('.us-cal-tip') : null;
+  function findCell(day) {
+    if (!host.querySelector || !day) return null;
+    try { return host.querySelector('.us-cal-cell[data-uscal-day="' + day + '"]'); }
+    catch (e) { return null; }
+  }
+  let pinnedEl = host._usCalPin ? findCell(host._usCalPin) : null;
+  if (host._usCalPin && !pinnedEl) host._usCalPin = null;
+  let hoverEl = null;
+  function setHover(cellEl) {
+    if (hoverEl && hoverEl.classList) hoverEl.classList.remove('is-hover');
+    hoverEl = cellEl || null;
+    if (hoverEl && hoverEl.classList) hoverEl.classList.add('is-hover');
+  }
+  function showTip(day, cellEl) {
+    if (!tip) return;
+    tip.innerHTML = usCalTipHtml(day, byDay[day]);
+    if (tip.classList) tip.classList.add('show');
+    if (tip.style && host.getBoundingClientRect && cellEl && cellEl.getBoundingClientRect) {
+      const hr = host.getBoundingClientRect();
+      const cr = cellEl.getBoundingClientRect();
+      let left = cr.left - hr.left + cr.width / 2;
+      const w = hr.width || 0;
+      if (w > 0) {
+        const clampPad = Math.min(90, w / 2);
+        left = Math.max(clampPad, Math.min(w - clampPad, left));
+      }
+      tip.style.left = left + 'px';
+      tip.style.top = (cr.top - hr.top) + 'px';
+    }
+  }
+  function hideTip() { if (tip && tip.classList) tip.classList.remove('show'); }
+  function syncPinClass(cellEl) {
+    if (pinnedEl && pinnedEl !== cellEl && pinnedEl.classList) pinnedEl.classList.remove('is-pinned');
+    pinnedEl = cellEl || null;
+    if (pinnedEl && pinnedEl.classList) pinnedEl.classList.add('is-pinned');
+  }
+  if (pinnedEl) {
+    syncPinClass(pinnedEl);
+    showTip(host._usCalPin, pinnedEl);
+  }
+  // 属性赋值（非 addEventListener）：innerHTML 重渲染后天然去重。
+  host.onmousemove = function (ev) {
+    const cellEl = usCalTarget(ev && ev.target, host);
+    if (!cellEl) {
+      setHover(null);
+      if (host._usCalPin && pinnedEl) showTip(host._usCalPin, pinnedEl); else hideTip();
+      return;
+    }
+    setHover(cellEl);
+    showTip(cellEl.getAttribute('data-uscal-day'), cellEl);
+  };
+  host.onmouseleave = function () {
+    setHover(null);
+    if (host._usCalPin && pinnedEl) showTip(host._usCalPin, pinnedEl); else hideTip();
+  };
+  host.onclick = function (ev) {
+    const cellEl = usCalTarget(ev && ev.target, host);
+    if (!cellEl) {
+      if (host._usCalPin) {
+        host._usCalPin = null;
+        syncPinClass(null);
+        hideTip();
+      }
+      return;
+    }
+    const day = cellEl.getAttribute('data-uscal-day');
+    if (host._usCalPin === day) {
+      host._usCalPin = null;
+      syncPinClass(null);
+      hideTip();
+    } else {
+      host._usCalPin = day;
+      syncPinClass(cellEl);
+      showTip(day, cellEl);
+    }
+  };
+}
+
 /* renderUsageChart 画堆叠柱状图。
  *
  * x 轴是**真实时间轴**，不是按序号等距。这一点很重要：数据里存在 1 小时的
@@ -5698,8 +5963,13 @@ async function loadUsage() {
     // 备注取自 overview 快照；深链直接进用量页时先补一次，否则备注列全空。
     if (!overviewData) { try { await loadOverview(true); } catch (e) { /* 备注缺失不影响用量数字 */ } }
     await warmUsageModelRates();
-    const d = await api('usage?' + q.toString());
+    // 使用日历固定近 98 天、不随窗口筛选变；与主用量请求并行，失败只落日历卡。
+    const [d, cal] = await Promise.all([
+      api('usage?' + q.toString()),
+      api('usage_calendar?days=98').catch(ce => ({ error: (ce && ce.message) || String(ce) })),
+    ]);
     renderUsage(d);
+    renderUsageCalendar(cal);
     // 套餐列增强：不 await（/panel/api/packages 逐账号查上游较慢），
     // 数据回来后自己重绘按账号表。
     warmUsagePlans();
@@ -5712,6 +5982,9 @@ async function loadUsage() {
     $('usSpeedNote').textContent = '—';
     $('usTtftChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
     $('usTtftNote').textContent = '—';
+    $('usCal').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usCalNote').textContent = '—';
+    $('usCalLegend').innerHTML = '';
     $('usStats').innerHTML = '';
     $('usCreditStats').innerHTML = '';
     $('usNote').textContent = '—';
