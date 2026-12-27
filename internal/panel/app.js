@@ -4935,18 +4935,36 @@ function renderUsageChart(series) {
       const y = yRate(pct / 100);
       out += '<text class="tk" x="' + (W - PR + 4) + '" y="' + (y + 3.5).toFixed(1) + '">' + pct + '%</text>';
     }
+    // 实线只连「相邻且有数据」的点；遇到无观测点（rate=null）或时间空档（相邻桶
+    // 间隔超过一个步长）都断开，用虚线跨过去 —— 虚线 = 「这段没数据，跳过」。
+    const stepOf = p => (p.scope === 'day' ? 86400e3 : 3600e3);
+    const isGap = (a, b) => (b.t - a.t) > 1.5 * Math.max(stepOf(a), stepOf(b));
     let seg = [];
+    let prev = null;   // 上一个有数据的点 { t, xy }
+    let broken = false; // 上一个有点之后跨过了一个无观测点（rate=null）
     const flush = () => {
       if (seg.length > 1) out += '<polyline class="hitline" points="' + seg.join(' ') + '"/>';
       seg = [];
     };
     for (const p of pts) {
-      if (p.rate === null) { flush(); continue; }
+      if (p.rate === null) {
+        flush();
+        broken = prev !== null;
+        continue;
+      }
       // 低于 50% 的点钳到底边，而不是冲出绘图区（截断轴的必要处理）。
       const clamped = Math.max(RATE_MIN, p.rate);
       const x = xOf(p.t).toFixed(1), y = yRate(clamped).toFixed(1);
+      const xy = x + ',' + y;
+      const gap = prev !== null && isGap(prev, p);
+      if (prev && (broken || gap)) {
+        out += '<polyline class="hitline hitgap" points="' + prev.xy + ' ' + xy + '"/>';
+      }
+      if (gap) seg = []; // 空档之后另起一段实线
+      broken = false;
       out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="1.4"/>';
-      seg.push(x + ',' + y);
+      seg.push(xy);
+      prev = { t: p.t, xy: xy };
     }
     flush();
   }
