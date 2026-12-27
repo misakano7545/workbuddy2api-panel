@@ -417,6 +417,7 @@ func (p *Panel) routes() {
 	// 有人先动一下，这里不需要。
 	p.mux.HandleFunc("GET /panel/api/tasks/live", p.tasksLive)
 	p.mux.HandleFunc("GET /panel/api/usage", p.usage)
+	p.mux.HandleFunc("GET /panel/api/usage_calendar", p.usageCalendar)
 	p.mux.HandleFunc("POST /panel/api/usage/save", p.usageSave)
 	// 对话级积分归集：一次对话花了多少（只读，扫请求归档，受归档保留期限制）。
 	p.mux.HandleFunc("GET /panel/api/usage/conversations", p.usageConversations)
