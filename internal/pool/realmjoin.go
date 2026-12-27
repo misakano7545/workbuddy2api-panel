@@ -1,6 +1,9 @@
 package pool
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 // 跨域池合并：把其它 realm 的账号借调进本 realm 的选号候选。
 //
@@ -125,4 +128,123 @@ func (p *Pool) joinedCandidatesLocked(rules []RealmJoinRule, tried map[string]bo
 		out = append(out, e)
 	}
 	return out
+}
+
+// capBorrowedWeightsLocked 把 (cands, ws) 里的借调（非本域）候选权重按规则 MaxShare
+// **原地**封顶，返回是否发生缩放。ws 与 cands 等长同序；调用方须持 p.mu。
+//
+// 语义（「借调号权重份额 ≤ max_share」的落地）：一次选号里借调候选的**总权重**份额
+// 不超过 s。形式化：本域候选权重和 L、借调候选权重和 B、份额上限 s，当
+// B > L*s/(1-s) 时把该借调组的权重同比例缩到 B' = L*s/(1-s)
+// （等价总份额 B'/(L+B') = s），组内各借调号的相对权重保持不变。
+//
+// 边界与实现选择：
+//   - **本域没有任何候选（L<=0）时不压**：借调就是补充容量，压到 0 等于让请求失败；
+//     此时借调照常 100% 参与（借调号是补充容量，不是被限流的对象）。
+//   - **多条规则命中同一 fromRealm 取最小 MaxShare**（最严者胜）。
+//   - **多个借调 realm 分别封顶**：按候选所属 fromRealm 各自取自己规则的最严 s，
+//     每个 fromRealm 组独立缩放（组内总份额 ≤ 自己的 s；N 个借调域合计上限
+//     Σs/(1+Σs)，如两域各 0.15 → 最多 ~23%）。不采用「全局统一按最严上限」。
+//   - 规则查找走 realmJoinFor(realm, model)（先按 (to_realm, model) 过滤）：
+//     realm 为空、未配置规则、model 不匹配 → 查不到规则 → 直接返回 false，
+//     ws 逐字节不变（= 默认关闭零回归，既有测试/分布不受影响）。
+//   - 借调判据 = 候选 e.a.Realm() 落在规则 fromRealm 集合里（非本域 = 借调）。
+//   - 只读 p.realmJoin，不写任何 Pool 状态。
+//
+// 不覆盖的路径（有意保持原语义）：
+//   - expiring 硬路由：expiringCands 在 join 之前收集，借调号本就不在其中；
+//   - pickByStrategyLocked（round_robin / sequential）：纯顺序语义，不做加权抽签；
+//   - sharePoolLocked / pickByShare（account_share 显式占比）、prioritizeLocked
+//     （account_priority 优先层）：显式配置的硬语义优先，不吃本封顶；
+//   - top5 全在 minPickGap 内时的 LRU 兜底（按 usedSeq 最旧选，不按权重）：突发并发
+//     超过 top5 容量时该兜底按轮转摊，借调号在大突发下占比会高于 MaxShare。
+//     已知边界，不在本函数职责内（改它会动既有防惊群语义）。
+func (p *Pool) capBorrowedWeightsLocked(realm, model string, cands []*entry, ws []float64) bool {
+	rules := p.realmJoinFor(realm, model)
+	if len(rules) == 0 {
+		return false
+	}
+	n := len(cands)
+	if len(ws) < n {
+		n = len(ws)
+	}
+	if n == 0 {
+		return false
+	}
+	// fromRealm → 该域最严的份额上限（多条规则命中同一 fromRealm 取最小）。
+	shareOf := make(map[string]float64, len(rules))
+	for _, r := range rules {
+		s := r.MaxShare
+		if s <= 0 || s > 1 {
+			s = defaultRealmJoinShare // 防御：绕过 SetRealmJoin 直接构造规则时的归一
+		}
+		if cur, ok := shareOf[r.FromRealm]; !ok || s < cur {
+			shareOf[r.FromRealm] = s
+		}
+	}
+	// 权重求和：本域（含任何非借调 realm，如 realm 为空的历史调用）vs 各借调 fromRealm。
+	var local float64
+	borrowed := make(map[string]float64, len(shareOf))
+	for i := 0; i < n; i++ {
+		w := ws[i]
+		if w <= 0 {
+			continue
+		}
+		rm := cands[i].a.Realm()
+		if _, ok := shareOf[rm]; ok {
+			borrowed[rm] += w
+		} else {
+			local += w
+		}
+	}
+	if local <= 0 || len(borrowed) == 0 {
+		return false // 本域无可用候选：借调不压（压到 0 = 请求失败）
+	}
+	scaled := false
+	for rm, b := range borrowed {
+		s := shareOf[rm]
+		if s >= 1 || b <= 0 {
+			continue // s>=1 = 不限制
+		}
+		limit := local * s / (1 - s)
+		if b <= limit {
+			continue // 未超上限，不动（保证未触发封顶时权重逐字节不变）
+		}
+		factor := limit / b
+		for i := 0; i < n; i++ {
+			if cands[i].a.Realm() == rm {
+				ws[i] *= factor
+			}
+		}
+		scaled = true
+	}
+	return scaled
+}
+
+// realmJoinLogEvery 借调命中日志的节流窗口：同一 (realm, model) 窗口内最多打一条。
+// 为什么必须节流：开启借调后**每笔请求**都命中该分支，逐条 log.Printf 会在几小时内
+// 把 5MB×3 的日志轮转刷穿。首次命中立即打（排障看得见「借调确实生效」），之后按
+// key 节流。包级变量便于测试缩短（测试须 t.Cleanup 还原）。
+var realmJoinLogEvery = time.Minute
+
+// realmJoinLog 节流状态表：key = realm + "\x1f" + model → 上次打印时刻。
+// 键空间 = 配置里的 (realm, model) 组合数（很小，不做清理）。
+var realmJoinLog = struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}{last: map[string]time.Time{}}
+
+// realmJoinLogAllowed 报告 key 在 now 此刻是否允许打一条借调命中日志；允许则记下时刻。
+// 并发安全（包级互斥锁，不依赖 Pool 锁）；realmJoinLogEvery<=0 时不节流（恒 true）。
+func realmJoinLogAllowed(key string, now time.Time) bool {
+	if realmJoinLogEvery <= 0 {
+		return true
+	}
+	realmJoinLog.mu.Lock()
+	defer realmJoinLog.mu.Unlock()
+	if last, ok := realmJoinLog.last[key]; ok && now.Sub(last) < realmJoinLogEvery {
+		return false
+	}
+	realmJoinLog.last[key] = now
+	return true
 }

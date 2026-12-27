@@ -3839,3 +3839,113 @@ process.stdout.write(JSON.stringify(g.map(x => ({ plan: x.plan, label: x.label, 
 		t.Fatalf("speed plan groups = %s\n want %s", got, want)
 	}
 }
+
+// 模型页「借调国际号」按钮：仅 cn: 条目且 realm_join_available=true 时渲染；
+// on/off 文案与 class 可区分，点一下 POST realm_join（裸模型名）并刷新列表。
+func TestAppJSModelRealmJoinButton(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; realm join button test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function mdRowHtml');
+const end = src.indexOf('function renderModels');
+if (start < 0 || end < 0) throw new Error('mdRowHtml region not found');
+const esc = s => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const rowCtx = {
+  esc,
+  rateCell: () => '<td>RATE</td>',
+  outCell: () => '<td>OUT</td>',
+  mdAvailabilityTag: () => '',
+  BUSY_WORDS: {},
+};
+vm.createContext(rowCtx);
+vm.runInContext("'use strict';\n" + src.slice(start, end) + '\nthis.mdRowHtml=mdRowHtml;', rowCtx);
+const base = { id: 'cn:deepseek-v4.1-flash', name: 'DS', supported_efforts: [], image_generation: false };
+const on = rowCtx.mdRowHtml(Object.assign({}, base, { realm_join_available: true, realm_join: true }), null);
+const off = rowCtx.mdRowHtml(Object.assign({}, base, { realm_join_available: true, realm_join: false }), null);
+const unavail = rowCtx.mdRowHtml(Object.assign({}, base, { realm_join_available: false, realm_join: true }), null);
+const glob = rowCtx.mdRowHtml({ id: 'global:deepseek-v4.1-flash', name: 'DSG', supported_efforts: [], image_generation: false, realm_join_available: true, realm_join: true }, null);
+const missing = rowCtx.mdRowHtml(Object.assign({}, base), null);
+
+const cs = src.indexOf("$('mdBody').addEventListener('click'");
+const ce = src.indexOf('function resetModelFilter');
+if (cs < 0 || ce < 0) throw new Error('mdBody click listener not found');
+let handler = null;
+const calls = { toast: [], render: 0, load: 0 };
+const clickCtx = {
+  esc,
+  copyText: async () => {},
+  toast: (msg, cls) => calls.toast.push({ msg, cls }),
+  $: id => ({ addEventListener: (ev, fn) => { if (ev === 'click') handler = fn; } }),
+  mdTestResults: {},
+  renderModels: () => { calls.render++; },
+  loadModels: async () => { calls.load++; },
+  lastAccountsList: [],
+  mdFavs: new Set(),
+  mdAll: [{ id: 'cn:deepseek-v4.1-flash', realm_join: false }],
+  api: async () => { throw new Error('unexpected api call'); },
+  document: { querySelector: () => null },
+};
+vm.createContext(clickCtx);
+vm.runInContext("'use strict';\n" + src.slice(cs, ce), clickCtx);
+if (!handler) throw new Error('click handler not bound');
+async function run() {
+  let apiPath = '', apiBody = '';
+  clickCtx.api = async (path, opts) => { apiPath = path; apiBody = (opts && opts.body) || ''; return { ok: true }; };
+  const jb = { dataset: { joinId: 'cn:deepseek-v4.1-flash' }, disabled: false,
+    closest: sel => sel === 'button[data-join-id]' ? jb : null };
+  await handler({ target: jb });
+  const enableOk = apiPath === 'realm_join' &&
+    apiBody === JSON.stringify({ model: 'deepseek-v4.1-flash', enabled: true }) &&
+    calls.load === 1 && clickCtx.mdAll[0].realm_join === true && jb.disabled === true &&
+    calls.toast[calls.toast.length - 1].msg.includes('已开启 deepseek-v4.1-flash 借调国际号（保存即生效）') &&
+    calls.toast[calls.toast.length - 1].cls === 'ok';
+
+  const jb2 = { dataset: { joinId: 'cn:deepseek-v4.1-flash' }, disabled: false,
+    closest: sel => sel === 'button[data-join-id]' ? jb2 : null };
+  await handler({ target: jb2 });
+  const disableOk = apiBody === JSON.stringify({ model: 'deepseek-v4.1-flash', enabled: false }) &&
+    calls.load === 2 && clickCtx.mdAll[0].realm_join === false &&
+    calls.toast[calls.toast.length - 1].msg.includes('已关闭 deepseek-v4.1-flash 借调国际号（保存即生效）');
+
+  clickCtx.api = async () => { throw new Error('boom'); };
+  const jb3 = { dataset: { joinId: 'cn:deepseek-v4.1-flash' }, disabled: false,
+    closest: sel => sel === 'button[data-join-id]' ? jb3 : null };
+  await handler({ target: jb3 });
+  const failOk = jb3.disabled === false && calls.load === 2 &&
+    calls.toast[calls.toast.length - 1].cls === 'err' &&
+    calls.toast[calls.toast.length - 1].msg.includes('借调国际号失败：boom');
+
+  process.stdout.write(JSON.stringify({
+    onBtn: on.includes('data-join-id="cn:deepseek-v4.1-flash"') && on.includes('md-join on') && on.includes('已借调国际号') && on.includes('pool.realm_pool_join'),
+    offBtn: off.includes('data-join-id="cn:deepseek-v4.1-flash"') && !off.includes('md-join on') && off.includes('>借调国际号</button>'),
+    unavailNone: !unavail.includes('data-join-id'),
+    globalNone: !glob.includes('data-join-id'),
+    missingNone: !missing.includes('data-join-id'),
+    enableOk, disableOk, failOk,
+  }));
+}
+run().catch(e => { console.error(e); process.exit(1); });`
+	f, err := os.CreateTemp(t.TempDir(), "realm-join-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("realm join node test failed: %v\n%s", err, out)
+	}
+	const want = `{"onBtn":true,"offBtn":true,"unavailNone":true,"globalNone":true,"missingNone":true,` +
+		`"enableOk":true,"disableOk":true,"failOk":true}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("realm join=%s\nwant %s", out, want)
+	}
+}

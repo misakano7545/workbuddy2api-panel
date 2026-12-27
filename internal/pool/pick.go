@@ -131,7 +131,11 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	// 不是低人一等的备胎。规则未配置时 nil，本段不执行（零回归）。
 	if joinRules := p.realmJoinFor(realm, reqModel); len(joinRules) > 0 {
 		if js := p.joinedCandidatesLocked(joinRules, tried, reqModel, now); len(js) > 0 {
-			log.Printf("INFO: [pool] 跨域借调 realm=%s model=%s 本域=%d 借入=%d", realm, reqModel, len(cands), len(js))
+			// 命中日志按 (realm, model) 节流（realmJoinLogAllowed）：开启借调后每笔请求都走
+			// 这里，逐条打印会在几小时内刷穿 5MB×3 日志轮转。格式保持原样。
+			if realmJoinLogAllowed(realm+"\x1f"+reqModel, now) {
+				log.Printf("INFO: [pool] 跨域借调 realm=%s model=%s 本域=%d 借入=%d", realm, reqModel, len(cands), len(js))
+			}
 			cands = append(cands, js...)
 		}
 	}
@@ -230,10 +234,13 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	// 一段会短暂少算用量；要精确滑窗得存每秒桶，收益不值得这份复杂度。
 	var uctx usageCtx
 	if p.balanceWindow > 0 {
-		uctx = usageCtx{model: reqModel, n: len(ws)}
+		uctx = usageCtx{realm: realm, model: reqModel, n: len(ws)}
 		for _, w := range ws {
 			uctx.sum += w.e.windowTokens(reqModel, p.balanceWindow, now)
 		}
+	} else {
+		// realm 无论如何都要带上：pickWeighted 的跨域借调份额封顶靠它查规则。
+		uctx = usageCtx{realm: realm, model: reqModel}
 	}
 	latEntries := make([]*entry, len(ws))
 	for i := range ws {
@@ -242,6 +249,26 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	latRef := latencyRefLocked(latEntries)
 	for i := range ws {
 		ws[i].w = p.routingWeightOf(ws[i].e, maxCredits, now, latRef) / p.usageDiv(ws[i].e, uctx, now)
+	}
+	// 跨域借调份额封顶（realmjoin.go capBorrowedWeightsLocked）：借调候选的总权重份额
+	// 不超过规则 MaxShare（默认 15%）。**必须在这里（排序截 top5 之前）套**——否则借调
+	// 号凭高余额/闲置满分进短名单并霸占抽签。权重求和口径 = 成本分层后的 ws（实际参与
+	// 本轮抽签的集合）。未配置借调规则时 len(p.realmJoin)==0，本段不执行（零回归、零分配）。
+	// 注：expiring 硬路由在 join 之前收集（expiringCands 不含借调号）、策略路径
+	// （pickByStrategyLocked 的轮询/顺序是纯顺序语义，不按权重抽签）、以及账号占比/优先级
+	// （sharePoolLocked / prioritizeLocked）均不走这套权重份额，保持原逻辑。
+	if len(p.realmJoin) > 0 {
+		capEnts := make([]*entry, len(ws))
+		capWs := make([]float64, len(ws))
+		for i := range ws {
+			capEnts[i] = ws[i].e
+			capWs[i] = ws[i].w
+		}
+		if p.capBorrowedWeightsLocked(realm, reqModel, capEnts, capWs) {
+			for i := range ws {
+				ws[i].w = capWs[i]
+			}
+		}
 	}
 	// 等权重洗牌：仅当存在权重相等且候选数超过 top5 时，才对 ws 做 Fisher-Yates
 	// 洗牌（且**不消耗 p.randInt64N 注入源**，避免改变 pickWeighted 的确定性语义，
@@ -301,6 +328,8 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	// 轮询/顺序耗尽在 **candsAll**（不受 top5 截断）上选，否则环只有 5 个号，
 	// 「用完一个再用下一个」对第 6 个号永远不成立。
 	if e == nil {
+		// 策略路径（round_robin / sequential）是纯顺序语义、不做加权抽签，
+		// 跨域借调的 MaxShare 权重份额不作用于它（策略只决定"下一个用谁"）。
 		if picked := p.pickByStrategyLocked(candsAll, reqModel, realm, now); picked != nil {
 			e = picked
 		}
@@ -502,6 +531,9 @@ func (p *Pool) inFlightFull(e *entry) bool {
 // usageCtx 一次 pick 的窗口用量归一上下文（同一成本层内的均值口径）。
 // sum = 层内 token 用量总和，n = 层内账号数；sum 为 0 表示本层本窗口无用量账。
 type usageCtx struct {
+	// realm 选号所属 realm（pickCost 赋值）。仅供跨域借调份额封顶查规则用
+	// （capBorrowedWeightsLocked）；realm 空 / 无规则时封顶是 no-op，其余逻辑不读它。
+	realm string
 	model string
 	sum   int64
 	n     int
@@ -538,11 +570,18 @@ func (p *Pool) pickWeighted(cands []*entry, uctx usageCtx) *entry {
 	now := time.Now()
 	maxCredits := secondCredits(cands)
 	const scale = 1_000_000 // 定点放大：int64 累加权重大整数抽签
+	latRef := latencyRefLocked(cands)
+	fw := make([]float64, len(cands))
+	for i, e := range cands {
+		fw[i] = p.routingWeightOf(e, maxCredits, now, latRef) / p.usageDiv(e, uctx, now)
+	}
+	// 跨域借调份额封顶（与 pickCost 截 top5 前那次是同一个函数）：这里对 eligible
+	// 子集**重新算**权重，不重新封顶的话排序用封顶权重、实际抽签却回到原始权重，封顶
+	// 白做。uctx.realm 空 / 无规则 / 非借调场景 → no-op，fw 与旧实现逐字节一致。
+	p.capBorrowedWeightsLocked(uctx.realm, uctx.model, cands, fw)
 	weights := make([]int64, len(cands))
 	var total int64
-	latRef := latencyRefLocked(cands)
-	for i, e := range cands {
-		w := p.routingWeightOf(e, maxCredits, now, latRef) / p.usageDiv(e, uctx, now)
+	for i, w := range fw {
 		weights[i] = int64(w * scale)
 		total += weights[i]
 	}

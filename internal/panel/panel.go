@@ -415,6 +415,7 @@ func (p *Panel) routes() {
 	// 客户端接入：只生成「路径 + 片段」，不写盘（面板可能在容器里，碰不到客户端机器）。
 	p.mux.HandleFunc("GET /panel/api/agent_config", p.agentConfig)
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)
+	p.mux.HandleFunc("POST /panel/api/realm_join", p.setRealmJoin)
 	p.mux.HandleFunc("POST /panel/api/model_effort", p.setModelEffort)
 	p.mux.HandleFunc("GET /panel/api/update", p.updateStatus)
 	p.mux.HandleFunc("POST /panel/api/update/check", p.checkUpdate)
@@ -1114,6 +1115,11 @@ func (p *Panel) storeModelsCache(entry *modelsCacheEntry) {
 //     （与出站 applyEffortPolicy 同一套 ResolveGatewayEffort，列表与注入不再漂移）。
 //   - gateway_effort_wanted：解析前的目标档。与 gateway_effort 不同即说明该模型
 //     不支持这一档、会降级（前端据此给「默认网关档位」下拉做实时提示）。
+//   - realm_join_available / realm_join：仅 cn 条目。前者=本次列表里存在同名
+//     global:xxx 条目（模型页据此决定是否显示「借调国际号」按钮）；后者=当前
+//     pool.realm_pool_join 的 cn←global 规则是否覆盖该裸名（含 catch-all / 多规则）。
+//     读 LoadConfig 现算、每次响应一次，不进 modelsCache（保存后要立刻回显）；
+//     LoadConfig 缺失/失败时全部 false，不影响列表返回。
 //
 // 返回浅拷贝切片，缓存条目本身不被改写——并发请求共享同一份缓存。
 func (p *Panel) withLiveFlags(entries []map[string]any) []map[string]any {
@@ -1130,9 +1136,16 @@ func (p *Panel) withLiveFlags(entries []map[string]any) []map[string]any {
 			ModelDefaults:  s.ThinkingModelDefaults,
 		}.Normalized()
 	}
+	idSet := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if id, ok := e["id"].(string); ok {
+			idSet[id] = true
+		}
+	}
+	joinState := p.currentRealmJoinState()
 	out := make([]map[string]any, len(entries))
 	for i, e := range entries {
-		cp := make(map[string]any, len(e)+3)
+		cp := make(map[string]any, len(e)+5)
 		for k, v := range e {
 			cp[k] = v
 		}
@@ -1143,6 +1156,10 @@ func (p *Panel) withLiveFlags(entries []map[string]any) []map[string]any {
 			realm, bare, hasRealm := strings.Cut(id, ":")
 			if !hasRealm {
 				realm, bare = "", id
+			}
+			if realm == "cn" {
+				cp["realm_join_available"] = idSet["global:"+bare]
+				cp["realm_join"] = joinState.covers(bare)
 			}
 			supported, _ := e["supported_efforts"].([]string)
 			want := policy.DefaultEffortFor(realm, bare)

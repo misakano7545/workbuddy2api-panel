@@ -2199,7 +2199,14 @@ function mdRowHtml(m, pr) {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
     '<rect x="9" y="9" width="12" height="12" rx="2"/>' +
     '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
-  return '<tr' + (m.hidden ? ' class="md-off"' : '') + '><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + favBtn + copyBtn + mdAvailabilityTag(m) + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
+  // 跨域借调：只给「cn 有且同名 global 目录也有」的模型显示（服务端算 realm_join_available）；
+  // 状态实时来自 pool.realm_pool_join（withLiveFlags 每次响应现算，不进 models 缓存）。
+  const joinBtn = (String(m.id).startsWith('cn:') && m.realm_join_available)
+    ? '<button class="xs ghost md-join' + (m.realm_join ? ' on' : '') + '" type="button" data-join-id="' + esc(m.id) +
+      '" title="跨域借调：cn 请求该模型时可并入同名 global 账号（pool.realm_pool_join）。消耗 global 账号积分，份额由 max_share 限制">' +
+      (m.realm_join ? '已借调国际号' : '借调国际号') + '</button>'
+    : '';
+  return '<tr' + (m.hidden ? ' class="md-off"' : '') + '><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + favBtn + copyBtn + mdAvailabilityTag(m) + joinBtn + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
     '<td class="num">' + rateCell(m) + '</td>' + gw +
     '<td>' + (m.default_effort && !m.image_generation ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span style="color:var(--ink-3)">—</span>') + '</td>' +
     '<td class="efs" style="white-space:normal">' + effs + '</td>' +
@@ -2313,6 +2320,26 @@ $('mdBody').addEventListener('click', async ev => {
     const id = cp.dataset.copyId;
     try { await copyText(id); toast('已复制模型 ID：' + id, 'ok'); }
     catch (e) { toast('复制失败，请手动选择模型 ID：' + id, 'err'); }
+    return;
+  }
+  // 借调国际号：POST realm_join（保存即热生效）；请求期间禁用防连点，成功后重载模型列表回显新状态。
+  const jb = ev.target.closest('button[data-join-id]');
+  if (jb) {
+    const id = jb.dataset.joinId;
+    const bare = String(id).replace(/^cn:/, '');
+    const m = (typeof mdAll !== 'undefined' ? mdAll : []).find(x => x.id === id);
+    const on = !!(m && m.realm_join);
+    jb.disabled = true;
+    try {
+      await api('realm_join', { method: 'POST', body: JSON.stringify({ model: bare, enabled: !on }) });
+      if (m) m.realm_join = !on;
+      toast((on ? '已关闭 ' : '已开启 ') + bare + ' 借调国际号（保存即生效）', 'ok');
+      if (typeof loadModels === 'function') await loadModels();
+      else renderModels();
+    } catch (e) {
+      jb.disabled = false;
+      toast('借调国际号失败：' + e.message, 'err');
+    }
     return;
   }
   const btn = ev.target.closest('button[data-test-id]');
