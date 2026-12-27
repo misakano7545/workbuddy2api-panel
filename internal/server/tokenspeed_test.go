@@ -71,3 +71,43 @@ func TestTokensPerSecondTTFBMonotonic(t *testing.T) {
 		t.Errorf("扣 200ms 后应约 111.11，得到 %.2f", with200)
 	}
 }
+
+// TestTokensPerSecondBurstGuard 钉住 issue #445 的可信度守卫：长 TTFB + 短生成窗口的
+// 「攒批一次回吐」样本不得除出幻数，退回端到端分母；正常短回答/高速真实输出不受影响。
+func TestTokensPerSecondBurstGuard(t *testing.T) {
+	cases := []struct {
+		name      string
+		tokens    int64
+		total     time.Duration
+		ttfb      time.Duration
+		want      float64
+		tolerance float64
+	}{
+		// issue #445 实测样本：TTFB 34.005s、总 34.256s、1554 token。
+		// 生成窗口 251ms 刚好越过 200ms 门槛，旧口径算出 6191 tok/s，
+		// 把只有 10 条样本的小时均值拉成 857.5。守卫命中 → 端到端 45.36。
+		{"攒批样本（34s TTFB + 251ms 窗口）→ 退回端到端", 1554, 34256 * time.Millisecond, 34005 * time.Millisecond, 45.36, 0.05},
+		// 速率上限单独命中：TTFB 不算太离谱（8.5 倍），但 406ms 吐 347 token=854.7 tok/s。
+		{"速率超上限（854 tok/s）→ 退回端到端", 347, 3881 * time.Millisecond, 3475 * time.Millisecond, 89.41, 0.05},
+		// 比值条件单独命中：速率只有 45 tok/s（没超上限），但 TTFB 是窗口 28 倍。
+		{"TTFB 超窗口 20 倍 → 退回端到端", 10, 6400 * time.Millisecond, 6180 * time.Millisecond, 1.56, 0.05},
+		// 边界：比值恰好 20 倍（不触发），速率 400 正常 → 仍扣 TTFB。
+		{"比值恰好 20 倍 → 不触发", 100, 5250 * time.Millisecond, 5000 * time.Millisecond, 400, 0.05},
+		// 边界：速率恰好 600（不触发）。
+		{"速率恰好 600 → 不触发", 120, 2200 * time.Millisecond, 2000 * time.Millisecond, 600, 0.05},
+		// 正常短回答：10 token / TTFB 4.79s / 窗口 372ms（比值 12.9）→ 原读数保留。
+		{"正常短回答（比值 12.9）→ 保留生成窗口", 10, 5163 * time.Millisecond, 4791 * time.Millisecond, 26.88, 0.05},
+		// 正常流式：扣 TTFB 后 2.4s 生成 300 token。
+		{"正常流式 → 仍扣 TTFB", 300, 3000 * time.Millisecond, 600 * time.Millisecond, 125, 0.05},
+	}
+	for _, c := range cases {
+		got, ok := tokensPerSecond(c.tokens, c.total, c.ttfb)
+		if !ok {
+			t.Errorf("%s: 应返回 ok", c.name)
+			continue
+		}
+		if math.Abs(got-c.want) > c.tolerance {
+			t.Errorf("%s: got %.2f want %.2f", c.name, got, c.want)
+		}
+	}
+}
