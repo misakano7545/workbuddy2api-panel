@@ -371,9 +371,11 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .hero-credits { grid-column: span 5; }
 .hero-runtime { grid-column: span 3; }
 @media (max-width: 1220px) {
+  /* ≤1220px 排法：当前可用积分整行置顶，账号池状态 + 实时运行并排一行。
+     按 DOM 顺序排会让 pool/runtime 各占半行、右侧空半行（截图里的空档）。 */
+  .hero-credits { grid-column: 1 / -1; order: -1; }
   .hero-pool { grid-column: span 6; }
   .hero-runtime { grid-column: span 6; }
-  .hero-credits { grid-column: span 12; }
 }
 @media (max-width: 720px) {
   .hero-pool, .hero-credits, .hero-runtime { grid-column: span 12; }
@@ -1977,21 +1979,6 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       </div>
 
       <div class="box">
-        <header><h3>积分与 token 按小时</h3><span class="grow"></span>
-          <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
-        <div class="tbl-wrap">
-          <table class="acc">
-            <thead><tr>
-              <th class="mark" aria-hidden="true"></th><th>时段</th>
-              <th class="num">请求</th><th class="num">Prompt</th><th class="num">Completion</th>
-              <th class="num">合计</th><th class="num">积分</th><th class="num">token/积分</th>
-            </tr></thead>
-            <tbody id="usHourBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="box">
         <header>
           <h3>用量明细</h3>
           <span class="vtabs" id="usDimTabs">
@@ -2033,6 +2020,21 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <table class="acc zebra">
             <thead id="usCreditHead"></thead>
             <tbody id="usCreditBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="box">
+        <header><h3>积分与 token 按小时</h3><span class="grow"></span>
+          <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
+        <div class="tbl-wrap">
+          <table class="acc">
+            <thead><tr>
+              <th class="mark" aria-hidden="true"></th><th>时段</th>
+              <th class="num">请求</th><th class="num">Prompt</th><th class="num">Completion</th>
+              <th class="num">合计</th><th class="num">积分</th><th class="num">token/积分</th>
+            </tr></thead>
+            <tbody id="usHourBody"></tbody>
           </table>
         </div>
       </div>
