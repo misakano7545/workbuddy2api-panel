@@ -80,4 +80,30 @@ func TestModelTestEndpoint(t *testing.T) {
 	if body, _ := gotBody.Load().(string); !strings.Contains(body, `"model":"deepseek-v4.1-flash"`) {
 		t.Fatalf("上游 body 里应是裸名，实际: %s", body)
 	}
+
+	// 不给 uid = 按选号权重自动挑号（与真实路由同一套），并把挑中的号回给前端显示。
+	rec2 := post(pn, `{"model":"cn:deepseek-v4.1-flash"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("auto status=%d want 200 body=%s", rec2.Code, rec2.Body.String())
+	}
+	var autoResp struct {
+		UID     string `json:"uid"`
+		Account string `json:"account"`
+		Auto    bool   `json:"auto"`
+		OK      bool   `json:"ok"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &autoResp); err != nil {
+		t.Fatal(err)
+	}
+	if !autoResp.Auto || autoResp.UID != "cn-1" || !autoResp.OK {
+		t.Fatalf("auto resp=%+v", autoResp)
+	}
+
+	// 空号池自动选号 → 503 明说没有可用账号（不得静默挑个停用号）。
+	pEmpty := pool.New("")
+	schEmpty := scheduler.New(scheduler.Config{Pool: pEmpty, Upstream: up})
+	pnEmpty := New(Config{Pool: pEmpty, Upstream: up, Scheduler: schEmpty})
+	if rec := post(pnEmpty, `{"model":"cn:deepseek-v4.1-flash"}`); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("空池 auto status=%d want 503 body=%s", rec.Code, rec.Body.String())
+	}
 }
