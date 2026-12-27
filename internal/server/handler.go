@@ -1572,11 +1572,24 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if bareFromClient && modelEcho == "" && !routed {
 		realm = h.bareRealmRoute(bareModel)
 	}
+	// 当前路由域：平时等于请求域 realm；跨域借调账号 6004 降级到账号域模型（如
+	// cn 请求借调 global 号 → deepseek-v4.1-flash-sg）后临时改成账号域，后续选号/
+	// realm 校验都按它过滤，避免拿 global 的 -sg 去选 cn 账号（cn 上游没这个模型）。
+	// 回原模型 / 请求结束即复位（见 setOutboundModel(bareModel) 调用点）。
+	routeRealm := realm
+	// 当前选中账号的域（空 = 尚未选号或选号失败）。fallbackTo 用它判定是否借调、
+	// 改查账号域前缀键；每轮选号前清零，选中后写入 acct.Realm()。
+	activeAcctRealm := ""
 	// poolQuotaPair：deepseek-v4.1-flash → deepseek-v4-flash 这一对额外要求「本域账号
 	// 全部处于该模型的 6004 冷却中」才降级（issue #306）。v4.1 的免费窗口是按账号 24h
 	// 各算各的，一个号用完不等于全池用完——只为它降级会把别的号还留着的额度作废。
 	// 只认这一对、不推广：其它链的 6004 立刻降级是既有文档行为，动它等于改所有部署的路由。
 	poolQuotaPair := func(to string) bool {
+		// 跨域借调不套本域全冷却门控（借调号 6004 应立即在账号域切付费线，见 6004 分支）；
+		// 且该对只属于 cn 同域语义：global 的付费变体是 -sg，不是 v4-flash。
+		if realm != "cn" || (activeAcctRealm != "" && activeAcctRealm != realm) {
+			return false
+		}
 		return curModel == "deepseek-v4.1-flash" && to == "deepseek-v4-flash"
 	}
 	// fallbackTried 按账号记录本请求**已试过的降级目标**，防 A→B→A 循环。
@@ -1624,9 +1637,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 显式声明，比全局 model_fallback 表更精确（可带域前缀、可写倍率备注）。
 		// 白/黑名单过滤不因来源而放松 —— 链上指到禁用模型就当该环不成立，继续走老表，
 		// 而不是把用户硬送到一个不许用的模型上。
+		// 借调账号（当前选中账号域 != 请求域）：降级链与目标校验都按账号域口径，
+		// 同域 / 无账号（预检查、选不到号）保持请求域不变。
+		acctRealm := activeAcctRealm
+		effRealm := realm
+		if acctRealm != "" && acctRealm != realm {
+			effRealm = acctRealm
+		}
 		if tr := h.cfg.ModelLimits; tr != nil {
-			if to := tr.NextChainTarget(realm, bareModel, chainTried); to != "" && to != curModel &&
-				h.allowedModel(realm, to) && !h.hiddenModel(realm, to) {
+			if to := tr.NextChainTarget(effRealm, bareModel, chainTried); to != "" && to != curModel &&
+				h.allowedModel(effRealm, to) && !h.hiddenModel(effRealm, to) {
 				return to
 			}
 		}
@@ -1638,18 +1658,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		if m == nil {
 			return ""
 		}
-		// 键查找：先试当前域前缀键（"cn:x"/"global:x"，只在该域生效），再回退裸名键
-		// （两域共用）。配置端原样透传不做归一化（与 models.aliases 不同），带前缀的
-		// 键必须由查找端解析 —— 只查裸名会让前缀键整表失效，而 Config.ModelFallback
-		// 的注释与面板都承诺「裸名或带域前缀均可」（2026-10-25 实案：config.json 写
-		// {"global:deepseek-v4.1-flash": "..."}，global 域 6004 后完全没有降级）。
+		// 键查找：同域 / 无账号沿用旧顺序（请求域前缀键 → 裸名键）；跨域借调只认
+		// 账号域前缀键，刻意不回落裸名键（裸名键是请求域语义，cn 配的
+		// deepseek-v4-flash 在 global 上游不存在——宁可不降级，也不能把错模型发到
+		// 别域上游）。查找细节见 fallbackLookup（纯函数，便于单测）。
+		// 配置端原样透传不做归一化（与 models.aliases 不同），带前缀的键必须由查找端
+		// 解析（2026-10-25 实案：config.json 写 {"global:deepseek-v4.1-flash": "..."}）。
 		// 老表是逐级映射（M→T1→T2），从**当前出站模型**查才能走完多级；
 		// 策略链则锚在 bareModel（见上）。两者语义不同，不能共用一个 key。
-		to := m[realm+":"+curModel]
-		if to == "" {
-			to = m[curModel]
-		}
-		if to == "" || to == curModel || tried[to] || !h.allowedModel(realm, to) || h.hiddenModel(realm, to) {
+		to, _ := fallbackLookup(m, realm, acctRealm, curModel)
+		if to == "" || to == curModel || tried[to] || !h.allowedModel(effRealm, to) || h.hiddenModel(effRealm, to) {
 			return ""
 		}
 		return to
@@ -2222,11 +2240,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		log.Printf("model fallback: %s -> %s (all accounts model quota limited, realm=%s)", curModel, to, realm)
 		applyFallback(to)
 		st.modelEff = to
+		routeRealm = realm
 		clear(tried)
 		resolveSticky()
 		return true
 	}
 	for i := 0; i < h.cfg.MaxRotate; i++ {
+		// 本轮选号前清空账号域，选中后（见下方 acct != nil）再写入；选不到号时
+		// fallbackTo 必须按「无账号」口径走请求域 prefix→bare。
+		activeAcctRealm = ""
 		// 6004 处理顺序锚在原请求模型，不跟着降级后的 curModel 变：链上的目标模型
 		// 通常没有自己的顺序配置，跟着 curModel 查会退回默认 account_first，把已经
 		// 进入“先换模型”的请求半路改成“先换号”。整轮只认原模型 M 的策略。
@@ -2236,9 +2258,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 未装配限流 tracker 时退回旧的 MaxRotate 预算。
 		accountBudget := h.cfg.MaxRotate
 		if tr := h.cfg.ModelLimits; tr != nil {
+			// LimitOrder 仍锚在请求域 + 原模型 M（整轮策略不随降级变）；按当前模型的
+			// 配额/可路由账号数跟着 routeRealm（借调降级后是账号域）。
 			limitOrder = tr.LimitOrder(realm, bareModel)
-			quotaExcluded = tr.ExcludedAccounts(realm, curModel)
-			if n := tr.RoutableAccounts(realm, curModel); n > 0 {
+			quotaExcluded = tr.ExcludedAccounts(routeRealm, curModel)
+			if n := tr.RoutableAccounts(routeRealm, curModel); n > 0 {
 				accountBudget = n
 			}
 		}
@@ -2255,10 +2279,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// （冷却 / 在途占满 / 模型限额）→ PickByUIDForModel 返回 nil，下面照常回落常规选号。
 			acct = h.cfg.Pool.PickByUIDForModel(paramInvalidRetryUID, curModel)
 			paramInvalidRetryUID = ""
-			if acct != nil && realm != "" && acct.Realm() != realm {
+			if acct != nil && routeRealm != "" && acct.Realm() != routeRealm {
 				acct = nil
 			}
-		} else if !accountBudgetSpent && stickyUID != "" {
+		} else if !accountBudgetSpent && stickyUID != "" && routeRealm == realm {
+			// 跨域借调降级后 routeRealm 切到账号域时跳过粘性解析：粘性键属于请求域语义，
+			// 此时拿 cn 粘性号去做 realm 校验会误 demote 它、破坏下一次请求的暖号绑定。
+			// 本请求内跳过即可，回原模型 / 下一请求自然恢复。
 			// 本地配额是选号前判据：粘性号到线也必须让路，不能因为「粘性」绕过。
 			// ★这里用 Unbind 而不是 Demote：配额是按天（到 reset 才恢复）的结构性不可用，
 			// 到 reset 时前缀缓存早已过期，「保留暖号」收益接近零，却会长期占掉
@@ -2269,7 +2296,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			} else {
 				acct = h.cfg.Pool.PickByUIDForModel(stickyUID, curModel)
 			}
-			if !accountBudgetSpent && (acct == nil || (realm != "" && acct.Realm() != realm)) {
+			if !accountBudgetSpent && (acct == nil || (routeRealm != "" && acct.Realm() != routeRealm)) {
 				// 粘性号在当前模型不可用（冷却/占满/该模型被 6004 限额）或 realm 不符 → 解绑，
 				// 本次回落普通轮换。
 				demoteSticky()
@@ -2292,14 +2319,32 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					pickSkip[uid] = true
 				}
 			}
-			acct = h.cfg.Pool.PickExcludingForRealm(pickSkip, curModel, realm)
+			// 选号域跟着 routeRealm：借调降级到账号域模型后只挑账号域账号（-sg 是
+			// global 专属，拿它去选 cn 账号必错）。
+			acct = h.cfg.Pool.PickExcludingForRealm(pickSkip, curModel, routeRealm)
 		}
 		if acct != nil {
 			// 去重表跟着当前账号走：A 试过的降级目标不能挡住 B；同一账号内
 			// A→B→A 仍会被这张表拦住。
 			activeFallbackTried = fallbackTriedFor(acct.UID)
+			// 账号域供 fallbackTo 判定借调（acct.Realm() != realm 时降级查账号域前缀键）。
+			activeAcctRealm = acct.Realm()
 		}
 		if acct == nil {
+			// 借调降级链走完（账号域的 -sg 也失败/无号可接）：回到原请求模型 + 请求域，
+			// 继续按原语义挑请求域账号；不留在账号域模型上把请求拖成 503。
+			if routeRealm != realm && curModel != bareModel {
+				from := curModel
+				if setOutboundModel(bareModel) {
+					routeRealm = realm
+					st.modelEff = bareModel
+					log.Printf("model fallback: %s -> %s (borrowed chain exhausted, back to request realm %s)", from, bareModel, realm)
+					accountTries = 0
+					accountBudgetSpent = false
+					i--
+					continue
+				}
+			}
 			// ⭐ 模型降级兜底（20261021 补的真实缺口）：全池该模型都处于 6004 冷却时，
 			// PickExcludingForRealm 直接返回 nil —— 若只在上游返回 6004 后降级，这里会
 			// **先报 503、根本走不到降级**，恰好在最需要降级的场景（全池被限流）失效。
@@ -2311,6 +2356,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				log.Printf("model fallback: %s -> %s (no account for model, 6004 blocked)", curModel, to)
 				if applyFallback(to) {
 					st.modelEff = to
+					routeRealm = realm
 					resolveSticky()
 					// 新模型有自己的一张 tried 表；原模型上试过的账号不会带过去。
 					accountTries = 0
@@ -2327,6 +2373,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				if setOutboundModel(bareModel) {
 					log.Printf("model-first chain exhausted: %s -> %s, continue account rotation", curModel, bareModel)
 					st.modelEff = bareModel
+					routeRealm = realm
 					// M 自己的 tried 表仍保留：M 上已 6004 的号不会重试；
 					// 链尾模型上试过的号也不会污染 M。
 					accountTries = 0
@@ -2672,6 +2719,27 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 				lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody), RetryAfter: uerr.RetryAfter}
+
+				// 跨域借调账号（账号域 != 请求域）：6004 时立刻在同一账号切到账号域的
+				// 付费变体（如 cn 请求借调 global 号：免费 deepseek-v4.1-flash →
+				// deepseek-v4.1-flash-sg），不先 fail 去换本域账号（本域账号在别域
+				// 上游发不了这个模型），也不套 poolQuotaPair（它只服务 cn 同域全冷却）。
+				// 手法对齐下方 model_first 同账号重试：不消耗 MaxRotate、不 fail 账号，
+				// 新模型有自己的 tried 表；routeRealm 跟着切到账号域，后续选号仍锁定
+				// 借调域（否则会拿 -sg 去选 cn 账号）。
+				if activeAcctRealm != "" && activeAcctRealm != realm {
+					if to := fallbackTo(); to != "" {
+						if applyFallback(to) {
+							st.modelEff = to
+							routeRealm = activeAcctRealm
+							delete(triedFor(curModel), acct.UID)
+							releaseHeld()
+							log.Printf("model fallback: %s -> %s (6004 model rate limit, borrowed realm %s, uid=%s)", from, to, activeAcctRealm, acct.UID)
+							i-- // 同一账号换模型不消耗 MaxRotate
+							continue
+						}
+					}
+				}
 
 				if limitOrder == ratelimit.OrderModelFirst {
 					// 先换模型：同账号沿链换 T1/T2。v4.1→v4 这一对要先等全池
