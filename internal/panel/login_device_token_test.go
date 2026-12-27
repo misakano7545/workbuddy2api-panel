@@ -30,6 +30,7 @@ func TestLoginSendsAndStoresDeviceToken(t *testing.T) {
 	}{
 		{"env", "v3:env-token", "", "v3:env-token"},
 		{"upstream_file", "", "v3:file-token", "v3:file-token"},
+		{"upstream_file_real_v3_length", "", "v3:" + strings.Repeat("a", 1246), "v3:" + strings.Repeat("a", 1246)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", tc.envTok)

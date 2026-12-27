@@ -27,6 +27,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/loginsite"
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 const (
@@ -273,19 +274,21 @@ func loginDeviceNonce() string {
 //	CODEBUDDY_LOGIN_DEVICE_TOKEN 环境变量
 //	CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE 指向的文件（宿主从桌面端落盘处导出）
 func loginDeviceToken() string {
-	if v := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN")); upstream.ValidDeviceToken(v) {
 		return v
 	}
 	if p := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE")); p != "" {
 		if b, err := os.ReadFile(p); err == nil {
-			return strings.TrimSpace(string(b))
+			if v := strings.TrimSpace(string(b)); upstream.ValidDeviceToken(v) {
+				return v
+			}
 		}
 	}
 	return ""
 }
 
 // deviceToken 登录链路的设备令牌：先按上面的环境变量取，未配置则复用 upstream 的
-// device_token_file（同一个外部供给器，操作者不用为登录再配一份）。超 1KB 按无效忽略。
+// device_token_file（同一个外部供给器，操作者不用为登录再配一份）。上限 4KB，需为可见 ASCII。
 func (p *Panel) deviceToken() string {
 	if v := loginDeviceToken(); v != "" {
 		return v
@@ -297,10 +300,11 @@ func (p *Panel) deviceToken() string {
 	if err != nil {
 		return ""
 	}
-	if v := strings.TrimSpace(string(b)); len(v) <= 1024 {
-		return v
+	v := strings.TrimSpace(string(b))
+	if len(v) > upstream.DeviceTokenMaxLen || !upstream.ValidDeviceToken(v) {
+		return ""
 	}
-	return ""
+	return v
 }
 
 // loginRoute 一次登录（加号）的出站出口。零值 = 直连（loginHTTP 原样出网）；

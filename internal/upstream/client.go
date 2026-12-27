@@ -1119,10 +1119,10 @@ type Client struct {
 	PassthroughIP bool
 
 	// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底来源：config upstream.device_token。
-	// 解析优先级：auth.Auth.DeviceToken > DeviceToken（config）> DeviceTokenFile（文件）。
+	// 解析优先级：配置 DeviceTokenFile 时文件优先（读不到才回落）> auth.Auth.DeviceToken > DeviceToken（config）。
 	DeviceToken string
 
-	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
+	// DeviceTokenFile 设备 token 文件路径兜底（外部供给器持续刷新，1 分钟读取缓存）。
 	DeviceTokenFile string
 
 	ChatBaseCN    string
