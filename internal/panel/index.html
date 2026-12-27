@@ -1382,23 +1382,11 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   .bh-daylegend .lg-key { display: inline-flex; align-items: center; gap: 5px; }
   .bh-daylegend .lg-sep { width: 1px; height: 12px; background: var(--line); }
   .bh-daylegend .lg-order { color: var(--ink-3); }
-  .bh-daylegend .bh-cal-scale { display: inline-flex; align-items: center; gap: 6px; }
-  .bh-daylegend .bh-cal-scaletxt { font: 10px var(--mono); color: var(--ink-3); white-space: nowrap; }
-  .bh-daylegend .bh-cal-scalebar { display: inline-block; width: 120px; height: 9px; border-radius: 2px;
-    border: 1px solid var(--line-soft);
-    background: linear-gradient(90deg,
-      color-mix(in srgb, var(--bad) 100%, transparent),
-      color-mix(in srgb, var(--bad) 10%, transparent) 34%,
-      transparent 50%,
-      color-mix(in srgb, var(--ok) 10%, transparent) 66%,
-      color-mix(in srgb, var(--ok) 100%, transparent)); }
-  .bh-daylegend .bh-cal-sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
-  .bh-daylegend .bh-cal-sw.is-partial { background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px), var(--surface-2);
+  .bh-daylegend .bh-k-lg-wick { background: linear-gradient(var(--ink-3), var(--ink-3)) center / 1px 100% no-repeat; }
+  .bh-daylegend .bh-k-lg-partial { background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px), var(--surface-2);
     border: 1px solid var(--line-soft); }
-  .bh-daylegend .bh-cal-sw.is-zero { background: transparent; border: 1px solid var(--line); }
-  .bh-daylegend .bh-cal-sw.is-void { background: transparent; border: 1px dashed var(--line-soft); }
 
-  /* 每日变化：GitHub contribution 日历（每格=一天合计）+ 当天明细浮层/读数条。 */
+  /* 每日变化：日 K 线（蜡烛图）+ 当天明细浮层/读数条。 */
   .bh-daily-focus { margin: 6px 0 2px; padding: 5px 9px; border-radius: 6px;
     font: 11.5px var(--mono); color: var(--ink-3); border: 1px solid transparent;
     background: var(--surface-2); min-height: 17px; line-height: 17px;
@@ -1406,28 +1394,22 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   .bh-daily-focus.is-live { color: var(--ink); }
   .bh-daily-focus.is-pinned { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 55%, transparent);
     background: var(--accent-soft); }
-  .bh-cal-scroll { overflow-x: auto; padding-bottom: 2px; }
-  .bh-cal { display: grid; width: max-content; align-items: center; }
-  .bh-cal-month { font: 10px var(--mono); color: var(--ink-3); white-space: nowrap;
-    overflow: visible; align-self: end; justify-self: start; line-height: 1; }
-  .bh-cal-dow { display: flex; align-items: center; justify-content: flex-end; padding-right: 4px;
-    font: 10px var(--mono); color: var(--ink-3); box-sizing: border-box; line-height: 1; }
-  .bh-cal-cell { position: relative; width: 100%; height: 100%; padding: 0; margin: 0; border: 0;
-    border-radius: 3px; box-sizing: border-box; cursor: pointer; appearance: none; -webkit-appearance: none;
-    background: transparent; transition: box-shadow .08s, opacity .12s; }
-  .bh-cal-cell.is-hover { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent); }
-  .bh-cal-cell.is-pinned { box-shadow: 0 0 0 2px var(--accent); z-index: 1; }
-  .bh-cal-cell.is-zero { background: transparent; border: 1px solid var(--line); }
-  .bh-cal-cell.is-partial::after { content: ''; position: absolute; inset: 0; border-radius: inherit;
-    pointer-events: none;
-    background: repeating-linear-gradient(135deg,
-      color-mix(in srgb, var(--ink) 40%, transparent) 0 2px, transparent 2px 4px); }
-  .bh-cal-cell.is-clipped::before { content: ''; position: absolute; top: 0; right: 0;
-    width: 0; height: 0; border-top: 4px solid var(--ink); border-left: 4px solid transparent;
-    pointer-events: none; }
-  .bh-cal-blank { box-sizing: border-box; border: 1px dashed var(--line-soft); border-radius: 3px; opacity: .55; }
-  .bh-cal-pad { visibility: hidden; }
+  .bh-daily-svg { display: block; width: 100%; height: auto; }
+  .uschart-body .bh-k-wick { stroke-width: 1; }
+  .bh-k-candle { cursor: pointer; }
+  .bh-k-candle.is-partial { opacity: .55; }
+  .bh-k-hit { fill: transparent; stroke: none; }
+  .bh-k-candle.is-hover .bh-k-hit { fill: color-mix(in srgb, var(--accent) 12%, transparent);
+    stroke: color-mix(in srgb, var(--accent) 55%, transparent); stroke-width: 1; }
+  .bh-k-candle.is-pinned .bh-k-hit { fill: color-mix(in srgb, var(--accent) 8%, transparent);
+    stroke: var(--accent); stroke-width: 1.5; }
+  .uschart-body .bh-k-cross { stroke: var(--ink-3); stroke-width: 1; stroke-dasharray: 3 3;
+    opacity: .65; pointer-events: none; }
   .chart-tooltip.bh-daytip { white-space: normal; max-width: 340px; }
+  .chart-tooltip.bh-daytip .tt-ohlc { font: 10.5px var(--mono); color: var(--ink-2); margin: 2px 0 4px;
+    padding-bottom: 3px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+  .chart-tooltip.bh-daytip .tt-sub { font: 10px var(--mono); color: var(--ink-3); margin: -2px 0 4px;
+    white-space: nowrap; }
   .chart-tooltip.bh-daytip .tt-label.is-dead { opacity: .55; }
   .chart-tooltip.bh-daytip .tt-cur { margin-left: 6px; color: var(--ink-3); font-weight: 400;
     font-size: 10px; font-family: var(--mono); }
@@ -1976,11 +1958,11 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 
       <div class="box">
         <header><h3>每日变化</h3><span class="grow"></span>
-          <span class="note" id="bhDailyNote">GitHub 日历样式：每格=一天全体账号合计净变化（绿=净增 红=净减，色深按 |合计| 截断于 P90）· 斜纹=采样不完整 · 悬停/点格子看当天各账号明细</span>
+          <span class="note" id="bhDailyNote">日 K 线：每根=一天全体账号合计积分水位（实体=开→收，影线=日内最高/最低；绿=收>开 红=收<开）· 斜纹=采样不完整 · 悬停看当天各账号明细</span>
         </header>
         <div class="pad">
           <div id="bhDaily" class="uschart-body"></div>
-          <div class="bh-daily-focus" id="bhDailyFocus" role="status" aria-live="polite">鼠标移到格子上查看当天各账号明细 · 点格子钉住</div>
+          <div class="bh-daily-focus" id="bhDailyFocus" role="status" aria-live="polite">鼠标移到蜡烛上查看当天各账号明细 · 点蜡烛钉住</div>
           <div class="bh-daylegend" id="bhDailyLegend"></div>
         </div>
       </div>
