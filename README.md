@@ -157,6 +157,14 @@ deepseek-v4.1-flash=global:deepseek-v4.1-flash
 
 统计状态持久化在状态文件同目录的 `cache-stats.json`。开关与参数在面板 **配置 → 模型缓存时间统计（会话粘性）** 区块查看和切换；同一区块展示每个模型的有效/失效样本数、最近有效/失效时间、有效最大 / 失效 P25、建议 TTL、当前生效 TTL 与来源（手动 / 自动 / 上一次生效 / 全局），数据来自 `GET /panel/api/cache_stats`。
 
+### 会话粘性本地落盘（`session_sticky.persist_file`）
+
+没配 Upstash（或 Upstash 不可用）时，会话粘性绑定落本地 JSON，重启不再丢前缀缓存粘性。
+
+- **默认**：状态文件同目录 `session-sticky.json`（如 `data/session-sticky.json`），启动恢复、绑定变化按 2s 去抖原子写（`.tmp` + rename，0600）、关停前 flush。
+- **关闭**：`"persist_file": "off"`（或 `"false"`）；**自定义路径**：填路径（启动读取，改后需重启）。
+- **内容**：会话 key → 候选账号 uid 列表 / `last_active` / `model`；不含任何请求内容与 token；启动按模型 TTL 丢弃过期条目；与 Redis 并存时 Redis 优先、本地只补缺失项。
+
 ## 🎬 媒体生成：生图 / 改图 / 出视频 / MCP
 
 网关除了对话，还把 WorkBuddy 的**媒体模型**包成 OpenAI 形态的 HTTP 接口，并额外给出一个 **MCP（Model Context Protocol）** 端点——Claude Code / Codex / Cursor / DeepSeekRuntime（DSH）这类 agent 配一行就能拿到「出图 / 出视频」工具，不必自己实现一遍鉴权、轮询和记账。

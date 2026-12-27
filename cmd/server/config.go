@@ -781,6 +781,10 @@ type Config struct {
 		MinSamples int `json:"min_samples"`
 		// ChangeThresholdPercent 建议值相对当前生效值变化超过该百分比才改动，默认 20。
 		ChangeThresholdPercent int `json:"change_threshold_percent"`
+		// PersistFile 粘性绑定本地 JSON 落盘路径（启动读取，非热参数）：
+		// 空 = 默认 <状态文件同目录>/session-sticky.json（data/ 下）；
+		// "off"/"false" = 关闭；其它值 = 自定义路径。内容不含请求内容/token。
+		PersistFile string `json:"persist_file"`
 	} `json:"session_sticky"`
 
 	// Jitter 在 schedule 里。下面几段缺省关闭，旧配置行为不变。

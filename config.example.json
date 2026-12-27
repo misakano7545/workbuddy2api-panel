@@ -223,7 +223,8 @@
     "eval_interval": "5m",
     "sample_window": "72h",
     "min_samples": 20,
-    "change_threshold_percent": 20
+    "change_threshold_percent": 20,
+    "persist_file": ""
   },
   "admin": {
     "enabled": false,
