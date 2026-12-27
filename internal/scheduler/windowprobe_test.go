@@ -376,7 +376,7 @@ func TestCapabilityProbeBodyCarriesTool(t *testing.T) {
 // TestScanProbeStreamEmptyDeltaNotOpened choices 里只有空 delta 不算有效帧：
 // 以前「见 choices 即成功」，这种帧会把一个什么都没回的模型标成可用。
 func TestScanProbeStreamEmptyDeltaNotOpened(t *testing.T) {
-	opened, limited, _, detail := scanProbeStream(strings.NewReader(
+	opened, limited, _, detail, _, _, _, _ := scanProbeStream(strings.NewReader(
 		"data: {\"choices\":[{\"delta\":{}}]}\n\ndata: [DONE]\n\n"), probeForWindow, "")
 	if opened || limited {
 		t.Fatalf("空 delta 帧不该判成功: opened=%v limited=%v", opened, limited)
@@ -416,7 +416,7 @@ func TestScanProbeStreamCapabilityToken(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			opened, _, _, detail := scanProbeStream(strings.NewReader(tc.stream), probeForCapability, token)
+			opened, _, _, detail, _, _, _, _ := scanProbeStream(strings.NewReader(tc.stream), probeForCapability, token)
 			if opened != tc.want {
 				t.Fatalf("opened=%v want %v (detail=%q)", opened, tc.want, detail)
 			}
@@ -426,7 +426,7 @@ func TestScanProbeStreamCapabilityToken(t *testing.T) {
 		})
 	}
 	// 只回文本时的原因要点出 tool_calls，面板上才看得出「不是网络问题」。
-	_, _, _, detail := scanProbeStream(strings.NewReader(frame(`{"choices":[{"delta":{"content":"好的"}}]}`)), probeForCapability, token)
+	_, _, _, detail, _, _, _, _ := scanProbeStream(strings.NewReader(frame(`{"choices":[{"delta":{"content":"好的"}}]}`)), probeForCapability, token)
 	if !strings.Contains(detail, "tool_calls") {
 		t.Fatalf("只回文本的 detail 应提到 tool_calls: %q", detail)
 	}

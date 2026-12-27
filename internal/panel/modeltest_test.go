@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -34,7 +35,7 @@ func TestModelTestEndpoint(t *testing.T) {
 			token = string(m[1])
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"file_path\\\":\\\"/external/probe-%s.txt\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n", token)
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"file_path\\\":\\\"/external/probe-%s.txt\\\"}\"}}]}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":12,\"total_tokens\":32,\"credit\":0.12}}\n\ndata: [DONE]\n\n", token)
 	}))
 	defer srv.Close()
 
@@ -68,16 +69,26 @@ func TestModelTestEndpoint(t *testing.T) {
 		t.Fatalf("status=%d want 200 body=%s", rec.Code, rec.Body.String())
 	}
 	var resp struct {
-		OK           bool   `json:"ok"`
-		Bare         string `json:"bare"`
-		AccountRealm string `json:"account_realm"`
-		Realm        string `json:"realm"`
+		OK           bool    `json:"ok"`
+		Bare         string  `json:"bare"`
+		AccountRealm string  `json:"account_realm"`
+		Realm        string  `json:"realm"`
+		Credit       float64 `json:"credit"`
+		CreditKnown  bool    `json:"credit_known"`
+		TPS          float64 `json:"tps"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
 	if !resp.OK || resp.Bare != "deepseek-v4.1-flash" || resp.Realm != "cn" || resp.AccountRealm != "cn" {
 		t.Fatalf("resp=%+v", resp)
+	}
+	// 实扣积分与参考速度（末帧 usage）：面板测试结果要显示「扣了多少 + 跑多快」。
+	if !resp.CreditKnown || math.Abs(resp.Credit-0.12) > 1e-9 {
+		t.Fatalf("credit=%v known=%v want 0.12/true", resp.Credit, resp.CreditKnown)
+	}
+	if resp.TPS <= 0 {
+		t.Fatalf("tps=%v want > 0", resp.TPS)
 	}
 	if body, _ := gotBody.Load().(string); !strings.Contains(body, `"model":"deepseek-v4.1-flash"`) {
 		t.Fatalf("上游 body 里应是裸名，实际: %s", body)

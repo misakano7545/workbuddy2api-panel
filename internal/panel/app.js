@@ -1796,13 +1796,14 @@ async function loadModels(force) {
     // 可用性标签不额外发推理请求，只用模型锁和最近真实请求结果合成。
     // force=true（「重新获取」按钮）：带 refresh=1 让后端清掉 global 目录 1h 缓存，
     // 真正重新问一次上游，否则点多少次都是同一份缓存（issue #216 现象 3）。
-    const [d, pr, st, rm, us, mt] = await Promise.all([
+    const [d, pr, st, rm, us, mt, mf] = await Promise.all([
       api('models' + (force ? '?refresh=1' : '')),
       api('model_probes').catch(() => ({})),
       api('overview').catch(() => ({})),
       api('request_metrics').catch(() => ({})),
       api('usage?hours=24').catch(() => ({})),
       api('model_tests').catch(() => ({})),
+      api('model_favorites').catch(() => ({})),
     ]);
     mdAll = d.models || [];
     mdProbes = pr.probes || {};
@@ -1812,6 +1813,7 @@ async function loadModels(force) {
     (us.deepseek_ref_by_model || []).forEach(r => { mdUsageCost[r.key] = r; });
     // 单模型测试结果从服务端恢复（data/model-tests.json）：刷新 / 重新获取后还在。
     Object.keys((mt && mt.tests) || {}).forEach(id => { mdTestResults[id] = mdTestHtml(mt.tests[id]); });
+    mdFavs = new Set(Array.isArray(mf && mf.favorites) ? mf.favorites : []);
     if (!mdAll.length) {
       tb.innerHTML = '<tr><td colspan="10"><div class="empty">上游未返回模型</div></td></tr>';
       $('mdCount').textContent = '';
@@ -1828,8 +1830,11 @@ async function loadModels(force) {
     // 分域取数失败告警（fetch_errors，2026-10-25）：此前某域失败被后端静默吞掉——
     // global 探测失败（如 DNS 抖动 → 5min 负缓存）时页面只剩 CN 模型，无从知道原因。
     const errs = Array.isArray(d.fetch_errors) ? d.fetch_errors.filter(Boolean) : [];
-    const errNote = errs.length ? ' · ⚠ ' + errs.join('；') : '';
+    // 上游报错正文（如 401 的整页 HTML）会把表头撑成两行：截短显示，完整原文挂 title。
+    const errShort = errs.map(x => String(x).length > 80 ? String(x).slice(0, 80) + '…' : String(x));
+    const errNote = errShort.length ? ' · ⚠ ' + errShort.join('；') : '';
     $('mdNote').textContent = mdAll.length + ' 个模型 · 已刷新降级缓存' + (hit ? ' · ' + hit + ' 个有实测上限' : '') + srcNote + errNote;
+    $('mdNote').title = errs.length ? errs.join('\n') : '';
     renderModels();
     refreshEffortDowngradeNote(); // 模型目录到位后才知道哪些档位会降级
   } catch (e) {
@@ -2044,12 +2049,17 @@ function mdRowHtml(m, pr) {
     '<div style="margin-top:4px">' + (mdTestResults[m.id] || '') +
     '<button class="xs ghost" type="button" data-test-id="' + esc(m.id) +
     '" title="按选号权重自动挑一个号发最小对话（Alt+点击可手动选账号）：只看这一次能不能通，不动冷却/权重">测</button></div></td>';
+  // 收藏置顶：收藏的模型排到列表最前（★=已收藏）。typeof 兜底：切片测试的 VM 里没有 mdFavs。
+  const favOn = typeof mdFavs !== 'undefined' && mdFavs.has(m.id);
+  const favBtn = '<button class="mid-fav' + (favOn ? ' on' : '') + '" type="button" data-fav-id="' + esc(m.id) +
+    '" title="' + (favOn ? '取消收藏（取消后回普通排序）' : '收藏置顶（排到列表最前面）') +
+    '" aria-label="' + (favOn ? '取消收藏 ' : '收藏 ') + esc(m.id) + '">' + (favOn ? '★' : '☆') + '</button>';
   const copyBtn = '<button class="mid-copy" type="button" data-copy-id="' + esc(m.id) +
     '" title="复制模型 ID" aria-label="复制模型 ID ' + esc(m.id) + '">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
     '<rect x="9" y="9" width="12" height="12" rx="2"/>' +
     '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
-  return '<tr' + (m.hidden ? ' class="md-off"' : '') + '><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + copyBtn + mdAvailabilityTag(m) + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
+  return '<tr' + (m.hidden ? ' class="md-off"' : '') + '><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + favBtn + copyBtn + mdAvailabilityTag(m) + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
     '<td class="num">' + rateCell(m) + '</td>' + gw +
     '<td>' + (m.default_effort && !m.image_generation ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span style="color:var(--ink-3)">—</span>') + '</td>' +
     '<td class="efs" style="white-space:normal">' + effs + '</td>' +
@@ -2071,15 +2081,19 @@ function mdCostCell(id) {
 // mdTestResults 单模型测试的最近结果（模型 id → 一小段 HTML）。放在渲染数据里而不是
 // 直接改 DOM：表格每轮刷新都会重建行，直接写 DOM 的结果会被冲掉。
 let mdTestResults = {};
+// mdFavs 收藏置顶的模型 id 集合（服务端 data/model-favorites.json；收藏的行排最前）。
+let mdFavs = new Set();
 // mdTestingAll 批量测试进行中标志（防重复触发、按钮禁用态）。
 let mdTestingAll = false;
 
 function renderModels() {
   const tb = $('mdBody');
   const sorted = mdSortList(mdAll.filter(m => mdMatch(m)));
-  // 下游已隐藏的模型统一排到末尾（各自保持当前排序规则内的相对顺序）；重新打开
-  // 即回到排序规则给出的原位置——不额外记忆旧下标，避免两套顺序互相漂移。
-  const list = sorted.filter(m => !m.hidden).concat(sorted.filter(m => m.hidden));
+  // 排序：收藏置顶（收藏的行在前）→ 已隐藏的行统一垫底；同组内保持当前排序规则的
+  // 相对顺序（Array.prototype.sort 稳定）。重新打开可见 / 取消收藏即回原位置。
+  const list = sorted.slice().sort((a, b) =>
+    (a.hidden ? 1 : 0) - (b.hidden ? 1 : 0) ||
+    ((mdFavs.has(a.id) ? 0 : 1) - (mdFavs.has(b.id) ? 0 : 1)));
   if (!list.length) {
     tb.innerHTML = '<tr><td colspan="10"><div class="empty">没有符合当前筛选条件的模型</div></td></tr>';
   } else {
@@ -2136,6 +2150,24 @@ async function saveGatewayEffort(sel) {
 // 行内「测」（issue #334）：点一下出「账号下拉 + 发」，选中的账号发一条最小对话。
 // 服务端是旁路观测——不动选号、冷却、权重，所以这次失败不会影响真实流量。
 $('mdBody').addEventListener('click', async ev => {
+  // 收藏置顶：点 ☆/★ 切换收藏（POST model_favorite → data/model-favorites.json），
+  // 切换后重排——收藏的行排到最前面。
+  const fb = ev.target.closest('button[data-fav-id]');
+  if (fb) {
+    const fid = fb.dataset.favId;
+    const on = !mdFavs.has(fid);
+    fb.disabled = true;
+    try {
+      await api('model_favorite', { method: 'POST', body: JSON.stringify({ id: fid, fav: on }) });
+      if (on) mdFavs.add(fid); else mdFavs.delete(fid);
+      renderModels();
+      toast((on ? '已收藏并置顶：' : '已取消收藏：') + fid, 'ok');
+    } catch (e) {
+      fb.disabled = false;
+      toast('收藏失败：' + e.message, 'err');
+    }
+    return;
+  }
   const cp = ev.target.closest('button[data-copy-id]');
   if (cp) {
     const id = cp.dataset.copyId;
@@ -2250,6 +2282,9 @@ function mdTestHtml(r, who) {
   // 结论直接用服务端给的三态：通了 / 额度满（给了重置时刻）/ 其它错误带原始回执。
   const head = r.ok ? '✓ ' : (r.limited ? '⏳ 额度满 ' : '✗ ');
   const bits = [(Number(r.elapsed_ms || 0) / 1000).toFixed(1) + 's'];
+  // 实扣积分（上游 usage.credit）与调用参考速度（tok/s）：上游没回 usage 就不显示。
+  if (r.credit_known) bits.push(trimFixed(Number(r.credit || 0).toFixed(2)) + ' 积分');
+  if (Number(r.tps || 0) > 0) bits.push(trimFixed(Number(r.tps).toFixed(0)) + ' tok/s');
   if (r.reset_at) bits.push('重置 ' + fmtLocalDateTime(r.reset_at));
   if (!r.ok && r.detail) bits.push(String(r.detail).slice(0, 60));
   // 点了国际站的模型却选了国内站的号：上游必然 11102/11158，先点名，别让人以为是号坏了。
@@ -5046,7 +5081,8 @@ function renderUsageChart(series) {
       const clamped = Math.max(RATE_MIN, p.rate);
       const x = xOf(p.t).toFixed(1), y = yRate(clamped).toFixed(1);
       out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="1.4"/>';
-      seg.push(x + ',' + y);
+      seg.push(xy);
+      prevXY = xy;
     }
     flush();
   }

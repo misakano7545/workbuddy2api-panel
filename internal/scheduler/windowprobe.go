@@ -35,6 +35,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -280,20 +281,37 @@ func (s *Scheduler) probeWindow(ctx context.Context, w pool.ModelWindow) bool {
 // 签名保持不变：probeWindow 与 quotascan_probe.go:133 都还在用它，改签名会把旁路
 // 扫描一起拖进来。
 func (s *Scheduler) fireWindowProbe(ctx context.Context, w pool.ModelWindow) (opened, limited bool, resetAt time.Time, detail string) {
-	return s.fireProbe(ctx, w, probeForWindow)
+	opened, limited, resetAt, detail, _, _, _ = s.fireProbe(ctx, w, probeForWindow)
+	return
 }
 
-// fireCapabilityProbe 能力探针入口（面板「测试」）。
-func (s *Scheduler) fireCapabilityProbe(ctx context.Context, uid, model string) (opened, limited bool, resetAt time.Time, detail string) {
+// fireCapabilityProbe 能力探针入口（面板「测试」）。除结论外还带回本次实扣积分与
+// 调用参考速度（tok/s，0 = 上游没回 usage 或算不出），面板结果行要显示。
+func (s *Scheduler) fireCapabilityProbe(ctx context.Context, uid, model string) (opened, limited bool, resetAt time.Time, detail string, credit float64, hasCredit bool, tps float64) {
 	return s.fireProbe(ctx, pool.ModelWindow{UID: uid, Model: model}, probeForCapability)
 }
 
 // fireProbe 发一次探针请求。mode 决定请求体与判据，其余（超时、错误分类、
 // 429/限流解析）完全共用——两条探针不该有两份容易漂移的解析。
-func (s *Scheduler) fireProbe(ctx context.Context, w pool.ModelWindow, mode probeMode) (opened, limited bool, resetAt time.Time, detail string) {
+// firstReadTimer 记录底层 reader 首次读到字节的时刻（≈ 流式首帧 / TTFB 观测点），
+// 供能力探针计算「参考速度」用。单 goroutine 读，不需要锁。
+type firstReadTimer struct {
+	r  io.Reader
+	at time.Time
+}
+
+func (f *firstReadTimer) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if n > 0 && f.at.IsZero() {
+		f.at = time.Now()
+	}
+	return n, err
+}
+
+func (s *Scheduler) fireProbe(ctx context.Context, w pool.ModelWindow, mode probeMode) (opened, limited bool, resetAt time.Time, detail string, credit float64, hasCredit bool, tps float64) {
 	a := s.cfg.Pool.AuthFor(w.UID)
 	if a == nil {
-		return false, false, time.Time{}, "账号已不在池中"
+		return false, false, time.Time{}, "账号已不在池中", 0, false, 0
 	}
 	var (
 		body  []byte
@@ -307,12 +325,13 @@ func (s *Scheduler) fireProbe(ctx context.Context, w pool.ModelWindow, mode prob
 		body, err = windowProbeBody(w.Model)
 	}
 	if err != nil {
-		return false, false, time.Time{}, "构造请求失败: " + err.Error()
+		return false, false, time.Time{}, "构造请求失败: " + err.Error(), 0, false, 0
 	}
 	pctx, cancel := context.WithTimeout(ctx, windowProbeTimeout)
 	defer cancel()
 	// AgentType=auxiliary：这是一次内部维护请求，不是用户主对话（口径同
 	// web_search 的探测轮）。上游看到的仍是一个正常的 chat 请求。
+	callStart := time.Now()
 	rc, status, respBody, err := s.cfg.Upstream.ChatStreamContext(pctx, a, body, "",
 		upstream.ChatMeta{AgentType: upstream.AgentTypeAuxiliary}, nil)
 	// ≥400 时 ChatStreamContext 同时返回 status、原始 respBody 和已分类的 *Error：限流判定按
@@ -323,20 +342,40 @@ func (s *Scheduler) fireProbe(ctx context.Context, w pool.ModelWindow, mode prob
 		status = ue.Status
 	}
 	if err != nil && status < 400 {
-		return false, false, time.Time{}, clip(err.Error())
+		return false, false, time.Time{}, clip(err.Error()), 0, false, 0
 	}
 	if status >= 400 {
 		if len(respBody) == 0 && ue != nil {
 			respBody = []byte(ue.Msg)
 		}
 		reset, ok := upstream.ParseRateReset(string(respBody))
-		return false, status == 429 || ok, reset, "HTTP " + strconv.Itoa(status) + ": " + clip(string(respBody))
+		return false, status == 429 || ok, reset, "HTTP " + strconv.Itoa(status) + ": " + clip(string(respBody)), 0, false, 0
 	}
 	if rc == nil {
-		return true, false, time.Time{}, ""
+		return true, false, time.Time{}, "", 0, false, 0
 	}
 	defer rc.Close()
-	return scanProbeStream(rc, mode, token)
+	// 首帧计时包一层：能力探针要显示「调用参考速度」= completion_tokens / 生成窗口，
+	// 口径同 server 的 tokensPerSecond（扣 TTFB；窗口 <200ms 或攒批幻数退回端到端）。
+	fr := &firstReadTimer{r: rc}
+	opened, limited, resetAt, detail, credit, hasCredit, completion, hasCompletion := scanProbeStream(fr, mode, token)
+	if opened && hasCompletion && completion > 0 {
+		total := time.Since(callStart)
+		gen := total
+		if !fr.at.IsZero() {
+			if ttfb := fr.at.Sub(callStart); ttfb > 0 && ttfb < total {
+				if g := total - ttfb; g >= 200*time.Millisecond {
+					if rate := float64(completion) / g.Seconds(); rate <= 600 && ttfb <= 20*g {
+						gen = g
+					}
+				}
+			}
+		}
+		if gen > 0 {
+			tps = float64(completion) / gen.Seconds()
+		}
+	}
+	return
 }
 
 // probeToolCall 流式 tool_call 的累积分片。上游把名字和 arguments 拆在多个帧里，
@@ -392,11 +431,34 @@ func probeToolMatched(calls map[int]*probeToolCall, token string) bool {
 //   - capability：只认「名字 Read + 参数带 token」的 tool_call；只回文本判失败。
 //
 // choices 里的空 delta（{"delta":{}}）两种模式都不算有效帧。
-func scanProbeStream(r io.Reader, mode probeMode, token string) (opened, limited bool, resetAt time.Time, detail string) {
+func scanProbeStream(r io.Reader, mode probeMode, token string) (opened, limited bool, resetAt time.Time, detail string, credit float64, hasCredit bool, completion int64, hasCompletion bool) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 16<<10), 1<<20)
 	sawContent := false
 	toolCalls := map[int]*probeToolCall{}
+	matched := false
+	var usage map[string]any
+	// creditOf/completionOf 从末帧 usage 取实扣积分与输出 token（显式存在、合法才认）。
+	creditOf := func() (float64, bool) {
+		if usage == nil {
+			return 0, false
+		}
+		c, ok := usage["credit"].(float64)
+		if !ok || math.IsNaN(c) || math.IsInf(c, 0) || c < 0 {
+			return 0, false
+		}
+		return c, true
+	}
+	completionOf := func() (int64, bool) {
+		if usage == nil {
+			return 0, false
+		}
+		c, ok := usage["completion_tokens"].(float64)
+		if !ok || math.IsNaN(c) || math.IsInf(c, 0) || c <= 0 {
+			return 0, false
+		}
+		return int64(c), true
+	}
 	for sc.Scan() {
 		payload, ok := strings.CutPrefix(sc.Text(), "data:")
 		if !ok {
@@ -410,14 +472,22 @@ func scanProbeStream(r io.Reader, mode probeMode, token string) (opened, limited
 		if json.Unmarshal([]byte(payload), &obj) != nil {
 			continue
 		}
+		// 末帧 usage（stream 请求带 include_usage 时上游回在最后）：面板「测」要显示
+		// 本次实扣积分与参考速度，所以能力探针匹配到 tool_call 后仍扫到流尾等它。
+		if u, ok := obj["usage"].(map[string]any); ok {
+			usage = u
+		}
 		_, isErr := obj["error"]
 		_, msg, embedded := upstream.StreamErrorFrame(obj)
 		if isErr || embedded {
+			if matched {
+				continue // 已匹配到 tool_call：后面的收尾噪音不改写结论
+			}
 			if msg == "" {
 				msg = payload
 			}
 			reset, ok := upstream.ParseRateReset(payload)
-			return false, ok || upstream.IsModelRateLimit(payload), reset, clip(msg)
+			return false, ok || upstream.IsModelRateLimit(payload), reset, clip(msg), 0, false, 0, false
 		}
 		choices, _ := obj["choices"].([]any)
 		for _, rawChoice := range choices {
@@ -436,30 +506,39 @@ func scanProbeStream(r io.Reader, mode probeMode, token string) (opened, limited
 			accumulateProbeToolCalls(toolCalls, delta)
 			if mode == probeForCapability {
 				if probeToolMatched(toolCalls, token) {
-					return true, false, time.Time{}, ""
+					matched = true
 				}
 				continue
 			}
 			if sawContent || len(toolCalls) > 0 {
-				return true, false, time.Time{}, ""
+				c, okc := creditOf()
+				n, okn := completionOf()
+				return true, false, time.Time{}, "", c, okc, n, okn
 			}
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return false, false, time.Time{}, clip(err.Error())
+		if matched {
+			c, okc := creditOf()
+			n, okn := completionOf()
+			return true, false, time.Time{}, "", c, okc, n, okn
+		}
+		return false, false, time.Time{}, clip(err.Error()), 0, false, 0, false
 	}
 	if mode == probeForCapability {
-		if probeToolMatched(toolCalls, token) {
-			return true, false, time.Time{}, ""
+		if matched || probeToolMatched(toolCalls, token) {
+			c, okc := creditOf()
+			n, okn := completionOf()
+			return true, false, time.Time{}, "", c, okc, n, okn
 		}
 		if sawContent {
-			return false, false, time.Time{}, "模型只返回了文本，没有产生任何 tool_calls"
+			return false, false, time.Time{}, "模型只返回了文本，没有产生任何 tool_calls", 0, false, 0, false
 		}
 		if len(toolCalls) > 0 {
-			return false, false, time.Time{}, "模型返回了工具调用，但与探测请求不符（名字或路径参数不对）"
+			return false, false, time.Time{}, "模型返回了工具调用，但与探测请求不符（名字或路径参数不对）", 0, false, 0, false
 		}
 	}
-	return false, false, time.Time{}, "流结束前没有有效帧"
+	return false, false, time.Time{}, "流结束前没有有效帧", 0, false, 0, false
 }
 
 // ModelProbeResult 面板「用这个号测这个模型」的结果（issue #334）。
@@ -469,6 +548,12 @@ type ModelProbeResult struct {
 	ResetAt time.Time     // 上游给的重置时刻（可能零值）
 	Detail  string        // 失败回执（按 rune 截断）
 	Elapsed time.Duration // 从发出到拿到结论
+	// Credit 本次探测的实扣积分（上游 usage.credit）；HasCredit=false 表示上游
+	// 没回 usage（面板就不显示积分，不编 0）。
+	Credit    float64
+	HasCredit bool
+	// TPS 调用参考速度（tok/s，completion_tokens ÷ 生成窗口）；0 = 不可算（无 usage）。
+	TPS float64
 }
 
 // ProbeModel 手动测一条 (账号, 模型) 线：发一次带工具的请求，只回报结果。
@@ -485,10 +570,11 @@ func (s *Scheduler) ProbeModel(ctx context.Context, uid, model string) ModelProb
 	if s.cfg.Pool == nil || s.cfg.Upstream == nil {
 		return ModelProbeResult{Detail: "调度器未接入账号池或上游"}
 	}
-	opened, limited, resetAt, detail := s.fireCapabilityProbe(ctx, uid, model)
+	opened, limited, resetAt, detail, credit, hasCredit, tps := s.fireCapabilityProbe(ctx, uid, model)
 	return ModelProbeResult{
 		OK: opened, Limited: limited, ResetAt: resetAt,
 		Detail: detail, Elapsed: time.Since(start),
+		Credit: credit, HasCredit: hasCredit, TPS: tps,
 	}
 }
 

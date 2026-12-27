@@ -603,6 +603,8 @@ func main() {
 		Tasks: taskHist,
 		// 单模型测试最近结果的持久化（data/model-tests.json）。
 		ModelTests: panel.NewModelTestStore(stateSibling(cfg.StateFile, "model-tests.json")),
+		// 模型收藏置顶（data/model-favorites.json，纯面板排序用）。
+		ModelFavs: panel.NewModelFavStore(stateSibling(cfg.StateFile, "model-favorites.json")),
 		// 主动配额扫描：nil 时视图降级为「未启用」，手动触发返回 501。
 		QuotaScan: quotaScan,
 		// RunQuotaScan 手动跑一轮（面板按钮）。sch 为 nil 时返回 0，不报错——

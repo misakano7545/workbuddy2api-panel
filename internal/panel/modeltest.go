@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +80,9 @@ func (p *Panel) modelTest(w http.ResponseWriter, r *http.Request) {
 		"ok":            res.OK,
 		"limited":       res.Limited,
 		"elapsed_ms":    res.Elapsed.Milliseconds(),
+		"credit":        res.Credit,
+		"credit_known":  res.HasCredit,
+		"tps":           res.TPS,
 		"detail":        res.Detail,
 	}
 	if wantRealm != "" {
@@ -97,6 +101,7 @@ func (p *Panel) modelTest(w http.ResponseWriter, r *http.Request) {
 			OK: res.OK, Limited: res.Limited, ElapsedMS: res.Elapsed.Milliseconds(),
 			Detail: res.Detail, UID: req.UID, Account: st.Nickname, Auto: auto,
 			AccountRealm: acctRealm, Realm: wantRealm,
+			Credit: res.Credit, CreditKnown: res.HasCredit, TPS: res.TPS,
 		}
 		if !res.ResetAt.IsZero() {
 			rec.ResetAt = res.ResetAt.Format(time.RFC3339)
@@ -106,8 +111,13 @@ func (p *Panel) modelTest(w http.ResponseWriter, r *http.Request) {
 		}
 		p.cfg.ModelTests.Record(req.Model, rec)
 	}
-	log.Printf("panel: model test uid=%s auto=%v model=%s ok=%v limited=%v %s",
-		req.UID, auto, req.Model, res.OK, res.Limited, res.Elapsed.Round(time.Millisecond))
+	// 日志带上「哪个号 + 扣了多少积分 + 参考速度」：测试消耗对账、排查都靠这一行。
+	creditNote := "未知"
+	if res.HasCredit {
+		creditNote = strconv.FormatFloat(res.Credit, 'f', 2, 64)
+	}
+	log.Printf("panel: model test acct=%s uid=%s auto=%v model=%s ok=%v limited=%v credit=%s tps=%.1f %s",
+		st.Nickname, req.UID, auto, req.Model, res.OK, res.Limited, creditNote, res.TPS, res.Elapsed.Round(time.Millisecond))
 	writeJSON(w, http.StatusOK, resp)
 }
 
