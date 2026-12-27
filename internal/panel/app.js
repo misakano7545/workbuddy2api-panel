@@ -2277,8 +2277,15 @@ $('mdBody').addEventListener('click', async ev => {
   const btn = ev.target.closest('button[data-test-id]');
   if (!btn) return;
   const id = btn.dataset.testId;
-  const cell = btn.closest('td.vis');
-  if (!cell || cell.querySelector('[data-test-pick]')) return;
+  // 「测」的选择浮层挂在 body 上（fixed 贴着按钮），不再塞进 td.vis：模型表 10 列在窄
+  // 视口会横向滚动，内联展开的选择框被挤出视口 → 用户点了像「没反应」。
+  // 同一时间只开一个；再点同一个模型的「测」= 收起。
+  const prevBox = document.querySelector('[data-test-pick]');
+  if (prevBox) {
+    const same = prevBox.getAttribute('data-test-pick') === id;
+    prevBox.remove();
+    if (same) return;
+  }
   let list = lastAccountsList || [];
   if (!list.length) {
     try { const o = await api('overview'); list = Array.isArray(o.accounts) ? o.accounts : []; }
@@ -2289,12 +2296,33 @@ $('mdBody').addEventListener('click', async ev => {
     esc(remarkText(s.uid, s.nickname || String(s.uid).slice(0, 8))) +
     '（' + (s.realm === 'global' ? '国际版' : '国内版') + (s.disabled ? '·停用' : '') + '）</option>').join('');
   const box = document.createElement('div');
-  box.setAttribute('data-test-pick', '1');
-  box.style.marginTop = '4px';
+  box.setAttribute('data-test-pick', id);
+  box.style.cssText = 'position:fixed;z-index:120;display:flex;flex-wrap:wrap;gap:6px;align-items:center;' +
+    'padding:8px;border-radius:8px;border:.5px solid var(--line);background:var(--bg-2,#1e1e1f);' +
+    'box-shadow:0 8px 24px rgba(0,0,0,.35);max-width:260px';
   box.innerHTML = '<select style="max-width:150px">' + opts + '</select> ' +
     '<button class="xs primary" type="button" data-go="1">发</button> ' +
     '<button class="xs ghost" type="button" data-cancel="1">取消</button>';
-  cell.insertBefore(box, btn);
+  document.body.appendChild(box);
+  // 贴着按钮：默认挂在右下方（右对齐按钮右缘），超视口就翻到上方/贴边。
+  {
+    const rc = btn.getBoundingClientRect();
+    const bw = box.offsetWidth, bh = box.offsetHeight;
+    const vw = (typeof window !== 'undefined' && window.innerWidth) || 1024;
+    const vh = (typeof window !== 'undefined' && window.innerHeight) || 768;
+    const left = Math.min(Math.max(8, rc.right - bw), Math.max(8, vw - bw - 8));
+    let top = rc.bottom + 6;
+    if (top + bh > vh - 8) top = Math.max(8, rc.top - bh - 6);
+    box.style.left = left + 'px';
+    box.style.top = top + 'px';
+  }
+  // 点浮层以外的地方收起（捕获阶段；延后一帧注册，避免本次点击自关）。
+  const closeBox = e2 => {
+    if (box.contains(e2.target)) return;
+    box.remove();
+    document.removeEventListener('pointerdown', closeBox, true);
+  };
+  setTimeout(() => document.addEventListener('pointerdown', closeBox, true), 0);
   const sel = box.querySelector('select');
   box.querySelector('[data-cancel]').addEventListener('click', () => box.remove());
   const go = box.querySelector('[data-go]');
