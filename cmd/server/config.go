@@ -354,6 +354,10 @@ type Config struct {
 		// 长会话把 tools 定义排在几百条 messages 之后，256 KB 常在中途截断，
 		// 排障时看不到工具声明（issue #44 的反馈）。0 = 用默认值。
 		DumpMaxBytes int `json:"dump_max_bytes"`
+		// AuthDiagDir 认证诊断抓取目录（401/session_dead/refresh 现场，见
+		// internal/upstream/authdiag.go）。空 = 默认 <数据目录>/auth-diag；
+		// "off"/"false" = 关闭。只写 token 指纹与响应头/体，不写 token 明文。
+		AuthDiagDir string `json:"auth_diag_dir"`
 		// RestrictionHoldSeconds 11140 风控连坐的全池暂停时长（秒），缺省 1800。
 		// 上游把「账号存在异常行为」判在设备/出口上：一个请求顺着换号打下去会把
 		// 一串账号送进风控。命中 11140 网关一律就地停手（不换号）；同一 15 分钟窗
@@ -1376,6 +1380,9 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("WB2A_DUMP_UPSTREAM"); v != "" {
 		c.Upstream.DumpDir = v
+	}
+	if v := os.Getenv("WB2A_AUTH_DIAG_DIR"); v != "" {
+		c.Upstream.AuthDiagDir = v
 	}
 	if v := os.Getenv("WB2A_PASSTHROUGH_IP"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {

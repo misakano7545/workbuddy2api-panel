@@ -348,6 +348,20 @@ func main() {
 	up.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
 	up.DumpDir = cfg.Upstream.DumpDir
 	up.DumpRequestMax = cfg.Upstream.DumpMaxBytes
+	// 认证诊断自动抓取（401/session_dead/refresh 现场）：默认与 state 同目录的
+	// auth-diag/；upstream.auth_diag_dir 可改路径（"off"/"false" 关闭）。
+	if d := strings.TrimSpace(cfg.Upstream.AuthDiagDir); d == "off" || strings.EqualFold(d, "false") {
+		up.AuthDiagDir = ""
+	} else if d != "" {
+		up.AuthDiagDir = d
+	} else {
+		up.AuthDiagDir = stateSibling(cfg.StateFile, "auth-diag")
+	}
+	if up.AuthDiagDir != "" {
+		log.Printf("[authdiag] 认证诊断自动抓取已启用：%s（401/session_dead/refresh，保留 7 天）", up.AuthDiagDir)
+	} else {
+		log.Printf("[authdiag] 认证诊断自动抓取已关闭")
+	}
 	up.PassthroughIP = cfg.Upstream.PassthroughIP
 	// global realm 路由（config global 段）：上游侧开关（第一道闸）+ base 覆盖；
 	// auth 侧开关（auth.SetGlobalEnabled）是第二道闸，两者同 config global.enabled。
