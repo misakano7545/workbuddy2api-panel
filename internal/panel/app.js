@@ -7450,28 +7450,36 @@ function renderBalanceChart(series) {
       '<span class="lg-name" title="' + esc(remarkText(s.uid, nm)) + '">' + remarkName(s.uid, esc(nm)) + '</span>';
   }).join(' ');
 }
-/* ── 「每日变化」GitHub contribution 日历 ─────────────────────────
-   用户口径（20261227）：不是「账号×日期」矩阵，而是
-     - 每格 = 一天，颜色 = 当天全体账号合计净变化（绿=净增 / 红=净减）；
-     - 悬停/点格子出当天分账号明细（浮层卡片 + 下方读数条）；
-     - 列=周（ISO 周一对齐），行=周一到周日 7 行，顶部按月份标月。
-   颜色归一化同前：scale=P90(|total|)（非零天≥8 用 P90，否则 max）；
-   ratio=sqrt(|total|/scale) 压到 color-mix 透明度；total=0 中性空心；
-   |total|>scale 加角标；当天任一账号 full===false → 整格斜纹。 */
+/* ── 「每日变化」日 K 线（蜡烛图）─────────────────────────────────
+   用户口径（20261227 二次调整）：每天一根蜡烛，看全体账号合计积分水位的日内
+   开/高/低/收；悬停/点蜡烛看当天各账号明细（浮层卡片 + 下方读数条）。
+
+   OHLC 聚合（见 bhDailyAgg）：
+     open = Σ first、close = Σ last、high = Σ max、low = Σ min（只累加当天有
+     daily 记录的账号）。⚠️ high/low 是各账号日内极值之和（上下包络，不是同一
+     时刻的合计水位）；change = close - open（= Σ change）；consumed/gained 同口径。
+
+   颜色：收>开 绿 var(--ok)、收<开 红 var(--bad)、收==开 中性细横线 var(--ink-3)。
+   不完整日（任一有记录账号 full=false）：低透明度 + 斜纹。无原生 <title>，
+   每根蜡烛带 aria-label；悬停显示最近蜡烛 + 竖向准线 + .bh-daytip 浮层；点击
+   钉住（host._bhPin 跨重渲染保留），再点同蜡烛/空白取消。 */
 
 /* bhDailyAgg 按 day 聚合所有账号：返回按日期升序的
-   {day, total, full, parts:[{uid,name,value,full,dead,current}]}。
-   - total = 当天有数据账号的 change 之和；
-   - full = 当天所有有记录账号均 full!==false（无记录账号不算不完整）；
-   - parts 始终包含全部 series（保持传入顺序），当天无记录的账号 value=null，
-     这样 tip 能按账号逐行显示 —；当天所有账号都没记录时该 day 不在聚合里。 */
+   {day, open, high, low, close, change, consumed, gained, full,
+    parts:[{uid,name,value,full,dead,current}]}。
+   - open/close/high/low = 当天有记录账号的 first/last/max/min 之和；
+   - change = close - open；full = 当天所有有记录账号 full!==false；
+   - parts 始终包含全部 series（保持传入顺序），当天无记录账号 value=null，
+     这样 tip 能逐账号显示 —；当天所有账号都没记录时该 day 不在聚合里。 */
 function bhDailyAgg(series) {
   series = series || [];
   const daySet = new Set();
   series.forEach(s => (s.daily || []).forEach(d => { if (d && d.day) daySet.add(d.day); }));
   const days = [...daySet].sort();
-  const partsByDay = new Map();
-  days.forEach(day => partsByDay.set(day, []));
+  const accByDay = new Map();
+  days.forEach(day => accByDay.set(day, {
+    open: 0, high: 0, low: 0, close: 0, consumed: 0, gained: 0, full: true, parts: [],
+  }));
   series.forEach(s => {
     const dm = new Map();
     (s.daily || []).forEach(d => { if (d && d.day) dm.set(d.day, d); });
@@ -7479,14 +7487,24 @@ function bhDailyAgg(series) {
     const name = s.name || String(s.uid || '').slice(0, 8);
     const current = s.current == null ? null : Number(s.current);
     days.forEach(day => {
+      const a = accByDay.get(day);
       const rec = dm.get(day);
       if (rec) {
-        partsByDay.get(day).push({
-          uid: s.uid, name: name, value: Number(rec.change) || 0,
-          full: rec.full !== false, dead: dead, current: current,
+        const value = Number(rec.change) || 0;
+        const partFull = rec.full !== false;
+        a.parts.push({
+          uid: s.uid, name: name, value: value,
+          full: partFull, dead: dead, current: current,
         });
+        a.open += Number(rec.first) || 0;
+        a.high += Number(rec.max) || 0;
+        a.low += Number(rec.min) || 0;
+        a.close += Number(rec.last) || 0;
+        a.consumed += Number(rec.consumed) || 0;
+        a.gained += Number(rec.gained) || 0;
+        if (!partFull) a.full = false;
       } else {
-        partsByDay.get(day).push({
+        a.parts.push({
           uid: s.uid, name: name, value: null,
           full: true, dead: dead, current: current,
         });
@@ -7494,48 +7512,56 @@ function bhDailyAgg(series) {
     });
   });
   return days.map(day => {
-    const parts = partsByDay.get(day);
-    let total = 0, full = true;
-    parts.forEach(p => {
-      if (p.value !== null) total += p.value;
-      if (!p.full) full = false;
-    });
-    return { day: day, total: total, full: full, parts: parts };
+    const a = accByDay.get(day);
+    return {
+      day: day,
+      open: a.open, high: a.high, low: a.low, close: a.close,
+      change: a.close - a.open,
+      consumed: a.consumed, gained: a.gained,
+      full: a.full, parts: a.parts,
+    };
   });
 }
 
-/* 日期 / 星期工具：统一走 UTC 计算日历日，避免本地时区 DST 让加减一天漂移。 */
-function bhCalParse(day) {
+/* 日期工具：统一走 UTC 计算日历日，避免本地时区 DST 让加减一天漂移。 */
+function bhDayParse(day) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day == null ? '' : day));
   if (!m) return null;
   return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
 }
-function bhCalFmt(ts) {
+function bhDayFmt(ts) {
   const d = new Date(ts);
   return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' +
     String(d.getUTCDate()).padStart(2, '0');
 }
-/* bhCalDow 返回周一=0 … 周日=6（ISO 周对齐用）。 */
-function bhCalDow(ts) { return (new Date(ts).getUTCDay() + 6) % 7; }
 
 /* bhDailyDayLabel 把 YYYY-MM-DD 转成「MM-DD 周X」（tip/读数条共用）。 */
 function bhDailyDayLabel(day) {
-  const ts = bhCalParse(day);
+  const ts = bhDayParse(day);
   if (ts === null) return String(day == null ? '' : day);
   const dow = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(ts).getUTCDay()];
-  return bhCalFmt(ts).slice(5) + ' ' + dow;
+  return bhDayFmt(ts).slice(5) + ' ' + dow;
 }
 function bhDailySigned(v) { return (v > 0 ? '+' : '') + fmtNum(v); }
 
-/* bhDailyTipHtml 生成当天明细浮层（纯函数）：头=日期+合计(+超色标/不完整)，
-   下面每个账号一行（色点 + 名称 + 当日变化；无数据显示 —；有 current 时附小字）。 */
+/* bhDailyTipHtml 生成当天分账号明细浮层（纯函数）：
+   标题=日期 + 合计净变化（±号，不完整提示）；一行开高低收；可附消耗/到账；
+   每账号一行：色点 + 名称(+·已失效) + 当日 change（无数据 —）+ 当前余额小字。 */
 function bhDailyTipHtml(e) {
   if (!e) return '';
-  let head = '<div class="tt-time">' + esc(bhDailyDayLabel(e.day)) + ' · 合计 ' +
-    esc(bhDailySigned(Number(e.total) || 0));
-  if (e.clipped) head += ' · 超出色标';
+  let head = '<div class="tt-time">' + esc(bhDailyDayLabel(e.day)) + ' · 合计净变化 ' +
+    esc(bhDailySigned(Number(e.change) || 0));
   if (!e.full) head += ' · ⚠ 采样不完整';
   head += '</div>';
+  let ohlc = '<div class="tt-ohlc">开 ' + esc(fmtNum(e.open)) +
+    ' · 高 ' + esc(fmtNum(e.high)) +
+    ' · 低 ' + esc(fmtNum(e.low)) +
+    ' · 收 ' + esc(fmtNum(e.close)) + '</div>';
+  const hasFlow = (Number(e.consumed) || 0) !== 0 || (Number(e.gained) || 0) !== 0;
+  if (hasFlow) {
+    ohlc += '<div class="tt-sub">消耗 ' + esc(fmtNum(e.consumed)) +
+      ' · 到账 ' + esc(fmtNum(e.gained)) + '</div>';
+  }
   let liveIdx = 0;
   let rows = '';
   (e.parts || []).forEach(p => {
@@ -7552,24 +7578,27 @@ function bhDailyTipHtml(e) {
       '<span class="tt-label' + (p.dead ? ' is-dead' : '') + '">' + esc(showName) + '</span>' +
       '<span class="tt-val">' + esc(valTxt) + cur + '</span></div>';
   });
-  return head + rows;
+  return head + ohlc + rows;
 }
 
-function bhDailyHintText() { return '鼠标移到格子上查看当天各账号明细 · 点格子钉住'; }
+function bhDailyHintText() { return '鼠标移到蜡烛上查看当天各账号明细 · 点蜡烛钉住'; }
 
-/* bhDailyFocusSummary 下方读数条（钉住态）的日期摘要。 */
+/* bhDailyFocusSummary 钉住时下方读数条摘要。 */
 function bhDailyFocusSummary(e) {
   if (!e) return bhDailyHintText();
-  let txt = bhDailyDayLabel(e.day) + ' · 合计 ' + bhDailySigned(Number(e.total) || 0);
-  if (e.clipped) txt += ' · 超出色标';
+  let txt = bhDailyDayLabel(e.day) + ' · 收 ' + fmtNum(e.close) +
+    ' · 净变化 ' + bhDailySigned(Number(e.change) || 0);
   if (!e.full) txt += ' · 采样不完整';
   return txt;
 }
 
-/* bhDailyAria 日历格 aria-label：日期/合计/状态 + 各账号当日明细。 */
+/* bhDailyAria 蜡烛 aria-label：日期、OHLC、净变化、是否不完整 + 各账号明细。 */
 function bhDailyAria(e) {
   if (!e) return '';
-  let txt = bhDailyFocusSummary(e);
+  let txt = bhDailyDayLabel(e.day) + ' 开 ' + fmtNum(e.open) + ' 高 ' + fmtNum(e.high) +
+    ' 低 ' + fmtNum(e.low) + ' 收 ' + fmtNum(e.close) +
+    ' 净变化 ' + bhDailySigned(Number(e.change) || 0);
+  if (!e.full) txt += ' 采样不完整';
   (e.parts || []).forEach(p => {
     const nm = remarkText(p.uid, p.name || String(p.uid || '').slice(0, 8)) + (p.dead ? '·已失效' : '');
     const val = (p.value === null || p.value === undefined) ? '—' : bhDailySigned(Number(p.value) || 0);
@@ -7578,24 +7607,32 @@ function bhDailyAria(e) {
   return txt;
 }
 
-function bhCalTarget(el, host) {
-  while (el && el !== host) {
-    if (el.getAttribute && el.getAttribute('data-cal-day')) return el;
-    el = el.parentNode;
-  }
-  return null;
-}
-function bhCalSetFocus(focus, text, pinned) {
+function bhDailySetFocus(focus, text, pinned) {
   if (!focus) return;
   focus.textContent = text;
   if (focus.classList) {
     if (pinned) focus.classList.add('is-pinned'); else focus.classList.remove('is-pinned');
   }
 }
+function bhKTarget(el, host) {
+  while (el && el !== host) {
+    if (el.getAttribute && el.getAttribute('data-bh-k-day')) return el;
+    el = el.parentNode;
+  }
+  return null;
+}
+function bhKNearestX(xs, mx) {
+  let best = -1, bestD = Infinity;
+  for (let i = 0; i < xs.length; i++) {
+    const d = Math.abs(xs[i] - mx);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
 
-/* renderDailyBars 画「每日变化」日历热力图（GitHub contribution 风格）。
-   列=周（周一对齐）、行=周一到周日；每格一天，颜色=全体账号合计净变化；
-   悬停出当天分账号明细浮层，点格子钉住（mouseleave 后仍显示）；再点同格/空白取消。 */
+/* renderDailyBars 画「每日变化」单序列日 K 线 SVG（全宽，measureWidth 自适应）。
+   x = min..max 的连续日期序号（无数据日留空位、不画蜡烛）；y = min(low)..max(high)
+   留 6% 余量（不做 P90 裁剪，影线要真实）。悬停最近蜡烛 + 准线 + 浮层；点击钉住。 */
 function renderDailyBars(series) {
   const host = $('bhDaily');
   if (!host) return;
@@ -7606,163 +7643,184 @@ function renderDailyBars(series) {
     const lg0 = $('bhDailyLegend');
     if (lg0) lg0.innerHTML = '';
     host._bhPin = null;
-    bhCalSetFocus($('bhDailyFocus'), bhDailyHintText(), false);
+    bhDailySetFocus($('bhDailyFocus'), bhDailyHintText(), false);
     host.onmousemove = null;
     host.onmouseleave = null;
     host.onclick = null;
     return;
   }
-
-  // 色标：非零天 >=8 取 P90(|total|)，不足 8 天用 max。
-  const nzAbs = [];
-  agg.forEach(e => {
-    if (Number.isFinite(e.total) && e.total !== 0) nzAbs.push(Math.abs(e.total));
-  });
-  nzAbs.sort((a, b) => a - b);
-  let scale = 0;
-  if (nzAbs.length) {
-    scale = nzAbs.length >= 8
-      ? nzAbs[Math.min(nzAbs.length - 1, Math.floor((nzAbs.length - 1) * 0.9))]
-      : nzAbs[nzAbs.length - 1];
-  }
   const byDay = {};
-  agg.forEach(e => {
-    e.clipped = scale > 0 && Math.abs(e.total) > scale;
-    byDay[e.day] = e;
-  });
-
   const validTs = [];
-  agg.forEach(e => { const ts = bhCalParse(e.day); if (ts !== null) validTs.push(ts); });
+  agg.forEach(e => {
+    byDay[e.day] = e;
+    const ts = bhDayParse(e.day);
+    if (ts !== null) validTs.push(ts);
+  });
   if (!validTs.length) {
     host.innerHTML = '<div class="us-empty">暂无按日数据（需跨过零点后才出现第一天）。</div>';
     const lgBad = $('bhDailyLegend');
     if (lgBad) lgBad.innerHTML = '';
     host._bhPin = null;
-    bhCalSetFocus($('bhDailyFocus'), bhDailyHintText(), false);
+    bhDailySetFocus($('bhDailyFocus'), bhDailyHintText(), false);
     return;
   }
   let minTs = Infinity, maxTs = -Infinity;
   validTs.forEach(ts => { if (ts < minTs) minTs = ts; if (ts > maxTs) maxTs = ts; });
   const DAY = 86400000;
-  const startTs = minTs - bhCalDow(minTs) * DAY;
-  const endTs = maxTs + (6 - bhCalDow(maxTs)) * DAY;
-  const totalDays = Math.round((endTs - startTs) / DAY) + 1;
-  const nWeeks = totalDays / 7;
+  const totalDays = Math.round((maxTs - minTs) / DAY) + 1;
 
-  // 月份标签：在进入新月份的第一周列顶标「N月」；同列已有标签时保留先到者。
-  const monthLabels = {};
-  let lastMonth = '';
-  for (let ts = startTs; ts <= endTs; ts += DAY) {
-    if (ts < minTs || ts > maxTs) continue;
-    const m = new Date(ts).getUTCMonth() + 1;
-    if (m !== lastMonth) {
-      const wk = Math.floor((ts - startTs) / DAY / 7);
-      if (!monthLabels[wk]) monthLabels[wk] = m + '月';
-      lastMonth = m;
-    }
+  // y 轴范围 = min(low)..max(high) 留 6% 余量；单值/水平时给最小跨度避免除零。
+  let lo = Infinity, hi = -Infinity;
+  agg.forEach(e => {
+    if (e.low < lo) lo = e.low;
+    if (e.high > hi) hi = e.high;
+    if (e.open < lo) lo = e.open;
+    if (e.open > hi) hi = e.open;
+    if (e.close < lo) lo = e.close;
+    if (e.close > hi) hi = e.close;
+  });
+  if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 1; }
+  const baseSpan = hi > lo ? hi - lo : Math.max(1, Math.abs(hi) * 0.01);
+  const pad = baseSpan * 0.06;
+  lo -= pad;
+  hi += pad;
+
+  const W = measureWidth(host), H = 200, PL = 56, PR = 14, PT = 16, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const slot = iw / Math.max(1, totalDays);
+  const bw = Math.min(14, Math.max(3, slot * 0.62));
+  const Y = v => PT + ih - ih * ((v - lo) / (hi - lo));
+  const xOfIdx = idx => PL + slot * (idx + 0.5);
+
+  let out = '<svg class="bh-daily-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+  out += '<defs><pattern id="bhKPartial" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+    '<line x1="0" y1="0" x2="0" y2="4" style="stroke:var(--ink);stroke-width:1" opacity=".6"/></pattern></defs>';
+
+  // y 轴网格 + 刻度（5 档）
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4;
+    const y = Y(v);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+      '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+      '" text-anchor="end">' + esc(fmtNum(Math.round(v))) + '</text>';
   }
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) +
+    '" y2="' + (PT + ih) + '"/>';
 
-  // 自适应格宽：clamp 12~20px；窄容器/周数多 → 横向滚动（.bh-cal-scroll overflow-x:auto）。
-  const LABEL_W = 22, GAP = 3;
-  const rawCell = Math.floor((measureWidth(host) - LABEL_W - nWeeks * GAP) / nWeeks);
-  const cellPx = Math.max(12, Math.min(20, Number.isFinite(rawCell) ? rawCell : 16));
-
-  let out = '<div class="bh-cal-scroll"><div class="bh-cal" role="grid" aria-rowcount="7" aria-colcount="' + nWeeks +
-    '" data-weeks="' + nWeeks + '" data-rows="7" style="grid-template-columns:' + LABEL_W +
-    'px repeat(' + nWeeks + ',' + cellPx + 'px);grid-template-rows:14px repeat(7,' + cellPx +
-    'px);gap:' + GAP + 'px">';
-  Object.keys(monthLabels).forEach(wk => {
-    out += '<div class="bh-cal-month" style="grid-row:1;grid-column:' + (Number(wk) + 2) + '">' +
-      esc(monthLabels[wk]) + '</div>';
-  });
-  [['一', 0], ['三', 2], ['五', 4]].forEach(it => {
-    out += '<div class="bh-cal-dow" aria-hidden="true" style="grid-row:' + (it[1] + 2) +
-      ';grid-column:1">' + it[0] + '</div>';
-  });
-
-  for (let idx = 0; idx < totalDays; idx++) {
-    const ts = startTs + idx * DAY;
-    const wk = Math.floor(idx / 7);
-    const row = idx % 7;
-    const rowGrid = row + 2, colGrid = wk + 2;
-    if (ts < minTs || ts > maxTs) {
-      out += '<div class="bh-cal-pad" aria-hidden="true" style="grid-row:' + rowGrid +
-        ';grid-column:' + colGrid + '"></div>';
-      continue;
-    }
-    const day = bhCalFmt(ts);
-    const e = byDay[day];
-    if (!e) {
-      out += '<div class="bh-cal-blank is-void" data-cal-blank="' + esc(day) + '" role="gridcell" aria-label="' +
-        esc(day + ' 无采样') + '" style="grid-row:' + rowGrid + ';grid-column:' + colGrid + '"></div>';
-      continue;
-    }
-    const v = e.total;
-    const abs = Math.abs(v);
-    const ratio = scale > 0 ? Math.min(1, Math.sqrt(abs / scale)) : 0;
-    let cls = 'bh-cal-cell';
-    if (v > 0) cls += ' is-pos';
-    else if (v < 0) cls += ' is-neg';
-    else cls += ' is-zero';
+  const xs = [], xsDays = [], dayPos = {};
+  agg.forEach(e => {
+    const ts = bhDayParse(e.day);
+    if (ts === null) return;
+    const idx = Math.round((ts - minTs) / DAY);
+    const cx = xOfIdx(idx);
+    const color = e.close > e.open ? 'var(--ok)' : (e.close < e.open ? 'var(--bad)' : 'var(--ink-3)');
+    const yHigh = Y(e.high), yLow = Y(e.low), yOpen = Y(e.open), yClose = Y(e.close);
+    xs.push(cx);
+    xsDays.push(e.day);
+    dayPos[e.day] = { x: cx, y: yHigh };
+    let cls = 'bh-k-candle';
+    if (e.close > e.open) cls += ' is-up';
+    else if (e.close < e.open) cls += ' is-down';
+    else cls += ' is-doji';
     if (!e.full) cls += ' is-partial';
-    if (e.clipped) cls += ' is-clipped';
-    const pct = Math.round(12 + 88 * ratio);
-    const bg = v === 0 ? '' :
-      'background:color-mix(in srgb, var(--' + (v > 0 ? 'ok' : 'bad') + ') ' + pct + '%, transparent);';
-    out += '<button type="button" class="' + cls + '" data-cal-day="' + esc(day) + '"' +
-      ' data-total="' + esc(v) + '" data-full="' + (e.full ? '1' : '0') +
-      '" data-clipped="' + (e.clipped ? '1' : '0') + '" role="gridcell" aria-label="' +
-      esc(bhDailyAria(e)) + '" style="grid-row:' + rowGrid + ';grid-column:' + colGrid + ';' + bg + '"></button>';
+    out += '<g class="' + cls + '" data-bh-k-day="' + esc(e.day) + '" role="img" aria-label="' +
+      esc(bhDailyAria(e)) + '">';
+    out += '<rect class="bh-k-hit" x="' + (cx - slot / 2).toFixed(2) + '" y="' + PT +
+      '" width="' + slot.toFixed(2) + '" height="' + ih + '"/>';
+    out += '<line class="bh-k-wick" x1="' + cx.toFixed(1) + '" y1="' + yHigh.toFixed(1) +
+      '" x2="' + cx.toFixed(1) + '" y2="' + yLow.toFixed(1) + '" stroke="' + color + '" stroke-width="1"/>';
+    if (e.close !== e.open) {
+      const yTop = Math.min(yOpen, yClose);
+      const bodyH = Math.max(1, Math.abs(yOpen - yClose));
+      out += '<rect class="bh-k-body" x="' + (cx - bw / 2).toFixed(2) + '" y="' + yTop.toFixed(2) +
+        '" width="' + bw.toFixed(2) + '" height="' + bodyH.toFixed(2) + '" fill="' + color + '" rx="0.6"/>';
+    } else {
+      out += '<line class="bh-k-body bh-k-doji" x1="' + (cx - bw / 2).toFixed(2) + '" x2="' +
+        (cx + bw / 2).toFixed(2) + '" y1="' + yClose.toFixed(1) + '" y2="' + yClose.toFixed(1) +
+        '" stroke="var(--ink-3)" stroke-width="1.2"/>';
+    }
+    if (!e.full) {
+      const sy = Math.min(yHigh, yLow);
+      const sh = Math.max(1, Math.abs(yLow - yHigh));
+      out += '<rect class="bh-k-stripe" x="' + (cx - bw / 2).toFixed(2) + '" y="' + sy.toFixed(2) +
+        '" width="' + bw.toFixed(2) + '" height="' + sh.toFixed(2) + '" fill="url(#bhKPartial)"/>';
+    }
+    out += '</g>';
+  });
+
+  // x 轴稀疏日期标签（MM-DD）
+  const every = Math.max(1,
+    Math.ceil(totalDays / Math.max(2, Math.min(10, Math.ceil(totalDays / 3) + 1))));
+  for (let idx = 0; idx < totalDays; idx++) {
+    if (idx % every !== 0) continue;
+    const day = bhDayFmt(minTs + idx * DAY);
+    const cx = xOfIdx(idx);
+    const anchor = cx < PL + 16 ? 'start' : (cx > W - PR - 16 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + cx.toFixed(1) + '" y="' + (H - 10) +
+      '" text-anchor="' + anchor + '">' + esc(day.slice(5)) + '</text>';
   }
-  out += '</div></div><div class="chart-tooltip bh-daytip" role="tooltip"></div>';
+  out += '<line class="bh-k-cross" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+    '" visibility="hidden"/>';
+  out += '</svg><div class="chart-tooltip bh-daytip" role="tooltip"></div>';
   host.innerHTML = out;
 
   const lg = $('bhDailyLegend');
   if (lg) lg.innerHTML =
-    '<span class="bh-cal-scale">' +
-      '<span class="bh-cal-scaletxt">−' + esc(fmtNum(scale)) + ' / 0 / +' + esc(fmtNum(scale)) + '</span>' +
-      '<i class="bh-cal-scalebar" aria-hidden="true"></i>' +
-    '</span>' +
-    '<span class="lg-key"><i class="bh-cal-sw is-partial"></i>斜纹=采样不完整</span>' +
-    '<span class="lg-key"><i class="bh-cal-sw is-zero"></i>空心=合计 0</span>' +
-    '<span class="lg-key"><i class="bh-cal-sw is-void"></i>空白=无采样</span>';
+    '<span class="lg-key"><i class="sw" style="background:var(--ok)"></i>绿=收>开</span>' +
+    '<span class="lg-key"><i class="sw" style="background:var(--bad)"></i>红=收<开</span>' +
+    '<span class="lg-key"><i class="sw bh-k-lg-wick" aria-hidden="true"></i>— 影线=日内高低</span>' +
+    '<span class="lg-key"><i class="sw bh-k-lg-partial" aria-hidden="true"></i>斜纹=采样不完整</span>';
 
   const focus = $('bhDailyFocus');
+  const svg = host.querySelector ? host.querySelector('svg') : null;
   const tip = host.querySelector ? host.querySelector('.bh-daytip') : null;
+  const cross = host.querySelector ? host.querySelector('.bh-k-cross') : null;
   if (host._bhPin && !byDay[host._bhPin]) host._bhPin = null;
-  let pinnedEl = null;
-  if (host._bhPin && host.querySelector) {
-    try { pinnedEl = host.querySelector('button[data-cal-day="' + host._bhPin + '"]'); }
-    catch (e) { pinnedEl = null; }
+  function findCandle(day) {
+    if (!host.querySelector || !day) return null;
+    try { return host.querySelector('.bh-k-candle[data-bh-k-day="' + day + '"]'); }
+    catch (e) { return null; }
   }
+  let pinnedEl = null;
+  if (host._bhPin) pinnedEl = findCandle(host._bhPin);
   let hoverEl = null;
-  function setHover(cell) {
+  function setHover(day) {
     if (hoverEl && hoverEl.classList) hoverEl.classList.remove('is-hover');
-    hoverEl = cell || null;
+    hoverEl = day ? findCandle(day) : null;
     if (hoverEl && hoverEl.classList) hoverEl.classList.add('is-hover');
   }
-  function showTip(day, cell) {
-    const e = byDay[day];
-    if (!tip || !e) return;
+  function setCross(x) {
+    if (!cross || !cross.setAttribute) return;
+    if (x == null) { cross.setAttribute('visibility', 'hidden'); return; }
+    cross.setAttribute('x1', x.toFixed(1));
+    cross.setAttribute('x2', x.toFixed(1));
+    cross.setAttribute('visibility', 'visible');
+  }
+  function showTip(day) {
+    const e = byDay[day], pos = dayPos[day];
+    if (!tip || !e || !pos) return;
     tip.innerHTML = bhDailyTipHtml(e);
     if (tip.classList) tip.classList.add('show');
-    if (tip.style && host.getBoundingClientRect && cell && cell.getBoundingClientRect) {
+    const r = svg && svg.getBoundingClientRect ? svg.getBoundingClientRect()
+      : (host.getBoundingClientRect ? host.getBoundingClientRect() : null);
+    if (tip.style && r && host.getBoundingClientRect) {
       const hr = host.getBoundingClientRect();
-      const cr = cell.getBoundingClientRect();
-      let left = cr.left - hr.left + cr.width / 2;
+      let left = (r.left - hr.left) + (pos.x / W) * r.width;
       const w = hr.width || 0;
       if (w > 0) {
-        const pad = Math.min(80, w / 2);
-        left = Math.max(pad, Math.min(w - pad, left));
+        const clampPad = Math.min(80, w / 2);
+        left = Math.max(clampPad, Math.min(w - clampPad, left));
       }
+      const top = (r.top - hr.top) + (pos.y / H) * r.height;
       tip.style.left = left + 'px';
-      tip.style.top = (cr.top - hr.top) + 'px';
+      tip.style.top = top + 'px';
     }
   }
   function hideTip() { if (tip && tip.classList) tip.classList.remove('show'); }
   function syncFocus() {
     const e = host._bhPin ? byDay[host._bhPin] : null;
-    bhCalSetFocus(focus, e ? bhDailyFocusSummary(e) : bhDailyHintText(), !!host._bhPin);
+    bhDailySetFocus(focus, e ? bhDailyFocusSummary(e) : bhDailyHintText(), !!host._bhPin);
   }
   function syncPinClass(cell) {
     if (pinnedEl && pinnedEl !== cell && pinnedEl.classList) pinnedEl.classList.remove('is-pinned');
@@ -7772,26 +7830,30 @@ function renderDailyBars(series) {
   syncFocus();
   if (host._bhPin && pinnedEl) {
     syncPinClass(pinnedEl);
-    showTip(host._bhPin, pinnedEl);
+    showTip(host._bhPin);
   }
   // 属性赋值（非 addEventListener）：innerHTML 重渲染后天然去重。
   host.onmousemove = function (ev) {
-    const cell = bhCalTarget(ev && ev.target, host);
-    if (!cell) {
-      setHover(null);
-      if (host._bhPin && pinnedEl) showTip(host._bhPin, pinnedEl); else hideTip();
-      return;
-    }
-    setHover(cell);
-    showTip(cell.getAttribute('data-cal-day'), cell);
+    const r = svg && svg.getBoundingClientRect ? svg.getBoundingClientRect()
+      : (host.getBoundingClientRect ? host.getBoundingClientRect() : null);
+    if (!r || !r.width) return;
+    const mx = ((ev && ev.clientX != null ? ev.clientX : 0) - r.left) / r.width * W;
+    const idx = bhKNearestX(xs, mx);
+    if (idx < 0) return;
+    const day = xsDays[idx];
+    setHover(day);
+    setCross(xs[idx]);
+    showTip(day);
   };
   host.onmouseleave = function () {
     setHover(null);
-    if (host._bhPin && pinnedEl) showTip(host._bhPin, pinnedEl); else hideTip();
+    setCross(null);
+    if (host._bhPin && byDay[host._bhPin]) showTip(host._bhPin);
+    else hideTip();
   };
   host.onclick = function (ev) {
-    const cell = bhCalTarget(ev && ev.target, host);
-    if (!cell) {
+    const g = bhKTarget(ev && ev.target, host);
+    if (!g) {
       if (host._bhPin) {
         host._bhPin = null;
         syncPinClass(null);
@@ -7800,7 +7862,8 @@ function renderDailyBars(series) {
       }
       return;
     }
-    const day = cell.getAttribute('data-cal-day');
+    const day = g.getAttribute('data-bh-k-day');
+    if (!day || !byDay[day]) return;
     if (host._bhPin === day) {
       host._bhPin = null;
       syncPinClass(null);
@@ -7808,9 +7871,9 @@ function renderDailyBars(series) {
       hideTip();
     } else {
       host._bhPin = day;
-      syncPinClass(cell);
+      syncPinClass(g);
       syncFocus();
-      showTip(day, cell);
+      showTip(day);
     }
   };
 }
