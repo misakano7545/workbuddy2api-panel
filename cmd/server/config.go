@@ -341,12 +341,19 @@ type Config struct {
 		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。
 		ClientName string `json:"client_name"`
 		// DeviceToken 设备风控 Token（X-Device-Token 头）静态全局兜底；空 = 不注入。
-		// 解析优先级：按号推送 > device_token_file > 全局推送 > 账号凭证 > 本项（见 internal/upstream/device_token.go）。
+		// 解析优先级：按号推送 > device_token_file > 全局推送（含内置供给器）> 账号凭证 > 本项（见 internal/upstream/device_token.go）。
 		DeviceToken string `json:"device_token"`
 		// DeviceTokenFile device token 文件或按号目录路径（5 秒热读缓存；目录模式按 <dir>/<uid>.txt，缺号不回退）。
 		DeviceTokenFile string `json:"device_token_file"`
 		// DeviceTokenIntl 国际版是否也发 X-Device-Token（默认 false：只发 CN，避免多号共用设备令牌被关联）。
 		DeviceTokenIntl bool `json:"device_token_intl"`
+		// DeviceTokenSDKDir 非空 = 启用内置供给器：由本进程周期拉起本机 WorkBuddy 桌面端
+		// 自带的 native/turing-sdk 目录生成真实令牌（4 分钟刷新，失败 1 分钟重试），写入
+		// 内存全局推送槽位。本仓不下载、不分发 SDK / Node / Wine，目录须用户自备。
+		DeviceTokenSDKDir string `json:"device_token_sdk_dir"`
+		// DeviceTokenNode 运行 SDK 用的可执行文件（WorkBuddy-app.exe / node / node.exe；
+		// 空 = PATH 里的 node）。非 Windows 上指向 .exe 时自动经 wine64/wine 执行。
+		DeviceTokenNode string `json:"device_token_node"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`
 		// DumpDir 非空时把 chat 请求的出站报文 + 上游原始响应落盘（诊断用，见
@@ -1403,6 +1410,12 @@ func applyEnv(c *Config) {
 			c.Upstream.DeviceTokenIntl = b
 		}
 	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_SDK_DIR"); v != "" {
+		c.Upstream.DeviceTokenSDKDir = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_NODE"); v != "" {
+		c.Upstream.DeviceTokenNode = v
+	}
 	if v := os.Getenv("WB2A_DUMP_UPSTREAM"); v != "" {
 		c.Upstream.DumpDir = v
 	}
@@ -1542,7 +1555,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_TLS_FINGERPRINT", "upstream.tls_fingerprint", ""},
 		{"WB2A_CLIENT_VERSION", "upstream.client_version", ""}, {"WB2A_CLI_VERSION", "upstream.cli_version", ""},
 		{"WB2A_CLIENT_NAME", "upstream.client_name", ""}, {"WB2A_DEVICE_TOKEN", "upstream.device_token", ""},
-		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_DEVICE_TOKEN_INTL", "upstream.device_token_intl", "bool"}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
+		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_DEVICE_TOKEN_INTL", "upstream.device_token_intl", "bool"}, {"WB2A_DEVICE_TOKEN_SDK_DIR", "upstream.device_token_sdk_dir", ""}, {"WB2A_DEVICE_TOKEN_NODE", "upstream.device_token_node", ""}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
 		{"WB2A_SANITIZE_FINGERPRINTS", "features.sanitize_blacklist_fingerprints", "bool"},
 		{"WB2A_SANITIZE_BRAND_SCOPE", "features.sanitize_brand_scope", ""},
 		{"WB2A_PROMPT_MODE", "prompt.mode", ""}, {"WB2A_PROMPT_FILE", "prompt.file", ""},

@@ -1,13 +1,43 @@
-# X-Device-Token 外部供给与接入（社区方案）
+# X-Device-Token 供给与接入（内置供给器 / 外部供给器）
 
 WorkBuddy 5.13.x 桌面端在登录、刷新、对话等第一方请求都带 `X-Device-Token`（`v3:...`，
-1.2–1.3 KB）。本仓库**不内置、不下载、不分发**官方 `native/turing-sdk` / Node / Wine，
-也不伪造令牌：令牌由外部供给器调官方 SDK 生成，按下面的方式交给网关。
+1.2–1.3 KB）。本仓库**不下载、不分发**官方 `native/turing-sdk` / Node / Wine，
+也不伪造令牌：令牌必须由官方 SDK 生成（SDK 目录由用户自备），再交给网关。
 
 > 仅用于个人自用、本人合法授权的账号。令牌是设备凭据：不要提交、截图或贴到公开 issue。
 > 真机 `v3:` 令牌约 1218–1250 字节，仓库上限 4096 字节（只接受单行可见 ASCII）。
 
-## 1. 供给器脚本
+## 1. 供给方式
+
+### 方式 A：内置供给器（推荐，配置即用，无需 cron/systemd）
+
+在 `config.json` 的 `upstream` 里配 `device_token_sdk_dir`（+ 可选 `device_token_node`），
+网关进程自己每 **4 分钟**（失败后 1 分钟重试）拉起官方 SDK 取一枚令牌，写入内存全局
+推送槽位（TTL 15 分钟，供给器停掉后自动失效）。保存配置即热生效，无需重启，也不用再
+单独装 Node 或配定时任务。
+
+```json
+{
+  "upstream": {
+    "device_token_sdk_dir": "/opt/turing-linux/turing-sdk",
+    "device_token_node": "/opt/turing-linux/node.exe"
+  }
+}
+```
+
+- 对应环境变量：`WB2A_DEVICE_TOKEN_SDK_DIR`、`WB2A_DEVICE_TOKEN_NODE`。
+- `device_token_node` 空 = 用 `PATH` 里的 `node`。Windows 上可填桌面端
+  `WorkBuddy-app.exe`（自动以 `ELECTRON_RUN_AS_NODE=1` 运行，不弹控制台窗口）；
+  非 Windows 上填 `.exe` 路径会自动经 `wine64` / `wine` 执行，并自动把脚本与 SDK
+  路径转成 `Z:\...`；子进程 stdout/stderr 落临时文件（规避 wineserver 管道阻塞）。
+- SDK 目录兼容两种客户端布局：带 `index.cjs` 的垫片目录，或只有
+  `build/Release/turing_sdk.node` 的国内客户端目录（社区实测缺 `index.cjs`）。
+- 状态：`GET /panel/api/device_token` 的 `auto` 块给出是否启用、上次尝试/成功时间、
+  下次尝试时间与最近错误（不含令牌正文）；此模式下全局状态 `mode/source` 为 `auto`。
+- 内置供给器产生的是**本机单一设备令牌**，优先级同全局推送（低于按号推送和
+  `device_token_file`）。需要多号隔离仍用按号目录 / 按号推送。
+
+### 方式 B：外部供给器脚本（跨机器 / 不想让网关拉子进程）
 
 `scripts/device-token/generate.cjs` 用官方 SDK 生成一枚令牌并（原子）写文件，
 或直接 `PUT` 到面板 API。每次运行只取一枚，外部每 3–4 分钟执行一次（官方约 5 分钟刷新）。
@@ -26,10 +56,9 @@ node scripts/device-token/generate.cjs --sdk <sdk> --out <file> \
 参数：`--channel 109144`（CN 默认）、`--product WorkBuddy`、`--version 5.13.2`、
 `--timeout-ms 15000`。也可以用环境变量 `WB_TURING_SDK_DIR` 等。脚本只打印令牌长度，不打印正文。
 
-### Windows（最简单）
+#### Windows
 
-1. 找到已安装的官方 WorkBuddy 的 `resources\app.asar.unpacked\native\turing-sdk`
-   （`index.cjs` + `build/Release/TuringShieldSDK.dll`）。
+1. 找到已安装的官方 WorkBuddy 的 `resources\app.asar.unpacked\native\turing-sdk`。
 2. 不装 Node 也能用桌面端自带的 Electron 以 Node 模式跑：
    ```powershell
    $env:ELECTRON_RUN_AS_NODE = "1"
@@ -38,15 +67,17 @@ node scripts/device-token/generate.cjs --sdk <sdk> --out <file> \
      --out "C:\workbuddy\device-token.txt" --push http://127.0.0.1:7863 --api-key <key>
    ```
 3. 任务计划程序每 3 分钟跑一次；网关如果在另一台机器，用 `--push` 免共享文件。
+   （网关和桌面端在同一台机器时直接用上面的内置供给器更省事。）
 
-### Linux + Wine（无 Windows 主机）
+#### Linux + Wine（无 Windows 主机）
 
 1. `sudo apt-get install -y --no-install-recommends wine64`。
 2. 拷贝官方 Windows 版 `native/turing-sdk` 目录和 Windows 版 `node.exe`（Node 22）到
    `/opt/turing-linux/`。
-3. 用 `wine64 node.exe generate.cjs ...`，**stdout/stderr 重定向到临时文件**再读
-   （wineserver 可能继承管道句柄导致调用方永久卡住；systemd 写 journal 不受影响）。
-4. systemd timer 示例（每 3 分钟）：
+3. 推荐直接用内置供给器（`device_token_sdk_dir` + `device_token_node` 指向
+   `/opt/turing-linux/node.exe`），无需 systemd timer。若坚持用脚本，记得
+   **stdout/stderr 重定向到临时文件**再读（wineserver 可能继承管道句柄导致调用方永久卡住）。
+4. 外部脚本 + systemd timer 示例（每 3 分钟）：
    ```ini
    # /etc/systemd/system/wb-device-token.service
    [Service]
@@ -56,9 +87,8 @@ node scripts/device-token/generate.cjs --sdk <sdk> --out <file> \
      --push http://127.0.0.1:7863 --api-key <key>
    ```
    `wb-device-token.timer`：`OnBootSec=15s`、`OnUnitActiveSec=180s`、`Unit=wb-device-token.service`。
-   注意容器需要 `SYS_PTRACE` 只在使用 Frida 换设备画像的进阶方案时需要；本脚本不需要。
 
-### Docker / NAS
+#### Docker / NAS（外部供给器写文件时）
 
 挂载**目录**而不是单文件（宿主机 `mv` 原子替换会让单文件 bind mount 脱钩）：
 `-v /host/turing-token:/app/turing-token:ro`，网关填容器内路径 `/app/turing-token/device-token.txt`。

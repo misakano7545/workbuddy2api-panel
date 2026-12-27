@@ -1119,7 +1119,7 @@ type Client struct {
 	PassthroughIP bool
 
 	// DeviceToken 设备风控 Token（X-Device-Token 头）静态全局兜底来源：config upstream.device_token。
-	// 解析优先级见 internal/upstream/device_token.go（按号推送 > 文件/目录 > 全局推送 > 账号 > 本项）。
+	// 解析优先级见 internal/upstream/device_token.go（按号推送 > 文件/目录 > 全局推送（含内置供给器） > 账号 > 本项）。
 	DeviceToken string
 
 	// DeviceTokenFile 设备 token 文件（或按号目录）路径，5 秒热读缓存。
@@ -1135,6 +1135,9 @@ type Client struct {
 	dtPushMu     sync.RWMutex
 	dtPushGlobal *pushedDeviceToken
 	dtPushByUID  map[string]*pushedDeviceToken
+
+	// dtFeed 内置 SDK 设备令牌供给器状态（见 device_token_feeder.go）。
+	dtFeed deviceTokenFeeder
 
 	ChatBaseCN    string
 	BillingBaseCN string

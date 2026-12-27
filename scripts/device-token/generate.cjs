@@ -46,8 +46,14 @@ function validToken(tok) {
 }
 
 async function fetchToken({ sdkDir, channel, product, version, timeoutMs }) {
-  const entry = path.join(sdkDir, 'index.cjs');
-  if (!fs.existsSync(entry)) throw new Error('SDK 目录缺少 index.cjs: ' + sdkDir);
+  // 与内置供给器同口径：优先官方 index.cjs；国内客户端可能只有原生模块（社区实测缺
+  // index.cjs），此时直载 build/Release/turing_sdk.node。
+  const shim = path.join(sdkDir, 'index.cjs');
+  const native = path.join(sdkDir, 'build', 'Release', 'turing_sdk.node');
+  let entry = null;
+  if (fs.existsSync(shim)) entry = shim;
+  else if (fs.existsSync(native)) entry = native;
+  if (!entry) throw new Error('SDK 目录缺少 index.cjs 与 build/Release/turing_sdk.node: ' + sdkDir);
   const binding = require(entry);
   if (typeof binding.isSupported === 'function' && !binding.isSupported()) {
     const why = typeof binding.getLoadError === 'function' ? binding.getLoadError() : 'unsupported';

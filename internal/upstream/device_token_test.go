@@ -343,6 +343,39 @@ func TestDeviceTokenStatusMasksAndValidation(t *testing.T) {
 	}
 }
 
+func TestPushedDeviceTokenAutoSource(t *testing.T) {
+	c := &Client{}
+	if st := c.DeviceTokenStatus(); st.Auto != nil {
+		t.Errorf("unconfigured feeder should not expose auto status: %+v", st.Auto)
+	}
+	if err := c.putPushedDeviceToken("", "v3:auto1234", 15*time.Minute, true); err != nil {
+		t.Fatalf("put auto: %v", err)
+	}
+	st := c.DeviceTokenStatus()
+	if !st.Ready || st.Mode != "auto" || st.Source != "auto" {
+		t.Errorf("auto global should surface as mode/source=auto: %+v", st)
+	}
+	if st.Stale {
+		t.Error("fresh auto token marked stale")
+	}
+	// 手动推送会覆盖 auto 标记，状态回到 push。
+	if _, err := c.SetPushedDeviceToken("", "v3:manual12", 0); err != nil {
+		t.Fatalf("manual put: %v", err)
+	}
+	if st = c.DeviceTokenStatus(); st.Mode != "push_global" || st.Source != "push" {
+		t.Errorf("manual override should clear auto mode: %+v", st)
+	}
+	// 配了 SDK 目录即出现 auto 块（enabled=true），清空目录后不再 enabled。
+	c.ConfigureDeviceTokenFeeder("/opt/turing-sdk", "")
+	if a := c.DeviceTokenStatus().Auto; a == nil || !a.Enabled || a.SDKDir != "/opt/turing-sdk" {
+		t.Errorf("configured feeder status: %+v", a)
+	}
+	c.ConfigureDeviceTokenFeeder("", "")
+	if a := c.DeviceTokenStatus().Auto; a != nil && a.Enabled {
+		t.Errorf("cleared feeder should report enabled=false: %+v", a)
+	}
+}
+
 // resetDeviceTokenFileCache 清空全局 device token 文件缓存并返回恢复函数。
 // 文件缓存 5 秒 TTL，测试间需清空避免串扰。
 func resetDeviceTokenFileCache(path string) (restore func()) {
