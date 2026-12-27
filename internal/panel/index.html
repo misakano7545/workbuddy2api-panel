@@ -770,6 +770,10 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .kpis.pk-kpis .kpi {
     background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow);
   }
+  /* 8 张 KPI 只在 ≥1501px 一行排 8 列；1200–1500 的中等视口排 8 列会把标题/数值挤到裁切。 */
+  @media (max-width: 1500px) {
+    .kpis.k8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
   @media (max-width: 1180px) {
     .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .kpis.k8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -787,9 +791,13 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .kpi .k { font-size: 11.5px; color: var(--ink-3); white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis; }
   .kpi .v { font: 650 22px/1.15 var(--mono); font-variant-numeric: tabular-nums;
-    letter-spacing: -.02em; margin-top: 5px; white-space: nowrap; }
+    letter-spacing: -.02em; margin-top: 5px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
   .kpi .s { font-size: 11px; color: var(--ink-3); margin-top: 4px; white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis; }
+  /* 窄屏防裁切：「1 亿 Token ≈」这类长值/长副标题卡，字号降一档并允许副标题折行。 */
+  .kpi .v.sm { font-size: 17px; }
+  .kpi .s.wrap { white-space: normal; line-height: 1.35; }
   .kpi.c-accent { --kpi-c: var(--accent); } .kpi.c-accent .v { color: var(--accent); }
   .kpi.c-ok { --kpi-c: var(--ok); } .kpi.c-ok .v { color: var(--ok); }
   .kpi.c-warn { --kpi-c: var(--warn); } .kpi.c-warn .v { color: var(--warn); }

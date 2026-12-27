@@ -4504,8 +4504,18 @@ function renderUsage(d) {
   const per100MVal = (cr100M == null && cny100M == null) ? '—'
     : (cr100M != null ? trimFixed(cr100M.toFixed(1)) + ' 积分' : '—') + ' ≈ ' +
       (cny100M != null ? '¥' + cny100M.toFixed(2) : '—');
+  // 官方单价（元 / 1M tokens，谷价；峰价 ×2）：unit_hit / unit_miss / unit_out，
+  // 数字去掉多余 0（0.02 / 1 / 4）。旧接口无单价字段时退回不带单价的副标题。
+  const unitTxt = (v) => trimFixed(Number(v || 0).toFixed(6));
+  const unitHit = drefCur ? Number(drefCur.unit_hit || 0) : 0;
+  const unitMiss = drefCur ? Number(drefCur.unit_miss || 0) : 0;
+  const unitOut = drefCur ? Number(drefCur.unit_out || 0) : 0;
+  const unitKnown = unitHit > 0 || unitMiss > 0 || unitOut > 0;
+  const unitText = unitKnown
+    ? ' ' + unitTxt(unitHit) + '/' + unitTxt(unitMiss) + '/' + unitTxt(unitOut) + ' 元/1M（峰×2）'
+    : '';
   const per100MSub = (cr100M != null || cny100M != null)
-    ? '按本窗口 token 构成' + (drefCur ? ' · DeepSeek ' + drefCur.label + ' 官价' : '')
+    ? '按本窗口 token 构成' + (drefCur ? ' · DeepSeek ' + drefCur.label + ' 官价' + unitText : '')
     : '本窗口无 token 数据';
   // 积分扣除的卡片与说明（5 张原有 + 官网价参考 + 1 亿 Token 折算）。
   $('usCreditStats').innerHTML =
@@ -4518,7 +4528,12 @@ function renderUsage(d) {
       '上游前缀缓存命中 / (命中+未命中)；低命中意味着费用数倍放大') +
     usKpi(drefVal, '100 积分 ≈ 官网价', 'c-ok', drefSub, '', 'dsRef',
       drefMs.length > 1 ? '点击切换 DeepSeek 参考模型：' + drefMs.map(m => m.label).join(' / ') : '按 DeepSeek 官网价折算') +
-    usKpi(per100MVal, '1 亿 Token ≈', 'c-accent', per100MSub);
+    // 这张卡的值与副标题都较长（窄屏必裁切）：手写等价 HTML，值降字号、副标题折行。
+    '<div class="kpi c-accent" title="' + esc(per100MSub) + '">' +
+      '<div class="k">1 亿 Token ≈</div>' +
+      '<div class="v sm">' + esc(per100MVal) + '</div>' +
+      '<div class="s wrap">' + esc(per100MSub) + '</div>' +
+    '</div>';
   $('usCreditNote').textContent =
     (usageData.credit_by_account || []).length + ' 个账号 · ' +
     (usageData.credit_by_model || []).length + ' 个模型倍率分组 · 仅统计与积分同时观测到的 Token';

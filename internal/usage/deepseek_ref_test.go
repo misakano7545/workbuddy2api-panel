@@ -89,6 +89,14 @@ func TestDeepSeekRefSnapshot(t *testing.T) {
 	if math.Abs(fl.Per100CNY-fl.CNY*100/12.5) > 0.01 {
 		t.Errorf("flash per100=%v want ~%v", fl.Per100CNY, fl.CNY*100/12.5)
 	}
+	// 官价单价（元 / 1M tokens，谷价；峰价 ×2）：前端「1 亿 Token ≈」卡直接展示。
+	if fl.UnitHit != 0.02 || fl.UnitMiss != 1 || fl.UnitOut != 4 {
+		t.Errorf("flash unit=%v/%v/%v want 0.02/1/4", fl.UnitHit, fl.UnitMiss, fl.UnitOut)
+	}
+	pro := snap.DeepSeekRef.Models[1]
+	if pro.ID != "deepseek-v4-pro" || pro.UnitHit != 0.15 || pro.UnitMiss != 4.5 || pro.UnitOut != 13.5 {
+		t.Errorf("pro unit=%v/%v/%v want 0.15/4.5/13.5", pro.UnitHit, pro.UnitMiss, pro.UnitOut)
+	}
 	if len(snap.DeepSeekRefByModel) != 1 {
 		t.Fatalf("by model rows=%+v want 1", snap.DeepSeekRefByModel)
 	}
