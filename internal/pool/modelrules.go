@@ -337,70 +337,77 @@ func (p *Pool) RuleAssignments() map[string][]string {
 // 调用方必须已持写锁。删除规则后残留的 id 引用也会在这里被摘掉（防御性）。
 func (p *Pool) recomputeRulesLocked() {
 	for _, e := range p.byUID {
-		e.ruleDeny = nil
-		e.ruleDenyLow = nil
-		e.ruleAllow = nil
-		e.ruleHasAllow = false
-		if len(e.ruleIDs) == 0 {
+		p.recomputeEntryRulesLocked(e)
+	}
+}
+
+// recomputeEntryRulesLocked 只重算一个账号的快查表。调用方必须已持写锁。
+// 换凭证（upsertLocked）后必须调一次：集合是按 e.a.Realm() 过滤后展开的，而 load()
+// 恢复出的 placeholder 一律算 cn，不重算则 global 号一直沿用 cn 的展开结果。
+func (p *Pool) recomputeEntryRulesLocked(e *entry) {
+	e.ruleDeny = nil
+	e.ruleDenyLow = nil
+	e.ruleAllow = nil
+	e.ruleHasAllow = false
+	if len(e.ruleIDs) == 0 {
+		return
+	}
+	realm := e.a.Realm()
+	// 只按「已装载的规则」展开集合，**不改写 e.ruleIDs**：装载顺序是先账号
+	// （带着 id）后规则本体，若在这里按"规则不存在"剔除引用，账号挂的规则会在
+	// 每次重启后被清空（state.json 里明明还有）。真删除规则时由 DeleteRule 摘引用。
+	for _, id := range e.ruleIDs {
+		r, ok := p.rules[id]
+		if !ok {
 			continue
 		}
-		realm := e.a.Realm()
-		// 只按「已装载的规则」展开集合，**不改写 e.ruleIDs**：装载顺序是先账号
-		// （带着 id）后规则本体，若在这里按"规则不存在"剔除引用，账号挂的规则会在
-		// 每次重启后被清空（state.json 里明明还有）。真删除规则时由 DeleteRule 摘引用。
-		for _, id := range e.ruleIDs {
-			r, ok := p.rules[id]
-			if !ok {
-				continue
-			}
-			if r.Mode == RuleModeAllow {
-				// 先按域收一遍：一条 allow 规则若在本账号所属域**一个模型都没命中**
-				// （典型是 global 号挂了纯 cn: 的白名单），视作这条规则没挂——否则
-				// ruleHasAllow 会把这个号对所有模型封死，而面板上它只是「挂了一条
-				// 白名单」，看起来毫无异常。跨域写错规则的意图几乎必然是「这个号
-				// 只用这几个模型」，不是「这个号什么都不能用」。
-				matched := make(map[string]struct{}, len(r.Models))
-				for _, m := range r.Models {
-					rm, bare := splitRealmModel(m)
-					if rm != "" && realm != "" && rm != realm {
-						continue // 别的域的规则与本账号无关（cn:hy4std ≠ global:hy4std）
-					}
-					matched[bare] = struct{}{}
-				}
-				if len(matched) == 0 {
-					continue
-				}
-				e.ruleHasAllow = true
-				if e.ruleAllow == nil {
-					e.ruleAllow = map[string]struct{}{}
-				}
-				for m := range matched {
-					e.ruleAllow[m] = struct{}{}
-				}
-				continue
-			}
-			if e.ruleDeny == nil {
-				e.ruleDeny = map[string]struct{}{}
-			}
+		if r.Mode == RuleModeAllow {
+			// 先按域收一遍：一条 allow 规则若在本账号所属域**一个模型都没命中**
+			// （典型是 global 号挂了纯 cn: 的白名单），视作这条规则没挂——否则
+			// ruleHasAllow 会把这个号对所有模型封死，而面板上它只是「挂了一条
+			// 白名单」，看起来毫无异常。跨域写错规则的意图几乎必然是「这个号
+			// 只用这几个模型」，不是「这个号什么都不能用」。
+			matched := make(map[string]struct{}, len(r.Models))
 			for _, m := range r.Models {
 				rm, bare := splitRealmModel(m)
 				if rm != "" && realm != "" && rm != realm {
-					continue
+					continue // 别的域的规则与本账号无关（cn:hy4std ≠ global:hy4std）
 				}
-				if r.MinCredits > 0 {
-					// 带积分线的黑名单单独存：拦不拦取决于运行期余额，不能展开进
-					// ruleDeny（那等于「永远拦」）。同一模型多条线取最高的一条：
-					// 两条都要求「低于各自的线才拦」，取高线才是并集。
-					if e.ruleDenyLow == nil {
-						e.ruleDenyLow = map[string]int64{}
-					}
-					if e.ruleDenyLow[bare] < r.MinCredits {
-						e.ruleDenyLow[bare] = r.MinCredits
-					}
-					continue
-				}
-				e.ruleDeny[bare] = struct{}{}
+				matched[bare] = struct{}{}
 			}
+			if len(matched) == 0 {
+				continue
+			}
+			e.ruleHasAllow = true
+			if e.ruleAllow == nil {
+				e.ruleAllow = map[string]struct{}{}
+			}
+			for m := range matched {
+				e.ruleAllow[m] = struct{}{}
+			}
+			continue
+		}
+		if e.ruleDeny == nil {
+			e.ruleDeny = map[string]struct{}{}
+		}
+		for _, m := range r.Models {
+			rm, bare := splitRealmModel(m)
+			if rm != "" && realm != "" && rm != realm {
+				continue
+			}
+			if r.MinCredits > 0 {
+				// 带积分线的黑名单单独存：拦不拦取决于运行期余额，不能展开进
+				// ruleDeny（那等于「永远拦」）。同一模型多条线取最高的一条：
+				// 两条都要求「低于各自的线才拦」，取高线才是并集。
+				if e.ruleDenyLow == nil {
+					e.ruleDenyLow = map[string]int64{}
+				}
+				if e.ruleDenyLow[bare] < r.MinCredits {
+					e.ruleDenyLow[bare] = r.MinCredits
+				}
+				continue
+			}
+			e.ruleDeny[bare] = struct{}{}
 		}
 	}
 }

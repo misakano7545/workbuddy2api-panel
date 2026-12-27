@@ -836,13 +836,15 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
-		e.a = a // 保留 credits/cooling 状态
+		e.a = a                        // 保留 credits/cooling 状态
+		p.recomputeEntryRulesLocked(e) // 换凭证可能换域：规则集合按 realm 展开，必须跟着重算
 		return
 	}
 	if e, ok := p.parked[a.UID]; ok {
 		// 热重载移出过的号回来了：沿用原条目，人工设的禁用/暂停/分组不因文件挪开一阵就丢。
 		delete(p.parked, a.UID)
 		e.a = a
+		p.recomputeEntryRulesLocked(e)
 		p.byUID[a.UID] = e
 		p.dirty.Store(true)
 		return
