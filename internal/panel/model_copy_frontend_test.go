@@ -57,6 +57,7 @@ const ctx = {
   renderModels() {},
   lastAccountsList: [],
   api: async () => { throw new Error('unexpected api call'); },
+  document: { querySelector: () => null },
 };
 vm.createContext(ctx);
 vm.runInContext("'use strict';\n" + src.slice(cs, ce), ctx);
