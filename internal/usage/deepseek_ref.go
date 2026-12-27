@@ -128,6 +128,11 @@ type DeepSeekRefPrice struct {
 	Label     string  `json:"label"`
 	CNY       float64 `json:"cny"`
 	Per100CNY float64 `json:"per_100_cny"` // 0 = 无积分样本（前端显示 —）
+	// 官网单价（元 / 1M tokens）：cache 命中 / 未命中 / 输出，取当前谷价；
+	// 峰价 = 谷价 ×2（前端文案说明）。供面板「1 亿 Token ≈」卡展示官方价目。
+	UnitHit  float64 `json:"unit_hit"`
+	UnitMiss float64 `json:"unit_miss"`
+	UnitOut  float64 `json:"unit_out"`
 }
 
 // DeepSeekRef 窗口内 token 按 DeepSeek 官网价折算的参考结果。
@@ -170,7 +175,10 @@ func (a *dsRefAcc) finish(credits float64, samples int64) *DeepSeekRef {
 		Models:        make([]DeepSeekRefPrice, 0, len(dsPrices)),
 	}
 	for i, p := range dsPrices {
-		m := DeepSeekRefPrice{ID: p.ID, Label: p.Label, CNY: dsRound(a.costs[i], 6)}
+		m := DeepSeekRefPrice{
+			ID: p.ID, Label: p.Label, CNY: dsRound(a.costs[i], 6),
+			UnitHit: p.Hit, UnitMiss: p.Miss, UnitOut: p.Out,
+		}
 		if credits > 0 && samples > 0 {
 			m.Per100CNY = dsRound(a.costs[i]*100/credits, 4)
 		}
