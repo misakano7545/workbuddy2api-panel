@@ -2238,6 +2238,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			limitOrder = tr.LimitOrder(realm, bareModel)
 			quotaExcluded = tr.ExcludedAccounts(realm, curModel)
 			if n := tr.RoutableAccounts(realm, curModel); n > 0 {
+				// 跨域借调：借调域的可路由账号也计入换号预算（否则借来的号不在预算内，
+				// 轮换少算一截；借调号自身配额已在 joinedCandidatesLocked 按自身域过滤）。
+				for _, fr := range h.cfg.Pool.RealmJoinFromRealms(realm, curModel) {
+					n += tr.RoutableAccounts(fr, curModel)
+				}
 				accountBudget = n
 			}
 		}

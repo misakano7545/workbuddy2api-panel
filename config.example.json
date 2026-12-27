@@ -209,7 +209,8 @@
     "quota_scan_interval_minutes": 360,
     "quota_scan_batch": 4,
     "quota_scan_models": [],
-    "quota_scan_max_fails": 3
+    "quota_scan_max_fails": 3,
+    "realm_pool_join": []
   },
   "session_sticky": {
     "enabled": true,

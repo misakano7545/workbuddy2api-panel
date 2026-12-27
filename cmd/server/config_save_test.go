@@ -209,3 +209,27 @@ func TestEnvironmentManagedFieldsMatchesValidOverrides(t *testing.T) {
 		t.Fatalf("managed=%v", fields)
 	}
 }
+
+// realmJoinRulesOf：config pool.realm_pool_join → pool.RealmJoinRule 的转换（启动装配
+// 与面板保存热更新共用）。空/未配置 = 空切片（SetRealmJoin 据此关闭借调）。
+func TestRealmJoinRulesOf(t *testing.T) {
+	if got := realmJoinRulesOf(nil); len(got) != 0 {
+		t.Fatalf("nil cfg got=%v", got)
+	}
+	if got := realmJoinRulesOf(Default()); len(got) != 0 {
+		t.Fatalf("default cfg got=%v", got)
+	}
+	cfg := Default()
+	cfg.Pool.RealmPoolJoin = []RealmJoinConfig{
+		{ToRealm: "cn", FromRealm: "global", Models: []string{"deepseek-v4.1-flash"}, MaxShare: 0.15},
+		{ToRealm: "global", FromRealm: "cn", Models: []string{"glm-5.2"}, MaxShare: 0.2},
+	}
+	got := realmJoinRulesOf(cfg)
+	want := []pool.RealmJoinRule{
+		{ToRealm: "cn", FromRealm: "global", Models: []string{"deepseek-v4.1-flash"}, MaxShare: 0.15},
+		{ToRealm: "global", FromRealm: "cn", Models: []string{"glm-5.2"}, MaxShare: 0.2},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got=%+v want=%+v", got, want)
+	}
+}

@@ -3,8 +3,6 @@ package pool
 import (
 	"testing"
 	"time"
-
-	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 )
 
 // 跨域借调（realmjoin.go）的用例。
@@ -14,13 +12,6 @@ import (
 //
 // 语义是「借调号作为正常候选参与选号」：它和本域账号一样走同一套加权抽签，
 // 不是溢出备胎。所以功能用例要断言的是「它会被选中」，而不是「本域耗尽才被选中」。
-
-// mkRealm 造一个指定 realm 的账号（realm 字段未导出，统一走 BackfillRealmFor）。
-func mkRealm(uid, realm string) *auth.Auth {
-	a := &auth.Auth{UID: uid}
-	auth.BackfillRealmFor(a, realm)
-	return a
-}
 
 // TestRealmJoinDisabledByDefault ⭐ 未配置规则时，借调分支完全不执行。
 func TestRealmJoinDisabledByDefault(t *testing.T) {
