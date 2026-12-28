@@ -88,6 +88,27 @@ node scripts/device-token/generate.cjs --sdk <sdk> --out <file> \
    ```
    `wb-device-token.timer`：`OnBootSec=15s`、`OnUnitActiveSec=180s`、`Unit=wb-device-token.service`。
 
+#### macOS 官方客户端（Inspector 示例）
+
+macOS 主机上有另一种不依赖 Wine / 解包 SDK 的方式：`generate-macos-inspector.cjs`
+从**正在运行的官方 WorkBuddy.app 主进程**已加载的 `main/turing-sdk.js` 调用
+`fetchDeviceToken()`，取得一枚原生 `v3:` 令牌。需要 macOS、官方 WorkBuddy 正在运行、
+Node.js 22+（内置 WebSocket/fetch）。
+
+```bash
+# 与 generate.cjs 相同的 --out / --push / --uid / --ttl 用法
+node scripts/device-token/generate-macos-inspector.cjs --out /tmp/device-token.txt
+node scripts/device-token/generate-macos-inspector.cjs \
+  --push http://127.0.0.1:7863 --api-key <面板api_key> --uid <uid> --ttl 600
+```
+
+脚本先探测 `127.0.0.1:9229/json/list`；没有 Inspector 时会找到正在运行的官方 WorkBuddy
+主进程并向它发送 `SIGUSR1`，打开只监听回环的 Node Inspector，再通过 CDP 读取主进程里
+已加载的 Turing SDK 服务。可选 `--app <WorkBuddy.app 路径>` 与 `--timeout-ms 15000`；
+只输出令牌长度，不打印令牌正文。多号场景按 uid 分别调用（每次调用生成不同令牌），
+再推送到 `/panel/api/accounts/<uid>/device_token`；网关在另一台 Linux 机器时直接用
+`--push` 即可。令牌不落盘、不入日志；不要把 9229 暴露到公网，不要提交令牌原文。
+
 #### Docker / NAS（外部供给器写文件时）
 
 挂载**目录**而不是单文件（宿主机 `mv` 原子替换会让单文件 bind mount 脱钩）：
