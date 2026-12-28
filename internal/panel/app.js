@@ -1496,6 +1496,8 @@ $('btnActivityAll').onclick = async () => {
 /* 导出账号（issue #287）：走 fetch+blob 而不是 location.href——设了 api_key 时裸跳转
    带不上 Authorization 头，只会拿到 401。 */
 $('btnAccExport').onclick = async () => {
+  // 凭证转储（含 access/refresh token）：防手滑，先确认再导（issue #458）。
+  if (!confirm('将导出各账号的 access_token 与 refresh_token 明文，确认继续？')) return;
   const btn = $('btnAccExport');
   btn.disabled = true;
   try {

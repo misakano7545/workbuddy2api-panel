@@ -25,6 +25,11 @@ services:
       # 程序缺省只绑 127.0.0.1（宿主机部署更安全），容器内必须显式放开，
       # 否则下面的 ports 映射进来的连接一律被拒。
       - WB2A_LISTEN=0.0.0.0:7863
+      # 对外监听必须配强 api_key（issue #458）：镜像里的 config.json 拷自
+      # config.example.json，占位符 test_key 公开在仓库里，空 key 或 test_key
+      # 叠加 0.0.0.0 监听会被拒绝启动。在 .env 里设 WB2A_API_KEY=<随机串>，
+      # 或把宿主机 config.json 的 api_key 改成自己的值。
+      - WB2A_API_KEY=${WB2A_API_KEY:-}
     ports:
       - "7863:7863"
     volumes:

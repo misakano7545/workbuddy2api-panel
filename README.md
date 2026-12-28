@@ -543,6 +543,7 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 - Linux / macOS 无系统托盘，**默认不自动打开浏览器**；需要时显式设 `WB2A_OPEN_BROWSER=1`，无头环境保持默认即可，不会每次启动去执行 `xdg-open`。
 - 服务器 / 容器部署**不搬凭证目录**：`auth_dir` 默认仍是程序目录 `./auths`（`%APPDATA%` 那套只在 Windows 生效），`auths/` + `data/` 的挂载与备份习惯不变，升级不需要改路径。
 - `login.sh` 默认仍写程序目录 `./auths`，与容器挂载流程一致；若服务端显式设置了 `auth_dir`（包括 Windows 桌面默认目录），给 `login.sh` 设同一个 `WB2A_AUTH_DIR` 指向**容器内实际路径**，不要直接写宿主 `$APPDATA` / `$XDG_CONFIG_HOME` 路径。备份 / 迁移也按实际 `auth_dir` 与 `state_file` 目录进行。
+- **默认配置里的 `api_key` 是公开占位符（`test_key`），不是密码**：镜像内 `/app/config.json` 拷自 `config.example.json`，而 `docker-compose.yml` 默认对外监听（`WB2A_LISTEN=0.0.0.0:7863` + 端口映射）。程序现在**拒绝**在非回环监听下用空 `api_key` 或 `test_key` 启动（面板保存配置时同样拦），compose 部署请在 `.env` 里设 `WB2A_API_KEY=<随机串>`（`openssl rand -hex 24`）或改挂载的 `config.json`。曾经用 `test_key` 对外跑过的实例，换 key 之后还要轮换账号凭证（`accounts/export` 导出的 access/refresh token 都在公开 key 后面）。
 
 ## 🪟 Windows 常驻运行（开机自启 + 崩溃重启）
 

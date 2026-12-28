@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -1228,6 +1229,11 @@ func Load(path string) (*Config, error) {
 	if err := c.normalize(); err != nil {
 		return nil, err
 	}
+	// 非回环监听 + 空/样例占位 api_key = 对外无有效鉴权（issue #458）：直接拒绝启动，
+	// 而不是只打一条 WARN。放在 env 覆盖之后：WB2A_API_KEY / WB2A_LISTEN 都算数。
+	if err := insecureKeyError(c.Listen, c.APIKey); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -1699,6 +1705,32 @@ func trimRedactList(in []string) []string {
 		}
 	}
 	return out
+}
+
+// insecureKeyError 非回环监听 + 空/样例占位 api_key 时返回错误（issue #458）。
+//
+// 空 api_key = 完全无鉴权（httpauth.VerifyBearer 对空 key 恒放行）；样例占位符
+// test_key 公开在仓库与镜像里。叠加非回环监听（0.0.0.0 / :: / 具体网卡）即把网关
+// 与面板 API（含 accounts/export 凭证转储）暴露给能访问该端口的所有人，所以直接
+// 拒绝加载/保存，而不是启动时只打 WARN。
+func insecureKeyError(listen, apiKey string) error {
+	if apiKey != "" && apiKey != "test_key" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		host = listen // 非 host:port 形态：按具名地址保守处理
+	}
+	switch {
+	case host == "127.0.0.1", host == "::1", strings.EqualFold(host, "localhost"):
+		return nil // 只听回环
+	}
+	what := "为空（网关与面板完全不鉴权）"
+	if apiKey != "" {
+		what = "为样例占位符 test_key（公开在仓库里）"
+	}
+	return fmt.Errorf("api_key %s，且监听 %s 非回环地址——对外无有效鉴权，拒绝启动/保存。"+
+		"请设置 api_key 或环境变量 WB2A_API_KEY（如 openssl rand -hex 24），或把 listen 改回 127.0.0.1:7863", what, listen)
 }
 
 func (c *Config) normalize() error {
