@@ -1,0 +1,251 @@
+package usage
+
+import (
+	"math"
+	"sort"
+	"strings"
+	"time"
+)
+
+// DeepSeek 官网页价参考：把窗口内消耗的 token 按 DeepSeek 官方定价折算成人民币，
+// 供面板展示「100 积分 ≈ 官网多少钱」与各模型的等效成本。
+//
+// 口径对齐 DeepSeek 官方定价页（与 dsh-cost-meter pricing.js 同表，2026-12 核对）：
+//   - V4 Flash（含 v4.1-flash / deepseek-flash 等别名）：
+//     元 / 1M tokens，谷价 cache 命中 0.02 / 未命中 1 / 输出 4，峰价 ×2；
+//     北京时间 2026-09-10 12:00 前为旧价 0.05 / 1.5 / 4.5（峰价 ×2）。
+//   - V4 Pro：谷价 0.15 / 4.5 / 13.5，峰价 ×2（本次调价不涉及 Pro）。
+//   - 峰时：北京时间 09:00–12:00、14:00–18:00（UTC 01–04、06–10）。
+//   - 周末（北京时间周六/周日，含调休上班的周末）与法定节假日全天谷价
+//     （2026-08-23 00:00 北京时间起生效）。
+//
+// 这里只回答「同样的 token 量在 DeepSeek 官网要花多少钱」——与实际扣了多少
+// 积分无关；有积分样本时再换算成「100 积分等价多少元」。日桶（90 天前折叠）
+// 没有小时信息，一律按谷价计（下界）。
+
+const (
+	dsFlashRevisedAtUTC = "2026-09-10T04:00:00Z" // 北京时间 2026-09-10 12:00
+	dsWeekendOffPeakUTC = "2026-08-22T16:00:00Z" // 北京时间 2026-08-23 00:00
+)
+
+var (
+	dsCST        = dsZone()
+	dsFlashNewAt = dsMustTime(dsFlashRevisedAtUTC)
+	dsWeekendAt  = dsMustTime(dsWeekendOffPeakUTC)
+)
+
+func dsZone() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	return time.FixedZone("CST", 8*3600)
+}
+
+func dsMustTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339, s)
+	return t
+}
+
+// dsHolidays 中国法定节假日（北京时间日期），与 dsh-cost-meter 的
+// DEFAULT_PEAK_HOLIDAYS 同表（2026 年峰谷规则生效后的剩余假期）。
+// 后续年度官方公布后需补表；漏列只会少一次谷价折扣，不会把普通日错算成峰价。
+var dsHolidays = map[string]bool{
+	"2026-09-25": true, "2026-09-26": true, "2026-09-27": true,
+	"2026-10-01": true, "2026-10-02": true, "2026-10-03": true, "2026-10-04": true,
+	"2026-10-05": true, "2026-10-06": true, "2026-10-07": true,
+}
+
+// dsPrice 一条 DeepSeek 官价定义（元 / 1M tokens）。
+type dsPrice struct {
+	ID    string
+	Label string
+	// 当前价（谷价）；峰价 = 谷价 ×2。
+	Hit, Miss, Out float64
+	// 旧价（仅调过价的模型有）；OldBefore 为生效时刻，早于它用旧价。
+	OldHit, OldMiss, OldOut float64
+	OldBefore               time.Time
+}
+
+// at 返回该时刻适用的（谷价）三元组。
+func (p dsPrice) at(ts time.Time) (hit, miss, out float64) {
+	if !p.OldBefore.IsZero() && ts.Before(p.OldBefore) {
+		return p.OldHit, p.OldMiss, p.OldOut
+	}
+	return p.Hit, p.Miss, p.Out
+}
+
+// dsPrices 可切换的 DeepSeek 参考模型表（顺序即前端切换顺序，默认第一个）。
+// 新增模型只需在这里加一行；前端按接口返回的 models 动态渲染/切换。
+var dsPrices = []dsPrice{
+	{ID: "deepseek-v4-flash", Label: "V4 Flash", Hit: 0.02, Miss: 1, Out: 4,
+		OldHit: 0.05, OldMiss: 1.5, OldOut: 4.5, OldBefore: dsFlashNewAt},
+	{ID: "deepseek-v4-pro", Label: "V4 Pro", Hit: 0.15, Miss: 4.5, Out: 13.5},
+}
+
+// dsModelPriceFor 把实际模型名映射到对应官价条目（忽略大小写与 cn:/global: 前缀）。
+// 认不出官方价的模型返回 nil（前端显示 —，绝不套用别的模型价）。
+func dsModelPriceFor(model string) *dsPrice {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(m, ":"); i >= 0 {
+		m = m[i+1:]
+	}
+	if !strings.Contains(m, "deepseek") {
+		return nil
+	}
+	if strings.Contains(m, "pro") {
+		return &dsPrices[1]
+	}
+	if strings.Contains(m, "flash") {
+		return &dsPrices[0]
+	}
+	return nil
+}
+
+// dsBucketTokens 取桶的 cache 命中 / 未命中 / 输出 token。
+// v4 之前的老桶没有缓存区分（CH/CM 皆 0）：整段 prompt 按未命中价算，不漏算。
+func dsBucketTokens(b *bucket) (hit, miss, out int64) {
+	hit, miss, out = b.CH, b.CM, b.CT
+	if hit == 0 && miss == 0 && b.PT > 0 {
+		miss = b.PT
+	}
+	return
+}
+
+// dsCostOf 单个桶按某官价折算的人民币费用（元）。hour=false（日桶）按谷价（下界）。
+func dsCostOf(p *dsPrice, b *bucket, ts time.Time, hour bool) float64 {
+	hit, miss, out := dsBucketTokens(b)
+	mult := 1.0
+	if hour && dsIsPeak(ts) {
+		mult = 2
+	}
+	ph, pm, po := p.at(ts)
+	return (float64(hit)*ph + float64(miss)*pm + float64(out)*po) / 1e6 * mult
+}
+
+// DeepSeekRefPrice 单个可选参考模型的折算结果（顶部「100 积分 ≈ 官网价」卡片切换用）。
+type DeepSeekRefPrice struct {
+	ID        string  `json:"id"`
+	Label     string  `json:"label"`
+	CNY       float64 `json:"cny"`
+	Per100CNY float64 `json:"per_100_cny"` // 0 = 无积分样本（前端显示 —）
+	// 官网单价（元 / 1M tokens）：cache 命中 / 未命中 / 输出，取当前谷价；
+	// 峰价 = 谷价 ×2（前端文案说明）。供面板「1 亿 Token ≈」卡展示官方价目。
+	UnitHit  float64 `json:"unit_hit"`
+	UnitMiss float64 `json:"unit_miss"`
+	UnitOut  float64 `json:"unit_out"`
+}
+
+// DeepSeekRef 窗口内 token 按 DeepSeek 官网价折算的参考结果。
+type DeepSeekRef struct {
+	Credits       float64            `json:"credits"`
+	CreditSamples int64              `json:"credit_samples"`
+	Models        []DeepSeekRefPrice `json:"models"`
+}
+
+// DeepSeekRefRow 按实际模型（与 Snapshot.ByModel 的 key 同口径）的官网价折算。
+type DeepSeekRefRow struct {
+	Key           string  `json:"key"`
+	HasPrice      bool    `json:"has_price"` // false = 不在官方价表内，CNY 不可用
+	CNY           float64 `json:"cny"`
+	Credits       float64 `json:"credits"`
+	CreditSamples int64   `json:"credit_samples"`
+	Per100CNY     float64 `json:"per_100_cny"`
+}
+
+// dsRefAcc 窗口内逐桶累计各参考模型的等效费用（元）。
+type dsRefAcc struct {
+	costs []float64
+}
+
+func newDSRefAcc() dsRefAcc {
+	return dsRefAcc{costs: make([]float64, len(dsPrices))}
+}
+
+// add 累计一个桶。hour=false（日桶）无小时信息 → 按谷价（下界）。
+func (a *dsRefAcc) add(b *bucket, ts time.Time, hour bool) {
+	for i := range dsPrices {
+		a.costs[i] += dsCostOf(&dsPrices[i], b, ts, hour)
+	}
+}
+
+func (a *dsRefAcc) finish(credits float64, samples int64) *DeepSeekRef {
+	r := &DeepSeekRef{
+		Credits:       credits,
+		CreditSamples: samples,
+		Models:        make([]DeepSeekRefPrice, 0, len(dsPrices)),
+	}
+	for i, p := range dsPrices {
+		m := DeepSeekRefPrice{
+			ID: p.ID, Label: p.Label, CNY: dsRound(a.costs[i], 6),
+			UnitHit: p.Hit, UnitMiss: p.Miss, UnitOut: p.Out,
+		}
+		if credits > 0 && samples > 0 {
+			m.Per100CNY = dsRound(a.costs[i]*100/credits, 4)
+		}
+		r.Models = append(r.Models, m)
+	}
+	return r
+}
+
+// dsModelAcc 按实际模型累计的官网等效费用与积分。
+type dsModelAcc struct {
+	cost    float64
+	credits float64
+	samples int64
+}
+
+// addBucket 累计一个桶：命中官价才记费用；积分按 usage.credit 实测累计。
+func (a *dsModelAcc) addBucket(b *bucket, ts time.Time, hour bool, p *dsPrice) {
+	if p != nil {
+		a.cost += dsCostOf(p, b, ts, hour)
+	}
+	if b.CRN > 0 {
+		a.credits += b.CR
+		a.samples += b.CRN
+	}
+}
+
+// dsModelRows 把按模型的累计结果转成稳定排序（按 key 升序）的切片。
+func dsModelRows(m map[string]*dsModelAcc) []DeepSeekRefRow {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	rows := make([]DeepSeekRefRow, 0, len(keys))
+	for _, k := range keys {
+		a := m[k]
+		row := DeepSeekRefRow{
+			Key:           k,
+			HasPrice:      dsModelPriceFor(k) != nil,
+			CNY:           dsRound(a.cost, 6),
+			Credits:       dsRound(a.credits, 4),
+			CreditSamples: a.samples,
+		}
+		if row.HasPrice && a.credits > 0 && a.samples > 0 {
+			row.Per100CNY = dsRound(a.cost*100/a.credits, 4)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// dsIsPeak 某时刻是否为 DeepSeek 峰时（周末/节假日全天谷价）。
+func dsIsPeak(ts time.Time) bool {
+	t := ts.In(dsCST)
+	if !ts.Before(dsWeekendAt) {
+		if wd := t.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			return false
+		}
+		if dsHolidays[t.Format("2006-01-02")] {
+			return false
+		}
+	}
+	h := t.Hour()
+	return (h >= 9 && h < 12) || (h >= 14 && h < 18)
+}
+
+func dsRound(v float64, digits int) float64 {
+	p := math.Pow10(digits)
+	return math.Round(v*p) / p
+}

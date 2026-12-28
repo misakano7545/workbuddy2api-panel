@@ -378,9 +378,11 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .hero-credits { grid-column: span 5; }
 .hero-runtime { grid-column: span 3; }
 @media (max-width: 1220px) {
+  /* ≤1220px 排法：当前可用积分整行置顶，账号池状态 + 实时运行并排一行。
+     按 DOM 顺序排会让 pool/runtime 各占半行、右侧空半行（截图里的空档）。 */
+  .hero-credits { grid-column: 1 / -1; order: -1; }
   .hero-pool { grid-column: span 6; }
   .hero-runtime { grid-column: span 6; }
-  .hero-credits { grid-column: span 12; }
 }
 @media (max-width: 720px) {
   .hero-pool, .hero-credits, .hero-runtime { grid-column: span 12; }
@@ -753,6 +755,10 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .kpis.pk-kpis .kpi {
     background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow);
   }
+  /* 8 张 KPI 只在 ≥1501px 一行排 8 列；1200–1500 的中等视口排 8 列会把标题/数值挤到裁切。 */
+  @media (max-width: 1500px) {
+    .kpis.k8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
   @media (max-width: 1180px) {
     .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .kpis.k8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -770,9 +776,13 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .kpi .k { font-size: 11.5px; color: var(--ink-3); white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis; }
   .kpi .v { font: 650 22px/1.15 var(--mono); font-variant-numeric: tabular-nums;
-    letter-spacing: -.02em; margin-top: 5px; white-space: nowrap; }
+    letter-spacing: -.02em; margin-top: 5px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
   .kpi .s { font-size: 11px; color: var(--ink-3); margin-top: 4px; white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis; }
+  /* 窄屏防裁切：「1 亿 Token ≈」这类长值/长副标题卡，字号降一档并允许副标题折行。 */
+  .kpi .v.sm { font-size: 17px; }
+  .kpi .s.wrap { white-space: normal; line-height: 1.35; }
   .kpi.c-accent { --kpi-c: var(--accent); } .kpi.c-accent .v { color: var(--accent); }
   .kpi.c-ok { --kpi-c: var(--ok); } .kpi.c-ok .v { color: var(--ok); }
   .kpi.c-warn { --kpi-c: var(--warn); } .kpi.c-warn .v { color: var(--warn); }
@@ -1857,7 +1867,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         </div>
         <div class="tbl-wrap">
         <table class="acc md">
-          <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th><th>网关档位</th><th>上游默认</th><th>支持的思考档位</th><th>上下文长度</th><th>最大输出</th><th>下游可见</th></tr></thead>
+          <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th><th>网关档位</th><th>上游默认</th><th>支持的思考档位</th><th>上下文长度</th><th>最大输出</th><th class="num" title="近 24 小时按 DeepSeek 官网价折算的等效成本（峰谷/周末/节假日同 dsh 口径）">24h 官网成本</th><th>下游可见</th></tr></thead>
           <tbody id="mdBody"></tbody>
         </table>
         </div>
@@ -1978,21 +1988,6 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       </div>
 
       <div class="box">
-        <header><h3>积分与 token 按小时</h3><span class="grow"></span>
-          <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
-        <div class="tbl-wrap">
-          <table class="acc">
-            <thead><tr>
-              <th class="mark" aria-hidden="true"></th><th>时段</th>
-              <th class="num">请求</th><th class="num">Prompt</th><th class="num">Completion</th>
-              <th class="num">合计</th><th class="num">积分</th><th class="num">token/积分</th>
-            </tr></thead>
-            <tbody id="usHourBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="box">
         <header>
           <h3>用量明细</h3>
           <span class="vtabs" id="usDimTabs">
@@ -2034,6 +2029,21 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <table class="acc zebra">
             <thead id="usCreditHead"></thead>
             <tbody id="usCreditBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="box">
+        <header><h3>积分与 token 按小时</h3><span class="grow"></span>
+          <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
+        <div class="tbl-wrap">
+          <table class="acc">
+            <thead><tr>
+              <th class="mark" aria-hidden="true"></th><th>时段</th>
+              <th class="num">请求</th><th class="num">Prompt</th><th class="num">Completion</th>
+              <th class="num">合计</th><th class="num">积分</th><th class="num">token/积分</th>
+            </tr></thead>
+            <tbody id="usHourBody"></tbody>
           </table>
         </div>
       </div>
