@@ -3219,6 +3219,38 @@ func (c *Client) CreditPackages(a *auth.Auth) ([]CreditPackage, int64, int64, er
 	return out, sumRemain, sumSize, nil
 }
 
+// ExpiryBucketsFromPackages 把积分包列表聚合成按自然日（UTC+8）的到期桶：
+// 口径与 UserResourceSnapshot 的 CN 分桶段一致（跳过 remain<=0、无到期、已过期），
+// 供 /panel/api/packages 拿到上游权威包列表后回写池内到期快照（issue #450）。
+func ExpiryBucketsFromPackages(packs []CreditPackage, now time.Time) []ExpiryBucket {
+	byDate := make(map[string]*ExpiryBucket)
+	for _, pk := range packs {
+		if pk.Remain <= 0 || pk.ExpiresAt <= 0 {
+			continue
+		}
+		end := time.UnixMilli(pk.ExpiresAt).In(softRateResetLoc)
+		if !end.After(now) {
+			continue
+		}
+		day := end.Format("2006-01-02")
+		b, seen := byDate[day]
+		if !seen {
+			byDate[day] = &ExpiryBucket{Date: day, ExpireAt: end, Remain: pk.Remain}
+			continue
+		}
+		if end.Before(b.ExpireAt) {
+			b.ExpireAt = end
+		}
+		b.Remain += pk.Remain
+	}
+	out := make([]ExpiryBucket, 0, len(byDate))
+	for _, b := range byDate {
+		out = append(out, *b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	return out
+}
+
 func (c *Client) UserResource(a *auth.Auth) (remain, total int64, err error) {
 	remain, total, _, err = c.UserResourceDetailed(a, 0)
 	return remain, total, err

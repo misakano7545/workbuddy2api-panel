@@ -418,12 +418,14 @@ func (p *Pool) deductExpiryLocked(e *entry, d int64) {
 		return
 	}
 	left := d
+	now := time.Now()
 	for i := range e.expiryBuckets {
 		if left == 0 {
 			break
 		}
 		b := &e.expiryBuckets[i]
-		if b.Remain <= 0 {
+		// 精确时刻已过期的桶上游不会再扣它，本地也不能拿它抵消耗（issue #450）。
+		if b.Remain <= 0 || (!b.ExpireAt.IsZero() && !b.ExpireAt.After(now)) {
 			continue
 		}
 		take := b.Remain
@@ -436,7 +438,7 @@ func (p *Pool) deductExpiryLocked(e *entry, d int64) {
 	// 清掉被扣穿的桶（保持升序；切片原地过滤）。
 	out := e.expiryBuckets[:0]
 	for _, b := range e.expiryBuckets {
-		if b.Remain > 0 {
+		if b.Remain > 0 && (b.ExpireAt.IsZero() || b.ExpireAt.After(now)) {
 			out = append(out, b)
 		}
 	}
@@ -981,6 +983,20 @@ func (p *Pool) List() []Status {
 	}
 	return out
 }
+
+// liveExpiryBuckets 拷贝一份仍有效的按日到期桶（精确时刻已过期的桶不再展示，issue #450）。
+// 返回后 JSON 序列化在锁外进行，不能与 NoteModelCost 的原地扣减共享底层数组。
+func liveExpiryBuckets(in []ExpiryBucket, now time.Time) []ExpiryBucket {
+	var out []ExpiryBucket
+	for _, b := range in {
+		if !b.ExpireAt.IsZero() && !b.ExpireAt.After(now) {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
 func (p *Pool) statusOf(uid string, e *entry) Status {
 	now := time.Now()
 	st := Status{
@@ -1008,8 +1024,8 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		CreditsEarliestExpiry:    e.creditsEarliestExpiry,
 		CreditsEarliestRemaining: e.creditsEarliestRemaining,
 		// 拷贝一份：List 返回后 JSON 序列化在锁外进行，不能与 NoteModelCost 的
-		// 原地扣减共享底层数组（数据竞争）。
-		CreditsExpiryBuckets: append([]ExpiryBucket(nil), e.expiryBuckets...),
+		// 原地扣减共享底层数组（数据竞争）。精确时刻已过期的桶不再展示（issue #450）。
+		CreditsExpiryBuckets: liveExpiryBuckets(e.expiryBuckets, now),
 		Priority:             p.priorityOf(uid),
 		Share:                p.shareOf(uid),
 		Cooling:              now.Before(e.until) || now.Before(e.breakerUntil),

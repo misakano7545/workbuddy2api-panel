@@ -2059,6 +2059,11 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 				out[i] = it
 				return
 			}
+			// CN 个人号：顺手把上游权威包分布写回池内到期桶（issue #450）。零额外上游
+			// 请求；企业/静态 Key/国际版走别的额度路径，不写回（避免把它们的桶清空）。
+			if !a.UsesEnterpriseBilling() && !a.IsGlobal() {
+				p.cfg.Pool.SetExpiryBuckets(s.UID, poolExpiryBuckets(upstream.ExpiryBucketsFromPackages(packs, time.Now())))
+			}
 			it.Packages = packs
 			it.Remain = remain
 			it.Size = size
