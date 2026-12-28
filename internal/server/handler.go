@@ -3917,6 +3917,12 @@ func modelQuotaCode(reason string) int {
 // 首帧与末帧几乎同时到）时，total−ttfb 只剩几毫秒，拿它当分母会把几百 token 除成
 // 上万 tok/s 的幻数。这种形态下「生成时长」根本不可测，诚实的分母只有端到端。
 //
+// minGenWindow 只拦住「毫秒级」的那个极端；窗口落在 200ms～几百 ms 的「长 TTFB +
+// 一次回吐」仍会除出幻数（issue #445 实测：TTFB 34.005s、总 34.256s、1554 token →
+// 6191 tok/s，把只有 10 条样本的小时均值拉到 857.5 tok/s）。因此再叠一道可信度守卫：
+// 折算速率高过 maxPlausibleTPS、或 TTFB 超过生成窗口的 maxTTFBGenRatio 倍，都视为
+// 生成窗口不可测，同样退回端到端（与上面同一兜底语义：保留样本、不改 vn 计数）。
+//
 // 用量账本（handler）与控制台流水行（logging.go）都走这一个函数：两处各算一遍时
 // 口径漂移过一次（流水行漏扣 TTFB、与面板数字对不上），共用是防再次分叉的唯一办法。
 func tokensPerSecond(completionTokens int64, total, ttfb time.Duration) (float64, bool) {
@@ -3925,7 +3931,11 @@ func tokensPerSecond(completionTokens int64, total, ttfb time.Duration) (float64
 	}
 	gen := total
 	if g := total - ttfb; g >= minGenWindow {
-		gen = g
+		rate := float64(completionTokens) / g.Seconds()
+		// 可信度守卫（issue #445）：速率或 TTFB/生成窗口比超出合理范围 → 窗口不可测。
+		if ttfb <= maxTTFBGenRatio*g && rate <= maxPlausibleTPS {
+			gen = g
+		}
 	}
 	return float64(completionTokens) / gen.Seconds(), true
 }
@@ -3935,6 +3945,20 @@ func tokensPerSecond(completionTokens int64, total, ttfb time.Duration) (float64
 // 末帧通常铺满剩余窗口，200ms 远低于正常生成时长，不影响真实快速输出（缓存命中后的
 // 爆发）被如实报告。
 const minGenWindow = 200 * time.Millisecond
+
+// 生成窗口可信度上限（issue #445）。
+//
+// maxPlausibleTPS：单次响应能报出的合理速率上限（tok/s）。实测正常样本峰顶约
+// 500 tok/s（12-26 18:39，4503ms 生成 2268 token）；攒批回吐的伪速率都在 850+，
+// 600 给真实提速留了余量，又能兜住「TTFB 不算太离谱、但窗口仍太短」的样本。
+//
+// maxTTFBGenRatio：TTFB 超过生成窗口的这个倍数时，说明首帧等了太久、剩下那截
+// 窗口不代表真实生成段（攒批样本多为 10~200 倍）。20 倍以内不动——短回答
+// （如 10 token / TTFB 4.8s / 窗口 372ms，比值 12.9）应保留原读数。
+const (
+	maxPlausibleTPS = 600.0
+	maxTTFBGenRatio = 20
+)
 
 // promptTooLongMessage 11115 透传 message：上游 body 原文（含真实 token 数/
 // 上限值/requestId，客户端自行排查）；空 body 兜底为可读分类短文案（不编造原文）。
