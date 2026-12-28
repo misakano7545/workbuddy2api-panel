@@ -1,0 +1,18 @@
+POST /v2/plugin/auth/token/refresh HTTP/1.1
+Accept: application/json, text/plain, */*
+Content-Type: application/json
+X-Domain: www.workbuddy.cn
+X-Refresh-Token: <REDACTED-REFRESH-TOKEN>
+X-Auth-Refresh-Source: plugin
+X-Request-ID: ce1f1b9057c94e6e4d4072ec09d6ce0b
+X-Device-Token: v3:<REDACTED>
+X-Client-Version: 5.13.2
+X-Client-Platform: windows
+X-Client-Product: WorkBuddy
+User-Agent: WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0
+X-Product: SaaS
+Authorization: Bearer <REDACTED>
+X-User-Id: 00000000-0000-4000-8000-000000000002
+Content-Length: 2
+Host: www.workbuddy.cn
+Connection: keep-alive

@@ -48,7 +48,7 @@ func TestChatAfterToolsRefusalInsertsAssistantAndRetries(t *testing.T) {
 	var bodies []string
 	up := &upstream.Client{
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			b, _ := io.ReadAll(r.Body)
+			b := []byte(readUpstreamBody(r))
 			bodies = append(bodies, string(b))
 			status, body := 200, sseOK
 			if !afterToolsInserted(string(b)) {

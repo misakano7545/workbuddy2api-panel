@@ -148,7 +148,7 @@ var globalModelsProbePaths = []string{
 // 调用方负责：仅在有 global 账号时调用（无则不探测）；GlobalEnabled 关闭时（逃生门）
 // 不得调用——本方法由 globalOn(a) 内部兜底，若账号因开关回落 cn 则返回 nil。
 func (c *Client) FetchGlobalModels(a *auth.Auth) []string {
-	names, _ := c.fetchGlobalModelsOnce(a)
+	names, _, _ := c.fetchGlobalModelsOnce([]*auth.Auth{a})
 	return names
 }
 
@@ -158,42 +158,81 @@ func (c *Client) FetchGlobalModels(a *auth.Auth) []string {
 // → nil（调用方按 ID 名单输出裸条目，不编造字段）。
 // 账号因 GlobalEnabled 开关回落 cn 时不探测（globalOn 兜底，零上游调用）。
 func (c *Client) FetchGlobalModelInfos(a *auth.Auth) []ModelInfo {
-	_, infos := c.fetchGlobalModelsOnce(a)
+	_, infos, _ := c.fetchGlobalModelsOnce([]*auth.Auth{a})
 	return infos
 }
 
-// fetchGlobalModelsOnce 单次探测决策（缓存命中/负缓存/触发探测），返回 (names, infos)。
-// 纯动态：成功 = 并集结果去重；一切失败 = nil（不回落静态）。
-// infos 仅对象形态成功探测时非 nil。
-func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []ModelInfo) {
-	if !c.globalOn(a) {
-		// 逃生门兜底：账号不路由 global 上游 → 不探测（零上游调用）。
-		return nil, nil
+// FetchGlobalModelsAny 同 FetchGlobalModels，但按候选账号顺序顺延探测（首个成功即返回），
+// 返回实际用上的账号（全部失败时为最后尝试的账号，nil 仅出现在候选全被过滤）。
+// 单号 401 让整份目录一直拉不到、池里其它号却从不被尝试，是生态同型缺陷
+// （TraeWorkAssistant#297），故目录探测不再只认一个号。
+func (c *Client) FetchGlobalModelsAny(accts []*auth.Auth) ([]string, *auth.Auth) {
+	names, _, used := c.fetchGlobalModelsOnce(accts)
+	return names, used
+}
+
+// FetchGlobalModelInfosAny 同 FetchGlobalModelInfos，多号顺延（见 FetchGlobalModelsAny）。
+func (c *Client) FetchGlobalModelInfosAny(accts []*auth.Auth) ([]ModelInfo, *auth.Auth) {
+	_, infos, used := c.fetchGlobalModelsOnce(accts)
+	return infos, used
+}
+
+// fetchGlobalModelsOnce 单次探测决策（缓存命中/负缓存/触发探测），返回 (names, infos, 所用账号)。
+// 纯动态：成功 = 并集结果去重；一切失败 = 沿用上次快照（无则 nil，不回落静态）。
+// infos 仅对象形态成功探测时非 nil。候选里 globalOn 不成立的（GlobalEnabled 关或
+// 账号回落 cn）直接剔除，全被剔除 → 零上游调用。逐个候选探测，首个成功即停。
+func (c *Client) fetchGlobalModelsOnce(accts []*auth.Auth) (names []string, infos []ModelInfo, used *auth.Auth) {
+	cands := make([]*auth.Auth, 0, len(accts))
+	for _, a := range accts {
+		if c.globalOn(a) {
+			cands = append(cands, a)
+		}
 	}
+	if len(cands) == 0 {
+		// 逃生门兜底：账号不路由 global 上游 → 不探测（零上游调用）。
+		return nil, nil, nil
+	}
+	used = cands[0]
 
 	c.globalModels.Lock()
 	if len(c.globalModels.names) > 0 && time.Since(c.globalModels.fetched) < globalModelsTTL {
 		names, infos := c.globalModels.names, c.globalModels.infos
 		c.globalModels.Unlock()
-		return names, infos
+		return names, infos, used
 	}
 	if !c.globalModels.lastFail.IsZero() && time.Since(c.globalModels.lastFail) < globalModelsFailCooldown {
 		// 负缓存冷却期内：不打上游；有上次成功快照就沿用（失败回退），没有才 nil。
 		names, infos := c.globalModels.names, c.globalModels.infos
 		c.globalModels.Unlock()
-		return names, infos
+		return names, infos, used
 	}
 	c.globalModels.Unlock()
 
-	names, infos, efforts, defaults, source, err := c.probeGlobalModels(a)
-	if err != nil || len(names) == 0 {
+	var efforts map[string][]string
+	var defaults map[string]string
+	var source string
+	ok := false
+	for _, a := range cands {
+		used = a
+		var err error
+		names, infos, efforts, defaults, source, err = c.probeGlobalModels(a)
+		if err == nil && len(names) > 0 {
+			ok = true
+			break
+		}
+		if err == nil {
+			err = fmt.Errorf("global models api returned empty list")
+		}
+		log.Printf("WARN: [upstream] fetch global models: acct=%s 探测失败（%v），尝试下一个账号", a.UID, err)
+	}
+	if !ok {
 		// 探测失败：负缓存；不清空上次成功快照（失败回退，别再让 global 模型表
 		// 整段消失），有快照就沿用。
 		c.globalModels.Lock()
 		c.globalModels.lastFail = time.Now()
 		staleNames, staleInfos := c.globalModels.names, c.globalModels.infos
 		c.globalModels.Unlock()
-		return staleNames, staleInfos
+		return staleNames, staleInfos, used
 	}
 	// global 域 effort 能力：探测下发的 supportedEfforts/defaultEffort 权威写入 global 桶
 	// （raw remote，不并入静态表——静态兜底在 prepareBody 的 globalEffortMap 与
@@ -226,7 +265,7 @@ func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []Mo
 	c.globalModels.lastFail = time.Time{}
 	c.globalModels.source = source
 	c.globalModels.Unlock()
-	return merged, infos
+	return merged, infos, used
 }
 
 // visibleChatModelID 报告 id 能否作为对话模型进 global 的 /v1/models 名单。

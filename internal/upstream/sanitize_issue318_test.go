@@ -28,7 +28,7 @@ func TestDefaultScopeKeepsUserLiteral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, _ := prepareBodyOpt(body, true, c.brandScopeGlobal(), nil, nil, nil, "", nil, "", "", false, 0, "", "")
+	out, _, _ := prepareBodyOpt(body, true, c.brandScopeGlobal(), nil, nil, nil, "", nil, "", "", false, 0, "", "", "")
 
 	var got map[string]any
 	if err := json.Unmarshal(out, &got); err != nil {

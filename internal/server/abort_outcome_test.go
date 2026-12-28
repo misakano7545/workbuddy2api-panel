@@ -41,3 +41,32 @@ func TestStreamFinishAbortIsNotSuccess(t *testing.T) {
 		})
 	}
 }
+
+// 非流式（聚合）路径同样把 abort/error 终态记成 stream_error：此前这里无条件记
+// success，客户端报 finish_reason=abort 时面板里查不到失败请求（issue #432）。
+func TestSyncFinishAbortIsNotSuccess(t *testing.T) {
+	for _, finish := range []string{"abort", "aborted", "error", "network_error", "stop"} {
+		t.Run(finish, func(t *testing.T) {
+			sse := `data: {"id":"demo","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"partial"}}]}` + "\n\n" +
+				`data: {"id":"demo","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"` + finish + `"}],"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13}}` + "\n\ndata: [DONE]\n\n"
+			up := newFakeUpstream(t, func(string) (int, string, bool) { return http.StatusOK, sse, true })
+			reqLog := reqlog.New(reqlog.Config{})
+			t.Cleanup(reqLog.Close)
+			h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "fixture", ExpiresAt: 9999999999}), Upstream: up, RequestLog: reqLog})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+				strings.NewReader(`{"model":"glm-5.2","stream":false,"messages":[{"role":"user","content":"synthetic"}]}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+			}
+			recent := reqLog.Snapshot().Recent
+			expected := reqlog.OutcomeSuccess
+			if abnormalFinishReason(finish) {
+				expected = reqlog.OutcomeStreamError
+			}
+			if len(recent) != 1 || recent[0].Outcome != expected || recent[0].FinishReason != finish {
+				t.Fatalf("request result=%+v, want outcome=%s finish=%q", recent, expected, finish)
+			}
+		})
+	}
+}

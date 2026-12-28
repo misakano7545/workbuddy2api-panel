@@ -1,11 +1,10 @@
-// ua_family_test.go 2026-10-30 双版本真机抓包固化的「UA 分族」与「XRW 归属」结论。
-//
-// 同一台机器、同一个已登录会话里，官方客户端同时发两种 UA 与两种 XRW 形态，
+// ua_family_test.go 「UA 分族」与「XRW 归属」结论（2026-10-30 首抓，2026-12-25 GL 5.13.4
+// 复核）：同一台机器、同一个已登录会话里，官方客户端同时发两种 UA 与两种 XRW 形态，
 // 由**哪条代码路径发的**决定，不是按 realm 切：
 //
-//	               UA                                           XRW
-//	chat（SDK）    WorkBuddy/<ver> <slug>/<ver> CLI/<cli>       有
-//	RPC/REST       <slug>/<ver> <slug>/<ver> CLI/<cli>          无
+//	               UA                                     XRW
+//	chat（SDK）    WorkBuddy/<ver> WorkBuddy/<ver> CLI/…  无（5.13.x 起）
+//	RPC/REST       <slug>/<ver> <slug>/<ver> CLI/…         无
 //
 // 网关两处都发错过一次：RPC 用了 chat 的首段（驼峰），chat 继承了 RPC 的头族。
 package upstream
@@ -25,11 +24,11 @@ func TestRPCUAFirstSegmentIsSlug(t *testing.T) {
 	gl := &auth.Auth{UID: "u3", AccessToken: "at", Domain: "www.workbuddy.ai"}
 	cn := &auth.Auth{UID: "u1", AccessToken: "at"}
 
-	if got, want := c.rpcUAFor(gl), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := c.rpcUAFor(gl), "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"; got != want {
 		t.Errorf("国际 RPC UA=%q want %q", got, want)
 	}
 	// CN 下 RPC 与 chat 同值（品牌段本来就是驼峰），这是唯一允许相等的组合。
-	if got, want := c.rpcUAFor(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
+	if got, want := c.rpcUAFor(cn), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"; got != want {
 		t.Errorf("国内 RPC UA=%q want %q", got, want)
 	}
 
@@ -37,24 +36,25 @@ func TestRPCUAFirstSegmentIsSlug(t *testing.T) {
 	if c.rpcUAFor(gl) == c.userAgent(gl) {
 		t.Errorf("国际版 RPC UA 与 chat UA 不应相等，都是 %q", c.rpcUAFor(gl))
 	}
-	if got, want := c.userAgent(gl), "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := c.userAgent(gl), "WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0"; got != want {
 		t.Errorf("国际 chat UA=%q want %q", got, want)
 	}
 }
 
-// TestXRequestedWithOnlyChat X-Requested-With 只属于 chat 那条链。
+// TestXRequestedWithNotOnChat 5.13.x 起 chat 不再带 X-Requested-With。
 //
-// 全量抓包（125 条路径）按 UA 族切开后：RPC 族 56/56 无此头，渲染器族 10/10 有，
-// chat 5/5 有。网关曾经在 CommonHeaders 里全局注入，等于给 refresh / report /
-// busy / console-as 全部多盖一个客户端不发的头。
-func TestXRequestedWithOnlyChat(t *testing.T) {
+// 2026-12-25 CN 5.13.2 真机抓包：main + auxiliary 两条 /v2/chat/completions 都没有
+// 该头（5.9.3/5.11.3 时代 chat 带它，5.13.x 的 chat 改由内置 CLI 模型层直发）。
+// RPC 族（/v2/report、/v2/chat/busy、/console/as/*、refresh）同样不发；只有 /v3/config
+// 等少数路径带。
+func TestXRequestedWithNotOnChat(t *testing.T) {
 	c := &Client{}
 	a := &auth.Auth{UID: "u1", AccessToken: "at"}
 
 	chat := httptest.NewRequest(http.MethodPost, "https://example.invalid/v2/chat/completions", nil)
 	c.ChatHeaders(chat, a, "", ChatMeta{ConversationID: "c1"})
-	if got := chat.Header.Get("X-Requested-With"); got != "XMLHttpRequest" {
-		t.Errorf("chat X-Requested-With=%q want XMLHttpRequest", got)
+	if got := chat.Header.Get("X-Requested-With"); got != "" {
+		t.Errorf("chat X-Requested-With=%q want 空（5.13.x chat 不带）", got)
 	}
 
 	for _, path := range []string{

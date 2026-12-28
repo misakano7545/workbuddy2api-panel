@@ -45,7 +45,7 @@ func (f *searchToolFake) client() *upstream.Client {
 						`"total_results":5,"response_time_ms":631}`))}, nil
 			}
 			f.chatCalls++
-			f.chatBodies = append(f.chatBodies, string(raw))
+			f.chatBodies = append(f.chatBodies, decodeUpstreamBody(raw))
 			if f.chatCalls == 1 {
 				return &http.Response{StatusCode: 200, Header: sseHdr(),
 					Body: io.NopCloser(strings.NewReader(webSearchCallStream()))}, nil

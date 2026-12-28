@@ -33,6 +33,7 @@ import (
 
 	auth2 "github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/loginsite"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 // 上游常量：站点表与 UA 统一来自 internal/loginsite（官方口径唯一来源）。
@@ -308,15 +309,30 @@ func loginDeviceNonce() string {
 // 取不到就返回空串（调用方据此不发该头）——伪造比缺失更容易被判成非客户端。
 // 来源：CODEBUDDY_LOGIN_DEVICE_TOKEN 环境变量，或 CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE。
 func loginDeviceToken() string {
-	if v := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN")); upstream.ValidDeviceToken(v) && len(v) <= upstream.DeviceTokenMaxLen {
 		return v
 	}
 	if p := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE")); p != "" {
 		if b, err := os.ReadFile(p); err == nil {
-			return strings.TrimSpace(string(b))
+			if v := strings.TrimSpace(string(b)); upstream.ValidDeviceToken(v) && len(v) <= upstream.DeviceTokenMaxLen {
+				return v
+			}
 		}
 	}
 	return ""
+}
+
+// loginTokenHeaders auth/token 端点的头族：CN 站点（或显式打开国际版开关）带设备令牌，
+// 与面板 OAuth 登录链路一致；国际版默认不带（避免多号共用设备令牌）。
+func loginTokenHeaders(site loginsite.Site) map[string]string {
+	h := site.HeadersForToken()
+	if tok := loginDeviceToken(); tok != "" {
+		intl := site.Realm == loginsite.RealmGlobal
+		if !intl || strings.EqualFold(strings.TrimSpace(os.Getenv("WB2A_DEVICE_TOKEN_INTL")), "true") {
+			h["X-Device-Token"] = tok
+		}
+	}
+	return h
 }
 
 // runPoll 执行 poll 子命令：读 state 文件（realm/site 校验），向站点 token 端点
@@ -342,7 +358,7 @@ func runPoll(site loginsite.Site, statePath string, client *http.Client, out io.
 		fatal("site mismatch: state file site=%q, command site=%q（url 与 poll 需同一站点）", ls.Site, site.ID)
 	}
 	// auth/token 真机是唯一不带 x-domain 的端点（只有公共头 + 四个 x-no-*）。
-	tokenH := withExtra(commonHeaders(site), site.HeadersForToken())
+	tokenH := withExtra(commonHeaders(site), loginTokenHeaders(site))
 	// handlePollLogin (oauth.go:108-162)：auth/token 是权威登录状态端点，
 	// pending 时业务码 11217，完成时 code=0 + token bundle
 	tokRaw, status, errTok := doJSON(client, http.MethodGet, site.API+"/v2/plugin/auth/token?state="+ls.State, tokenH, nil)

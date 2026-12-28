@@ -47,13 +47,20 @@ type Settings struct {
 	TimeoutSeconds   int    `json:"timeout_seconds"`
 	FailureThreshold int    `json:"failure_threshold"`
 	SuccessThreshold int    `json:"success_threshold"`
+	// MaxBindingsPerProxy 每个代理最多绑定几个账号（0 = 不限）。只约束按地区自动分配；
+	// 显式指定节点不设上限，调低上限也不会挪走已经绑着的号。
+	MaxBindingsPerProxy int `json:"max_bindings_per_proxy"`
+	// RebindMinutes 代理连续不可用超过多少分钟后，把自动分配的账号改绑到同地区
+	// 绑号最少的可用代理（0 = 关闭，默认关）。手工指定的固定绑定不参与改绑。
+	RebindMinutes int `json:"rebind_minutes"`
 }
 
 func DefaultSettings() Settings {
 	// timeout 30s：hub#63 同款教训——探测预算必须大于资源最坏情况，否则测出来的是
 	// 「我们没耐心」而不是「节点坏了」。默认 10s 对跨境 TLS 握手 + TTFB 太紧，
 	// 慢节点会因探测超时连续 3 次被误判 unhealthy 出轮转。
-	return Settings{"https://www.workbuddy.cn/", 60, 30, 3, 2}
+	return Settings{URL: "https://www.workbuddy.cn/", IntervalSeconds: 60, TimeoutSeconds: 30,
+		FailureThreshold: 3, SuccessThreshold: 2}
 }
 
 func (s Settings) validate() error {
@@ -65,12 +72,24 @@ func (s Settings) validate() error {
 		s.FailureThreshold < 1 || s.FailureThreshold > 100 || s.SuccessThreshold < 1 || s.SuccessThreshold > 100 {
 		return errors.New("health interval must be 1-86400s, timeout 1-300s, thresholds 1-100")
 	}
+	if s.MaxBindingsPerProxy < 0 || s.MaxBindingsPerProxy > 1000 {
+		return errors.New("max_bindings_per_proxy must be 0-1000 (0 = unlimited)")
+	}
+	if s.RebindMinutes < 0 || s.RebindMinutes > 10080 {
+		return errors.New("rebind_minutes must be 0-10080 (0 = disabled)")
+	}
 	return nil
 }
 
 type Binding struct {
 	Mode    string `json:"mode"`
 	ProxyID string `json:"proxy_id,omitempty"`
+	// Auto 是自动挑选/按地区自动分配出来的绑定：旧式 fixed+auto 会在开启
+	// settings.rebind_minutes 时被改绑；region 模式始终带 Auto。
+	Auto bool `json:"auto,omitempty"`
+	// Region 是「固定地区」绑定的地区键（如 HK、CN|广东）。region 模式下持久化，
+	// ProxyID 记录当前节点；节点不健康时只在本地区内换节点，不跨地区。
+	Region string `json:"region,omitempty"`
 }
 
 // realmKey 把 realm 归一化成配置键；只有 cn / global 合法，其余返回空（= 不匹配）。
@@ -105,6 +124,9 @@ type health struct {
 	attemptedAt time.Time
 	latencyMS   int64
 	lastError   string
+	// downSince 连续不可用的起点（首次失败时记下，成功清零）。只在开启
+	// settings.rebind_minutes 时用于自动改绑的时间判据。
+	downSince time.Time
 }
 
 type View struct {
@@ -124,6 +146,9 @@ type View struct {
 	BoundCount  int       `json:"bound_count"`
 	// Exit 出口画像（国家 / 住宅或机房 / ISP / ASN）。空字段 = 不知道，不是「没问题」。
 	Exit ExitInfo `json:"exit"`
+	// RegionKey / RegionLabel 由 Exit 推导的自动分组键与显示名；空键归「未知地区」。
+	RegionKey   string `json:"region_key"`
+	RegionLabel string `json:"region_label"`
 }
 
 type Snapshot struct {
@@ -159,11 +184,13 @@ type Manager struct {
 	checking   map[string]bool
 	requested  map[string]bool
 	transports map[string]*http.Transport
-	base       *http.Transport
-	dialer     *net.Dialer
-	tlsOver    TLSOverFunc // 经代理的 HTTPS 用它在隧道上握手（SetTLSOver）；nil = net/http 原生握手
-	closed     bool
-	wake       chan struct{}
+	// warps 每节点一份 WARP 隧道（见 warp.go），惰性创建，reset/Close 时关设备。
+	warps   map[string]*warpTunnel
+	base    *http.Transport
+	dialer  *net.Dialer
+	tlsOver TLSOverFunc // 经代理的 HTTPS 用它在隧道上握手（SetTLSOver）；nil = net/http 原生握手
+	closed  bool
+	wake    chan struct{}
 	// Shared by periodic and manual probes, including concurrent HTTP handlers.
 	slots chan struct{}
 	// exit 每个节点的出口画像（ip / 国家 / 住宅或机房 / ISP），见 intel.go。
@@ -190,7 +217,7 @@ func New(path string, base *http.Transport, dialer *net.Dialer) (*Manager, error
 		path: path, base: base.Clone(), dialer: dialer,
 		data:   disk{Nodes: []node{}, Bindings: map[string]Binding{}, Realms: map[string]Binding{}, Settings: DefaultSettings()},
 		health: map[string]health{}, generation: map[string]uint64{}, checking: map[string]bool{}, requested: map[string]bool{},
-		transports: map[string]*http.Transport{}, wake: make(chan struct{}, 1), slots: make(chan struct{}, 8),
+		transports: map[string]*http.Transport{}, warps: map[string]*warpTunnel{}, wake: make(chan struct{}, 1), slots: make(chan struct{}, 8),
 		exit: map[string]ExitInfo{}, firstProbe: make(chan struct{}),
 	}
 	if path != "" {
@@ -242,10 +269,10 @@ func parseURL(raw string) (*url.URL, error) {
 		return nil, errors.New("invalid proxy URL")
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
-	defaultPort := map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}[u.Scheme]
+	defaultPort := map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080", "warp": warpEndpointPort}[u.Scheme]
 	if defaultPort == "" || u.Hostname() == "" || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		(u.Path != "" && u.Path != "/") || (u.User != nil && u.User.Username() == "") {
-		return nil, errors.New("proxy URL requires http/https/socks5/socks5h, host and optional credentials; paths and queries are unsupported")
+		return nil, errors.New("proxy URL requires http/https/socks5/socks5h/warp, host and optional credentials; paths and queries are unsupported")
 	}
 	port := u.Port()
 	if port == "" {
@@ -257,6 +284,11 @@ func parseURL(raw string) (*url.URL, error) {
 	}
 	u.Host = net.JoinHostPort(strings.ToLower(u.Hostname()), strconv.Itoa(n))
 	u.Path, u.RawPath = "", ""
+	if u.Scheme == "warp" {
+		if err := validateWarpUser(u); err != nil {
+			return nil, err
+		}
+	}
 	return u, nil
 }
 
@@ -305,7 +337,7 @@ func (m *Manager) Snapshot() Snapshot {
 	s := Snapshot{Proxies: []View{}, Bindings: d.Bindings, Realms: d.Realms, Health: d.Settings}
 	counts := map[string]int{}
 	for _, b := range d.Bindings {
-		if b.Mode == "fixed" {
+		if b.Mode == "fixed" || b.Mode == "region" {
 			counts[b.ProxyID]++
 		}
 	}
@@ -328,7 +360,7 @@ func (m *Manager) Snapshot() Snapshot {
 			ID: n.ID, Name: n.Name, URL: u.String(), Protocol: u.Scheme, PasswordSet: passwordSet,
 			Enabled: n.Enabled, Status: status, Checking: m.checking[n.ID], LatencyMS: h.latencyMS,
 			CheckedAt: h.checkedAt, LastError: h.lastError, Failures: h.failures, Successes: h.successes, BoundCount: counts[n.ID],
-			Exit: m.exit[n.ID],
+			Exit: m.exit[n.ID], RegionKey: m.exit[n.ID].RegionKey(), RegionLabel: m.exit[n.ID].RegionLabel(),
 		})
 	}
 	return s
@@ -480,13 +512,17 @@ func (m *Manager) resetLocked(id string) {
 			delete(m.transports, k)
 		}
 	}
+	if t := m.warps[id]; t != nil {
+		t.close()
+		delete(m.warps, id)
+	}
 }
 
 func (m *Manager) Delete(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, b := range m.data.Bindings {
-		if b.Mode == "fixed" && b.ProxyID == id {
+		if (b.Mode == "fixed" || b.Mode == "region") && b.ProxyID == id {
 			return ErrBound
 		}
 	}
@@ -512,18 +548,40 @@ func (m *Manager) Delete(id string) error {
 func (m *Manager) validateBindingLocked(b Binding) error {
 	switch b.Mode {
 	case "random", "direct":
-		if b.ProxyID != "" {
+		if b.ProxyID != "" || b.Region != "" || b.Auto {
 			return errors.New("proxy_id is only valid in fixed mode")
 		}
 	case "fixed":
+		if b.Region != "" {
+			return errors.New("region is only valid in region mode")
+		}
 		for _, n := range m.data.Nodes {
 			if n.ID == b.ProxyID {
 				return nil
 			}
 		}
 		return ErrNotFound
+	case "region":
+		if !b.Auto {
+			return errors.New("region mode requires auto")
+		}
+		if strings.TrimSpace(b.Region) == "" {
+			return errors.New("region is required")
+		}
+		if b.ProxyID == "" {
+			return errors.New("proxy_id is required for region mode")
+		}
+		for _, n := range m.data.Nodes {
+			if n.ID == b.ProxyID {
+				if region := m.exit[b.ProxyID].RegionKey(); region != "" && region != b.Region {
+					return errors.New("proxy does not belong to region")
+				}
+				return nil
+			}
+		}
+		return ErrNotFound
 	default:
-		return errors.New("proxy mode must be random, direct or fixed")
+		return errors.New("proxy mode must be random, direct, fixed or region")
 	}
 	return nil
 }
@@ -531,6 +589,7 @@ func (m *Manager) validateBindingLocked(b Binding) error {
 func (m *Manager) Bind(uid string, b Binding) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	b.Auto = false // 手工绑定不参与自动改绑；自动分配走 BindAutoByRegion
 	if err := m.validateBindingLocked(b); err != nil {
 		return err
 	}
@@ -551,8 +610,12 @@ func (m *Manager) BindRealm(realm string, b Binding) error {
 	if realmKey(realm) == "" {
 		return errors.New("realm must be cn or global")
 	}
+	if b.Mode == "region" {
+		return errors.New("realm does not support region mode")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	b.Auto = false
 	if err := m.validateBindingLocked(b); err != nil {
 		return err
 	}
@@ -636,6 +699,41 @@ func (m *Manager) selectLocked(uid, realm string) (node, bool, error) {
 	if b.Mode == "direct" {
 		return node{}, false, nil
 	}
+	if b.Mode == "region" {
+		if strings.TrimSpace(b.Region) == "" {
+			return node{}, false, &Error{ProxyID: b.ProxyID, Reason: "region is required"}
+		}
+		var current *node
+		for _, n := range m.data.Nodes {
+			if n.ID == b.ProxyID {
+				copy := n
+				current = &copy
+				break
+			}
+		}
+		if current != nil && current.Enabled && m.health[current.ID].status != "unhealthy" {
+			return *current, true, nil
+		}
+		d := m.copyLocked()
+		counts := bindingCounts(d)
+		if current != nil && counts[current.ID] > 0 {
+			counts[current.ID]--
+		}
+		repl, err := m.pickRegionNodeLocked(b.Region, counts, d.Nodes)
+		if err != nil {
+			return node{}, false, &Error{ProxyID: b.ProxyID, Reason: err.Error()}
+		}
+		if repl.ID != b.ProxyID {
+			if _, ok := d.Bindings[uid]; ok {
+				b.ProxyID = repl.ID
+				d.Bindings[uid] = b
+				if err := m.commitLocked(d); err != nil {
+					return node{}, false, &Error{ProxyID: repl.ID, Reason: "save region binding: " + err.Error()}
+				}
+			}
+		}
+		return repl, true, nil
+	}
 	if b.Mode != "fixed" {
 		anyEnabled := false
 		for _, n := range m.data.Nodes {
@@ -689,5 +787,9 @@ func (m *Manager) Close() {
 	m.closed = true
 	for _, tr := range m.transports {
 		tr.CloseIdleConnections()
+	}
+	for id, t := range m.warps {
+		t.close()
+		delete(m.warps, id)
 	}
 }

@@ -24,34 +24,34 @@ func globalAuth() *auth.Auth {
 
 // v3ProbeUACNForTest 国内版 /v3/config 实测 UA（默认 Client、CN 账号）。
 //
-// 2026-12-16 国内 5.13.1 动态抓包：真机 /v3/config 改为三段式 RPC UA
+// 2026-12-16 国内 5.13.1 动态抓包（版本段现跟 5.13.2）：真机 /v3/config 改为三段式 RPC UA
 // （并带 X-Requested-With），不再是旧的两段式。
-const v3ProbeUACNForTest = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
+const v3ProbeUACNForTest = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
 
-// TestUARealmBrand 首段恒驼峰 WorkBuddy，只有第二段品牌随 realm 变。
+// TestUARealmBrand chat 族 UA 两段都是驼峰 WorkBuddy（5.13.x 起两版一致）。
 //
-// 2026-10-30 双版本真机抓包（chat 链 /v2/chat/completions）：
+// 2026-12-25 国际版 5.13.4 真机抓包（/v2/chat/completions）：两段都是驼峰；
+// 2026-12-16 国内版 5.13.1/5.13.2 同样。
 //
-//	CN 5.13.1    → WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
-//	global 5.12.5 → WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0
+//	CN 5.13.2    → WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0
+//	global 5.13.4 → WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0
 //
-// 关键：首段永远是驼峰 `WorkBuddy`——官方 chat 走 OpenAI SDK 的 buildUserAgent，
-// 首段取 productName 原样，第二段才是打包期改写的 slug。曾把 global 首段也写成
-// `workbuddy-ai/`（与 /v2/report 那类非 SDK 请求混淆），与 chat 真机不符。
+// 关键：首段永远是驼峰 `WorkBuddy`；5.8.4 时代 GL 第二段是打包期 slug
+// `workbuddy-ai`，5.13.x 上游已统一。slug 现在只出现在 RPC 族（见 TestRPCUAFirstSegmentIsSlug）。
 func TestUARealmBrand(t *testing.T) {
 	c := New()
 
 	cn := &auth.Auth{UID: "u-c", AccessToken: "at"}
-	if got, want := c.userAgent(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
+	if got, want := c.userAgent(cn), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"; got != want {
 		t.Errorf("CN UA=%q want %q", got, want)
 	}
-	if got, want := c.userAgent(globalAuth()), "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := c.userAgent(globalAuth()), "WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0"; got != want {
 		t.Errorf("global UA=%q want %q", got, want)
 	}
 	// 显式配置仍然赢（用户自定义品牌/版本）。
 	c.ClientVersion = "9.9.9"
 	c.CliVersion = "1.2.3"
-	if got, want := c.userAgent(globalAuth()), "WorkBuddy/9.9.9 workbuddy-ai/9.9.9 CLI/1.2.3"; got != want {
+	if got, want := c.userAgent(globalAuth()), "WorkBuddy/9.9.9 WorkBuddy/9.9.9 CLI/1.2.3"; got != want {
 		t.Errorf("override UA=%q want %q", got, want)
 	}
 }
@@ -60,8 +60,8 @@ func TestUARealmBrand(t *testing.T) {
 //
 // 2026-12-16 CN 5.13.1 与 GL 5.12.5 动态抓包：/v3/config 均为三段 RPC UA：
 //
-//	CN 5.13.1    → WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
-//	global 5.12.5 → workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0
+//	CN 5.13.1    → WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0
+//	global 5.12.5 → workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0
 //
 // 更早的 `CodeBuddyIDE/4.12.0 CodeBuddy/4.12.0` /
 // `CLI/2.63.2 CodeBuddy/2.63.2` 两个串在 WorkBuddy 分发包里根本不存在。
@@ -69,14 +69,14 @@ func TestV3ProbeUAOfficial(t *testing.T) {
 	c := New()
 	cn := &auth.Auth{UID: "u-c", AccessToken: "at"}
 
-	if got, want := c.v3ProbeUA(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
+	if got, want := c.v3ProbeUA(cn), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"; got != want {
 		t.Errorf("CN v3ProbeUA=%q want %q", got, want)
 	}
-	if got, want := c.v3ProbeUA(globalAuth()), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := c.v3ProbeUA(globalAuth()), "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"; got != want {
 		t.Errorf("global v3ProbeUA=%q want %q", got, want)
 	}
 	// 第二路与主路同串（真机只有这一种形态；双路只为沿用 global 的并集调用链）。
-	if got, want := c.v3ProbeUALite(cn), "WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
+	if got, want := c.v3ProbeUALite(cn), "WorkBuddy/5.13.2 CLI/2.185.0"; got != want {
 		t.Errorf("CN v3ProbeUALite=%q want %q", got, want)
 	}
 	// 任何一路都不许再出现 CodeBuddy 字面量。
@@ -102,20 +102,28 @@ func TestBillingUAAxiosBothRealms(t *testing.T) {
 	}
 }
 
-// TestIdentityHeadersPersonalSendsNone 个人号三头全不发。
+// TestIdentityHeadersPersonalSendsBearer 个人号发 X-Auth-Method: bearer +
+// X-Userinfo {uin, token_source: bearer}，不发 X-Id-Source。
 //
-// 反编译的 runIdentityHeaders() 只在「有 enterpriseId / idSource / token_source 任一」
-// 时才发 X-Userinfo；真机个人号抓包里 X-Userinfo / X-Auth-Method / X-Id-Source 全都不存在。
-// 凭「个人号也该有」去补空值是伪造指纹，比不发更容易被识别。
-func TestIdentityHeadersPersonalSendsNone(t *testing.T) {
+// 2026-12-25 CN 5.13.2 真机抓包：5.13.x 起个人号也发这两个头（5.8.x/5.9.x 时代个人号
+// 两头都不发，旧结论已过期）。method 取鉴权方式 bearer，不是 JWT 的 token_source 声明。
+func TestIdentityHeadersPersonalSendsBearer(t *testing.T) {
 	c := New()
 	a := globalAuth()
 	req := httptest.NewRequest("POST", "https://www.workbuddy.ai/v2/chat/completions", nil)
 	c.injectIdentityHeaders(req, a)
-	for _, h := range []string{"X-Userinfo", "X-Auth-Method", "X-Id-Source"} {
-		if v := req.Header.Get(h); v != "" {
-			t.Errorf("个人号不该发 %s=%q", h, v)
-		}
+	if got := req.Header.Get("X-Auth-Method"); got != "bearer" {
+		t.Errorf("个人号 X-Auth-Method=%q want bearer", got)
+	}
+	m := decodeUserinfo(t, req)
+	if m["uin"] != a.UID || m["token_source"] != "bearer" {
+		t.Errorf("X-Userinfo=%v want uin=%s token_source=bearer", m, a.UID)
+	}
+	if _, ok := m["owner_uin"]; ok {
+		t.Errorf("个人号不该有 owner_uin: %v", m)
+	}
+	if v := req.Header.Get("X-Id-Source"); v != "" {
+		t.Errorf("个人号无 id_source 声明时不该发 X-Id-Source=%q", v)
 	}
 }
 
@@ -146,28 +154,30 @@ func TestIdentityHeadersEnterpriseUserinfo(t *testing.T) {
 	if payload["owner_uin"] != "ent-1" {
 		t.Errorf("owner_uin=%q want ent-1", payload["owner_uin"])
 	}
-	if _, ok := payload["token_source"]; ok {
-		t.Errorf("无 token_source 时不该写入该键（不是写空串）：%v", payload)
+	// 5.13.x 起 token_source 恒为 bearer（抓包实测），不再缺省。
+	if payload["token_source"] != "bearer" {
+		t.Errorf("token_source=%q want bearer", payload["token_source"])
 	}
 }
 
-// TestIdentityHeadersPersonalWithTokenSourceSendsNone 个人号即使 token 带
-// token_source 也不发 X-Auth-Method / X-Userinfo（issue #51）。
-//
-// 背景：`login.sh` 的设备流拿到的 CN token 声明里有 token_source=enterprise_switch，
-// 旧逻辑据此给个人号注入了这两个头；而两版客户端的个人号真机抓包都没有它们
-// （capture/raw3/001-chat.json 国际版、capture/raw8/002-chat.json 国内版）。
-// token_source 是 token 的来路，不是账号身份——个人号 enterpriseId 为空即无企业语义。
-func TestIdentityHeadersPersonalWithTokenSourceSendsNone(t *testing.T) {
+// TestIdentityHeadersPersonalIgnoresJWTTokenSource 个人号的 X-Auth-Method 取 bearer，
+// **不看** JWT 的 token_source 声明（5.13.2 抓包：该号 JWT 声明 enterprise_switch，
+// 线上 X-Auth-Method 是 bearer、X-Userinfo.token_source 也是 bearer）。
+func TestIdentityHeadersPersonalIgnoresJWTTokenSource(t *testing.T) {
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"token_source":"enterprise_switch"}`))
 	a := &auth.Auth{UID: "u1", AccessToken: "h." + payload + ".s"} // 无 EnterpriseID = 个人号
 	req := httptest.NewRequest("POST", "https://example/v2/chat/completions", nil)
 	New().injectIdentityHeaders(req, a)
 
-	for _, h := range []string{"X-Auth-Method", "X-Userinfo", "X-Id-Source"} {
-		if v := req.Header.Get(h); v != "" {
-			t.Errorf("个人号不该发 %s=%q（官方两版个人号都没有这个头）", h, v)
-		}
+	if got := req.Header.Get("X-Auth-Method"); got != "bearer" {
+		t.Errorf("X-Auth-Method=%q want bearer（不取 JWT token_source 声明）", got)
+	}
+	m := decodeUserinfo(t, req)
+	if m["token_source"] != "bearer" {
+		t.Errorf("X-Userinfo.token_source=%q want bearer", m["token_source"])
+	}
+	if v := req.Header.Get("X-Id-Source"); v != "" {
+		t.Errorf("无 id_source 声明时不该发 X-Id-Source=%q", v)
 	}
 }
 
@@ -178,13 +188,13 @@ func TestIdentityHeadersEnterpriseWithTokenSource(t *testing.T) {
 	req := httptest.NewRequest("POST", "https://example/v2/chat/completions", nil)
 	New().injectIdentityHeaders(req, a)
 
-	if got := req.Header.Get("X-Auth-Method"); got != "enterprise_switch" {
-		t.Fatalf("企业号 X-Auth-Method=%q want enterprise_switch", got)
+	if got := req.Header.Get("X-Auth-Method"); got != "bearer" {
+		t.Fatalf("企业号 X-Auth-Method=%q want bearer（5.13.x 取鉴权方式，不取 JWT 声明）", got)
 	}
 	dec, _ := base64.StdEncoding.DecodeString(req.Header.Get("X-Userinfo"))
 	var m map[string]string
 	_ = json.Unmarshal(dec, &m)
-	if m["token_source"] != "enterprise_switch" || m["uin"] != "u1" || m["owner_uin"] != "ent-1" {
+	if m["token_source"] != "bearer" || m["uin"] != "u1" || m["owner_uin"] != "ent-1" {
 		t.Fatalf("X-Userinfo=%s", dec)
 	}
 }
@@ -241,7 +251,7 @@ func TestDesktopReportDomainIsHost(t *testing.T) {
 //
 // 2026-10-20 双版本真机抓包（同一台机器）：
 //
-//	CN     ideVersion 5.13.1 commit 61cd03a9… releaseDate 1796898248490，**带** qimei36
+//	CN     ideVersion 5.13.2 commit 396a5079… releaseDate 1797426483995，**带** qimei36
 //	global ideVersion 5.8.4 commit 73952edb48da… releaseDate 1792063084107，**无** qimei36
 //
 // 键数差集恰好只有 qimei36（CN 28 键 / GL 27 键）。此前不分档、恒用 GL 的三元组，
@@ -256,9 +266,9 @@ func TestDesktopReportFingerprintPerRealm(t *testing.T) {
 		qimei   bool
 	}{
 		{"CN", &auth.Auth{UID: "u-c", AccessToken: "at", Nickname: "cn"},
-			"5.13.1", "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b", 1796898248490, true},
+			"5.13.2", "396a5079cb16c7d9d49ab5d5883f41eebff8c92c", 1797426483995, true},
 		{"global", globalAuth(),
-			"5.12.5", "fa32a818e8923b79bf4e17240ef9391f9ed128cb", 1797266420316, false},
+			"5.13.4", "82cc282b2b5e822760b39059de5cc49f834915c5", 1798101950150, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -293,17 +303,17 @@ func TestDesktopReportFingerprintPerRealm(t *testing.T) {
 // TestDesktopUAPerRealm 桌面端 UA 的品牌段与客户端版本都跟着 realm 走。
 func TestDesktopUAPerRealm(t *testing.T) {
 	cn := &auth.Auth{UID: "u-c", AccessToken: "at"}
-	if got, want := desktopUAFor(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
+	if got, want := desktopUAFor(cn), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"; got != want {
 		t.Errorf("CN desktop UA=%q want %q", got, want)
 	}
-	if got, want := desktopUAFor(globalAuth()), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := desktopUAFor(globalAuth()), "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"; got != want {
 		t.Errorf("global desktop UA=%q want %q", got, want)
 	}
 	// RPC 层 UA 与 desktop 同形（首段即品牌 slug），chat 层则由 userAgent 覆盖。
-	if got, want := (&Client{}).rpcUAFor(globalAuth()), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := (&Client{}).rpcUAFor(globalAuth()), "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"; got != want {
 		t.Errorf("global rpc UA=%q want %q", got, want)
 	}
-	if got, want := (&Client{}).rpcUAFor(cn), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
+	if got, want := (&Client{}).rpcUAFor(cn), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"; got != want {
 		t.Errorf("CN rpc UA=%q want %q（CN 下与 chat 同值）", got, want)
 	}
 }

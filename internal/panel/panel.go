@@ -13,6 +13,7 @@ package panel
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/balance"
 	"github.com/misakano7545/workbuddy2api-panel/internal/credithist"
+	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
@@ -115,6 +117,9 @@ type Config struct {
 	// 写入；空或文件不存在 = model_probes 端点返回空集，面板不显示任何实测标注）。
 	// 只读展示：网关不解析、不依赖其内容做任何路由/出站决策。
 	ProbeFile string
+	// ErrorAckFile 错误汇总「确认」状态文件（服务端持久化，跨浏览器一致）。
+	// 空 = 仅内存（进程重启后确认状态丢失）。
+	ErrorAckFile string
 	// Balance 余额趋势采样记录器（nil = 该视图返回 501）
 	Balance *balance.Recorder
 	// ModelFallback 模型降级路由表（读 live 快照，支持热更）。nil = 未配置。
@@ -136,6 +141,9 @@ type Panel struct {
 	mux            *http.ServeMux
 	started        time.Time
 	logs           *Ring
+	errAcks        *ErrorAckStore
+	errCacheMu     sync.Mutex
+	errCache       map[string]*errSummaryCache
 
 	// 账号目录热重载（issue #199，见 reload.go）。
 	//   - reloadMu 同时保护下面几个字段与「一次重载的全程」：两次重载不并发，
@@ -279,6 +287,15 @@ type loginSession struct {
 	// 出口与之后做任务用的出口必须是同一条，否则「先在这条 IP 上注册、再换一条用」
 	// 本身就是风控眼里的强关联信号，也查不出这号是哪个出口注册的。
 	proxyID string
+	// proxyDirect 加号时用户显式选了「直连」：账号落盘后写成 direct 绑定。
+	// 与「池里没有节点/开关关闭所以直连」区分开——后者不写绑定，保留默认规则。
+	proxyDirect bool
+	// proxyAuto 登录出口是自动挑选/按地区分配出来的：落盘绑定带 auto=true，
+	// 开启 rebind_minutes 时允许自动改绑；手动指定节点为 false。
+	proxyAuto bool
+	// proxyRegion 加号时用户选了「固定地区」：落盘为 region 绑定，节点故障时
+	// 只在本地区内自动换节点。
+	proxyRegion string
 	// processing 该 state 正在落盘（含签到/余额校验等副作用）。前端每 3s 轮询，而成功
 	// 分支的副作用可能耗时数秒：没有这个闸门，第二个并发 poll 会把整段流程再跑一遍。
 	processing bool
@@ -293,11 +310,13 @@ func New(cfg Config) *Panel {
 		cfg.RedisMode = "noop"
 	}
 	p := &Panel{
-		cfg:     cfg,
-		mux:     http.NewServeMux(),
-		started: time.Now(),
-		logs:    NewRing(500),
-		logins:  map[string]loginSession{},
+		cfg:      cfg,
+		mux:      http.NewServeMux(),
+		started:  time.Now(),
+		logs:     NewRing(500),
+		logins:   map[string]loginSession{},
+		errAcks:  NewErrorAckStore(cfg.ErrorAckFile),
+		errCache: map[string]*errSummaryCache{},
 		// 热重载（issue #199）：默认 2 次连续缺席才删；间隔由 main 按 config 注入。
 		reloadDeleteConfirm: 2,
 		reloadMissing:       map[string]int{},
@@ -321,6 +340,8 @@ func (p *Panel) routes() {
 	// 落盘日志按区间导出（zip）：事故复盘「把最近三天发我」不必 SSH 上去翻文件。
 	p.mux.HandleFunc("GET /panel/api/logs/export", p.logsExportHandler)
 	p.mux.HandleFunc("GET /panel/api/error_summary", p.errorSummary)
+	// 错误汇总「确认」（服务端持久化，见 errorack.go）：单行确认/取消、整表确认都走它。
+	p.mux.HandleFunc("POST /panel/api/error_ack", p.errorAck)
 	p.mux.HandleFunc("GET /panel/api/request_metrics", p.requestMetrics)
 	p.mux.HandleFunc("GET /panel/api/request_logs", p.requestLogs)
 	// 清空请求事件归档（issue #160）：日志留存归运营自己管，别只能等定期 prune。
@@ -409,6 +430,13 @@ func (p *Panel) routes() {
 	// 对话级积分归集：一次对话花了多少（只读，扫请求归档，受归档保留期限制）。
 	p.mux.HandleFunc("GET /panel/api/usage/conversations", p.usageConversations)
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.modelProbes)
+	// 外部设备令牌（X-Device-Token）内存推送 API（见 device_token.go）。
+	p.mux.HandleFunc("GET /panel/api/device_token", p.deviceTokenGet)
+	p.mux.HandleFunc("PUT /panel/api/device_token", p.deviceTokenPut)
+	p.mux.HandleFunc("DELETE /panel/api/device_token", p.deviceTokenDelete)
+	p.mux.HandleFunc("POST /panel/api/device_token/refresh", p.deviceTokenRefresh)
+	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/device_token", p.accountDeviceTokenPut)
+	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/device_token", p.accountDeviceTokenDelete)
 	p.mux.HandleFunc("GET /panel/api/config", p.getConfig)
 	p.mux.HandleFunc("POST /panel/api/config", p.saveConfig)
 	// 模型缓存时间统计（辅助设置会话粘性）：每模型样本统计与建议 TTL。
@@ -700,19 +728,155 @@ func parseSinceParam(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// errorSummary 把日志环里的 WARN/ERR 按「账号 × 类型」聚合（见 errors.go）。
-// 与日志同源、零新增存储：环里有几行就聚合几行。
+// 错误汇总的时间窗口选项（?window=）。
+var errWindows = map[string]time.Duration{
+	"1h":  time.Hour,
+	"6h":  6 * time.Hour,
+	"24h": 24 * time.Hour,
+	"7d":  7 * 24 * time.Hour,
+}
+
+// errSummaryCacheTTL 聚合结果缓存时长：面板每 5 秒轮询一次，24h/7d 窗口每次重扫
+// 落盘日志太浪费；缓存 30 秒，确认状态不在缓存里（响应时实时合并，点确认立刻生效）。
+const errSummaryCacheTTL = 30 * time.Second
+
+// errSummaryCache 一个窗口的聚合结果（不含确认状态）。
+type errSummaryCache struct {
+	at          time.Time
+	from, to    time.Time
+	rows        []ErrStat
+	scanned     int
+	source      string
+	coveredFrom time.Time
+	clamped     bool
+	prevOK      bool
+}
+
+// errorSummary 把窗口内的 WARN/ERR 按「账号 × 类型 × 模型」聚合（见 errors.go），
+// 同时给出按类型汇总（groups）与概览（totals）。
+//
+// 数据源：优先日志落盘（可覆盖 24h/7d，重启后仍在）；落盘未启用时退回内存环并标注
+// source=ring。窗口默认 24h，支持 1h/6h/24h/7d。上一窗口数据不完整时不返回对比
+// （prev_available=false）。
 func (p *Panel) errorSummary(w http.ResponseWriter, r *http.Request) {
-	entries := p.logs.Snapshot()
-	lines := make([]LogLine, 0, len(entries))
-	for _, e := range entries {
-		lines = append(lines, LogLine{Text: e.Text, TS: e.TS})
+	label := r.URL.Query().Get("window")
+	if label == "" {
+		label = "24h"
+	}
+	win, ok := errWindows[label]
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "window 只支持 1h / 6h / 24h / 7d")
+		return
+	}
+	c := p.errSummaryCached(label, win)
+	// 复制一份再合并确认状态：缓存里的 rows 是共享的，不能就地改。
+	rows := make([]ErrStat, len(c.rows))
+	copy(rows, c.rows)
+	for i := range rows {
+		rows[i].Acked = false
+		rows[i].AckedAt = ""
+		if at := p.errAcks.Get(rows[i].Key); at > 0 && rows[i].LastUnix > 0 && rows[i].LastUnix <= at {
+			rows[i].Acked = true
+			rows[i].AckedAt = formatErrTime(time.Unix(at, 0))
+		}
+	}
+	coveredAt := ""
+	if !c.coveredFrom.IsZero() {
+		coveredAt = formatErrTime(c.coveredFrom)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"rows":       AggregateErrors(lines),
-		"scanned":    len(entries),
-		"updated_at": time.Now().Format("15:04:05"),
+		"window":          label,
+		"from":            c.from.Unix(),
+		"to":              c.to.Unix(),
+		"from_at":         formatErrTime(c.from),
+		"to_at":           formatErrTime(c.to),
+		"source":          c.source,
+		"covered_from":    c.coveredFrom.Unix(),
+		"covered_from_at": coveredAt,
+		"clamped":         c.clamped,
+		"prev_available":  c.prevOK,
+		"scanned":         c.scanned,
+		"updated_at":      c.at.In(cst.Loc).Format("15:04:05"),
+		"rows":            rows,
+		"groups":          GroupErrors(rows),
+		"totals":          SumErrTotals(rows),
+		"ack_error":       p.errAcks.Error(),
 	})
+}
+
+// errSummaryCached 返回某窗口的聚合结果，30 秒内复用缓存。
+func (p *Panel) errSummaryCached(label string, win time.Duration) *errSummaryCache {
+	now := time.Now()
+	p.errCacheMu.Lock()
+	if c := p.errCache[label]; c != nil && now.Sub(c.at) < errSummaryCacheTTL {
+		p.errCacheMu.Unlock()
+		return c
+	}
+	p.errCacheMu.Unlock()
+
+	from, to := now.Add(-win), now
+	prevFrom, prevTo := from.Add(-win), from
+	var lines []LogLine
+	source, covered, scanned := p.logs.ScanRange(prevFrom, to, func(e LogEntry) {
+		lines = append(lines, LogLine{Text: e.Text, TS: e.TS})
+	})
+	prevOK := !covered.IsZero() && !covered.After(prevFrom)
+	clamped := !covered.IsZero() && covered.After(from)
+	rng := ErrRange{From: from, To: to}
+	if prevOK {
+		rng.PrevFrom, rng.PrevTo = prevFrom, prevTo
+	}
+	c := &errSummaryCache{
+		at:          now,
+		from:        from,
+		to:          to,
+		rows:        AggregateErrorsRange(lines, rng),
+		scanned:     scanned,
+		source:      source,
+		coveredFrom: covered,
+		clamped:     clamped,
+		prevOK:      prevOK,
+	}
+	p.errCacheMu.Lock()
+	p.errCache[label] = c
+	p.errCacheMu.Unlock()
+	return c
+}
+
+// errorAck 错误汇总「确认」：{"action":"ack"|"unack","keys":[...]}。
+// 服务端用自己的时钟写确认时刻（不信任浏览器时钟）；keys 由 summary 响应下发。
+func (p *Panel) errorAck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string   `json:"action"`
+		Keys   []string `json:"keys"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if len(req.Keys) == 0 {
+		writeErr(w, http.StatusBadRequest, "keys 不能为空")
+		return
+	}
+	if len(req.Keys) > 5000 {
+		writeErr(w, http.StatusBadRequest, "keys 过多")
+		return
+	}
+	var err error
+	switch req.Action {
+	case "", "ack":
+		err = p.errAcks.Ack(req.Keys, time.Now())
+	case "unack":
+		err = p.errAcks.Unack(req.Keys)
+	default:
+		writeErr(w, http.StatusBadRequest, "action 只支持 ack / unack")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存确认状态失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "acked": p.errAcks.Count()})
 }
 
 // requestMetrics 返回进程内请求指标、最近 100 条与归档状态。
@@ -886,18 +1050,17 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// CN 域：有可用 CN 账号才查（此前无条件 Pool.Pick()+FetchModels——选中 global
-	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。
+	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。首号探测
+	// 失败顺延下一个号（最多 upstream.CatalogProbeAccounts 个），不是只认 uids[0]。
 	var cnAcct, globalAcct *auth.Auth // 供下方模型繁忙度复用同一批账号
-	if uids := p.cfg.Pool.AvailableUIDsForRealm("cn"); len(uids) > 0 {
-		if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-			cnAcct = acct
-			infos, err := p.cfg.Upstream.FetchModels(acct)
-			if err != nil {
-				catalogErrs = append(catalogErrs, "cn: "+err.Error())
-			} else {
-				for _, mi := range infos {
-					out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
-				}
+	if accts := p.cfg.Pool.RealmAuths("cn", upstream.CatalogProbeAccounts); len(accts) > 0 {
+		infos, used, err := p.cfg.Upstream.FetchModelsFirstOK(accts)
+		cnAcct = used
+		if err != nil {
+			catalogErrs = append(catalogErrs, "cn: "+err.Error())
+		} else {
+			for _, mi := range infos {
+				out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
 			}
 		}
 	}
@@ -905,17 +1068,15 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	// global 域：路由开关开且有可用 global 账号才查（独立目录端点，FetchGlobalModelInfos；
 	// Upstream.GlobalEnabled 是探测侧同一道闸，与 main 装配的 config global.enabled 一致）。
 	if p.cfg.Upstream.GlobalEnabled {
-		if uids := p.cfg.Pool.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-				globalAcct = acct
-				infos := p.cfg.Upstream.FetchGlobalModelInfos(acct)
-				if len(infos) == 0 {
-					catalogErrs = append(catalogErrs, "global: 上游未返回可用模型")
-				} else {
-					efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
-					for _, mi := range infos {
-						out = append(out, panelModelEntry("global", mi, efforts[mi.ID], defaults[mi.ID], p.cfg.Upstream.HTTP))
-					}
+		if accts := p.cfg.Pool.RealmAuths("global", upstream.CatalogProbeAccounts); len(accts) > 0 {
+			infos, used := p.cfg.Upstream.FetchGlobalModelInfosAny(accts)
+			globalAcct = used
+			if len(infos) == 0 {
+				catalogErrs = append(catalogErrs, "global: 上游未返回可用模型")
+			} else {
+				efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
+				for _, mi := range infos {
+					out = append(out, panelModelEntry("global", mi, efforts[mi.ID], defaults[mi.ID], p.cfg.Upstream.HTTP))
 				}
 			}
 		}
@@ -1550,6 +1711,10 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
+	}
+	// 账号删除时清掉它对应的内存推送设备令牌（社区口径：随账号清理，防残留串号）。
+	if p.cfg.Upstream != nil {
+		p.cfg.Upstream.ClearPushedDeviceToken(uid)
 	}
 	fileMsg := ""
 	if a.FilePath != "" {

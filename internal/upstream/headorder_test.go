@@ -62,8 +62,13 @@ func buildBlock(first string, headers []string) []byte {
 func TestReorderHeadBlockMatchesOfficial(t *testing.T) {
 	for _, f := range []string{
 		"official_chat_head.txt",
+		"official_gl_chat_head.txt",
 		"official_report_cn_head.txt",
+		"official_gl_report_head.txt",
 		"official_chat_busy_head.txt",
+		"official_gl_chat_busy_head.txt",
+		"official_refresh_cn_head.txt",
+		"official_gl_refresh_head.txt",
 		"official_v3config_head.txt",
 	} {
 		t.Run(strings.TrimSuffix(strings.TrimPrefix(f, "official_"), "_head.txt"), func(t *testing.T) {

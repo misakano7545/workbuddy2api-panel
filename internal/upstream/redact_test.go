@@ -85,7 +85,7 @@ func TestRedactOutboundMasksAndAllows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "")
+	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "", "")
 	s := string(out)
 	if strings.Contains(s, secret) {
 		t.Fatalf("出站仍含明文 key: %s", s)
@@ -113,7 +113,7 @@ func TestRedactDisabledIsNoop(t *testing.T) {
 		"model":    "deepseek-v4.1-flash",
 		"messages": []any{map[string]any{"role": "user", "content": "key " + secret}},
 	})
-	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "")
+	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "", "")
 	if !strings.Contains(string(out), secret) {
 		t.Fatalf("关闭脱敏时被改写: %s", out)
 	}
@@ -130,7 +130,7 @@ func TestRedactStreamRestoresSplitPlaceholders(t *testing.T) {
 		"model":    "deepseek-v4.1-flash",
 		"messages": []any{map[string]any{"role": "user", "content": "key " + secret}},
 	})
-	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "")
+	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "", "")
 	tok := redactTokenRe.FindString(string(out))
 	if tok == "" {
 		t.Fatalf("出站未生成占位符: %s", out)
@@ -175,7 +175,7 @@ func TestRedactAggregateRestoresContentAndArgs(t *testing.T) {
 			map[string]any{"role": "tool", "tool_call_id": "c1", "content": "ok"},
 		},
 	})
-	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "")
+	out, _, _ := prepareBodyOpt(body, false, false, nil, nil, nil, "cn", nil, "", "", false, 0, "", "", "")
 	var outObj struct {
 		Messages []struct {
 			ToolCalls []struct {

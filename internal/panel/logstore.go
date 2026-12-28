@@ -248,6 +248,70 @@ func (s *LogStore) Backfill(limit int) []LogEntry {
 	return out
 }
 
+// ScanRange 按时间升序把 [from, to] 内的日志行交给 fn（流式，只解析 ts/ch/text）。
+// 返回交给 fn 的行数。读不了的文件与坏行跳过（与 Backfill 同口径：一个坏文件不该
+// 让整页空掉）。按文件名里的日期先跳过区间外的文件，行内再按 TS 精确裁剪。
+func (s *LogStore) ScanRange(from, to time.Time, fn func(LogEntry)) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, path := range s.files() {
+		day := dayOfFile(path)
+		if day == "" {
+			continue
+		}
+		fileDay, err := time.ParseInLocation("2006-01-02", day, cst.Loc)
+		if err != nil {
+			continue
+		}
+		if fileDay.AddDate(0, 0, 1).Before(from) || fileDay.After(to) {
+			continue
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var e LogEntry
+			if json.Unmarshal([]byte(line), &e) != nil || e.Text == "" {
+				continue
+			}
+			if e.TS.Before(from) || e.TS.After(to) {
+				continue
+			}
+			fn(e)
+			n++
+		}
+		f.Close()
+	}
+	return n
+}
+
+// OldestDay 最早一个落盘文件对应的自然日（零点，CST）。没有文件时 ok=false。
+// 面板错误汇总用它判断窗口是否被保留期截断、上一窗口是否有完整数据。
+func (s *LogStore) OldestDay() (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	for _, path := range s.files() {
+		day := dayOfFile(path)
+		if day == "" {
+			continue
+		}
+		if t, err := time.ParseInLocation("2006-01-02", day, cst.Loc); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // readLogFile 读一个 JSONL 文件，跳过坏行。
 func readLogFile(path string) []LogEntry {
 	f, err := os.Open(path)

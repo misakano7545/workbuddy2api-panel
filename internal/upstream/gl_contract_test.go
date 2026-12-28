@@ -12,7 +12,7 @@
 // 抓包环境：WorkBuddy AI 5.9.4（CLI 2.165.0），个人号，www.workbuddy.ai。
 // 取每条路径全部样本的交集；连接层/传输层头与 CN 侧同规则剔除。
 //
-// 版本段头集口径在 2026-12-16 按本机 5.12.5 动态抓包重采：版本段 5.12.5；/v3/config
+// 版本段头集口径在 2026-12-16 按本机 5.12.5 动态抓包重采（版本段现跟 5.13.4）；/v3/config
 // 改为三段 RPC UA 并带 X-Requested-With（旧 5.12.4 为两段且无该头）。
 package upstream
 
@@ -40,42 +40,47 @@ func glGlobalAuth() *auth.Auth {
 
 var glGoldenCases = []cnGolden{
 	{
-		// 真机 idx 4 条 /v2/chat/completions 同构。
+		// 2026-12-25 GL 5.13.4 真机抓包定下的 chat 头集（与 CN 5.13.2 同形，只按 realm
+		// 换 X-Client-Product / X-Private-Data / X-Domain；UA 两段都是驼峰 WorkBuddy）。
 		path: "/v2/chat/completions",
 		headers: []string{
-			"accept", "authorization", "acp-connection-id", "b3", "baggage",
+			"accept", "authorization", "b3", "baggage",
 			"content-type", "traceparent", "user-agent",
 			"x-agent-intent", "x-agent-purpose", "x-agent-runtime", "x-agent-type",
+			"x-agent-core", "x-feature-module",
+			"x-auth-method", "x-userinfo",
 			"x-b3-parentspanid", "x-b3-sampled", "x-b3-spanid", "x-b3-traceid",
-			"x-codebuddy-request", "x-conversation-id", "x-conversation-message-id",
+			"x-conversation-id", "x-conversation-message-id",
 			"x-conversation-request-id", "x-domain", "x-ide-name", "x-ide-type",
 			"x-ide-version", "x-private-data", "x-product", "x-request-id",
-			"x-requested-with", "x-root-request-id", "x-trace-id", "x-user-id",
+			"x-root-request-id", "x-trace-id", "x-user-id",
 			"x-stainless-arch", "x-stainless-lang", "x-stainless-os",
 			"x-stainless-package-version", "x-stainless-retry-count",
 			"x-stainless-runtime", "x-stainless-runtime-version",
 			"x-client-platform", "x-client-product", "x-client-version",
 		},
 		values: map[string]string{
-			"accept":              "application/json",
-			"user-agent":          "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
-			"x-private-data":      "true",
-			"x-domain":            "www.workbuddy.ai",
-			"x-ide-name":          "WorkBuddy",
-			"x-ide-type":          "WorkBuddy",
-			"x-ide-version":       "5.12.5",
-			"x-product":           "SaaS",
-			"x-agent-intent":      "craft",
-			"x-agent-purpose":     "conversation",
-			"x-agent-runtime":     "local-agent",
-			"x-agent-type":        "main",
-			"x-requested-with":    "XMLHttpRequest",
-			"x-codebuddy-request": "1",
-			"x-client-version":    "5.12.5",
-			"x-client-platform":   "windows",
-			"x-client-product":    "workbuddy-ai",
+			"accept":            "application/json",
+			"user-agent":        "WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0",
+			"x-private-data":    "true",
+			"x-domain":          "www.workbuddy.ai",
+			"x-ide-name":        "WorkBuddy",
+			"x-ide-type":        "WorkBuddy",
+			"x-ide-version":     "5.13.4",
+			"x-product":         "SaaS",
+			"x-agent-intent":    "craft",
+			"x-agent-purpose":   "conversation",
+			"x-agent-runtime":   "local-agent",
+			"x-agent-type":      "main",
+			"x-agent-core":      "agent-cli",
+			"x-feature-module":  "local-task",
+			"x-auth-method":     "bearer",
+			"x-client-version":  "5.13.4",
+			"x-client-platform": "windows",
+			"x-client-product":  "workbuddy-ai",
 		},
-		absent: []string{"origin", "referer", "accept-language", "x-enterprise-id"},
+		absent: []string{"origin", "referer", "accept-language", "x-enterprise-id",
+			"acp-connection-id", "x-codebuddy-request", "x-requested-with"},
 	},
 	{
 		// 真机 /v2/chat/busy：RPC 族，UA 首段是 slug。
@@ -88,9 +93,9 @@ var glGoldenCases = []cnGolden{
 		},
 		values: map[string]string{
 			"accept":            "application/json, text/plain, */*",
-			"user-agent":        "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
+			"user-agent":        "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.12.5",
+			"x-client-version":  "5.13.4",
 			"x-client-platform": "windows",
 			"x-client-product":  "workbuddy-ai",
 		},
@@ -108,9 +113,9 @@ var glGoldenCases = []cnGolden{
 			"x-client-platform", "x-client-product", "x-client-version",
 		},
 		values: map[string]string{
-			"user-agent":        "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
+			"user-agent":        "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.12.5",
+			"x-client-version":  "5.13.4",
 			"x-client-platform": "windows",
 			"x-client-product":  "workbuddy-ai",
 		},
@@ -127,10 +132,10 @@ var glGoldenCases = []cnGolden{
 		},
 		values: map[string]string{
 			"accept":            "application/json, text/plain, */*",
-			"user-agent":        "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
+			"user-agent":        "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0",
 			"x-domain":          "www.workbuddy.ai",
 			"x-product":         "SaaS",
-			"x-client-version":  "5.12.5",
+			"x-client-version":  "5.13.4",
 			"x-client-platform": "windows",
 			"x-client-product":  "workbuddy-ai",
 			"x-requested-with":  "XMLHttpRequest",
@@ -237,9 +242,32 @@ func TestGLBaggageExactMembers(t *testing.T) {
 		ConversationID:        "0173f340-72d0-485a-8940-06c8ab3b5e8d",
 		ConversationRequestID: "01a18b7d9dc479fc8d872ebc6b07665f",
 	})
-	want := "buddyId=,buddyName=,codebuddy.session_id=0173f340-72d0-485a-8940-06c8ab3b5e8d," +
-		"codebuddy.conversation_request_id=01a18b7d9dc479fc8d872ebc6b07665f"
-	if got := req.Header.Get("baggage"); got != want {
-		t.Errorf("baggage 成员/顺序不符\n got=%q\nwant=%q", got, want)
+	// 2026-12-25 CN 5.13.2 抓包：baggage 8 成员，顺序固定；client_send_time 动态，
+	// 按「其余 7 段逐字 + 第 4 段前缀」比对。
+	got := req.Header.Get("baggage")
+	parts := strings.Split(got, ",")
+	wantParts := []string{
+		"buddyId=",
+		"buddyName=",
+		"workbuddy.prompt_request_id=" + req.Header.Get("X-Trace-ID"),
+		"workbuddy.client_send_time=",
+		"codebuddy.session_id=0173f340-72d0-485a-8940-06c8ab3b5e8d",
+		"workbuddy.client_platform=pc",
+		"codebuddy.conversation_request_id=01a18b7d9dc479fc8d872ebc6b07665f",
+		"x-agent-intent=craft",
+	}
+	if len(parts) != len(wantParts) {
+		t.Fatalf("baggage 成员数=%d want %d: %q", len(parts), len(wantParts), got)
+	}
+	for i, w := range wantParts {
+		if i == 3 {
+			if !strings.HasPrefix(parts[i], w) || len(parts[i]) <= len(w) {
+				t.Errorf("baggage[%d]=%q want prefix %q + 毫秒时间戳", i, parts[i], w)
+			}
+			continue
+		}
+		if parts[i] != w {
+			t.Errorf("baggage[%d]=%q want %q（全文 %q）", i, parts[i], w, got)
+		}
 	}
 }

@@ -325,3 +325,38 @@ func (r *Ring) Snapshot() []LogEntry {
 	copy(out, r.entries)
 	return out
 }
+
+// ScanRange 扫描 [from, to] 内的日志行：落盘存储可用时走存储（跨天/重启后仍完整），
+// 否则回退内存环。返回数据源标识（"logstore"/"ring"）、该数据源最早可用时刻
+// （零值 = 没有任何数据）与交给 fn 的行数。
+//
+// 错误汇总按时间窗口聚合时用：只有落盘存储能覆盖 24h/7d 这种窗口，内存环只是兜底。
+func (r *Ring) ScanRange(from, to time.Time, fn func(LogEntry)) (source string, coveredFrom time.Time, scanned int) {
+	r.mu.Lock()
+	store := r.store
+	r.mu.Unlock()
+	if store != nil {
+		scanned = store.ScanRange(from, to, fn)
+		if d, ok := store.OldestDay(); ok {
+			coveredFrom = d
+		}
+		return "logstore", coveredFrom, scanned
+	}
+	entries := r.Snapshot()
+	for _, e := range entries {
+		if e.TS.IsZero() {
+			continue
+		}
+		if coveredFrom.IsZero() || e.TS.Before(coveredFrom) {
+			coveredFrom = e.TS
+		}
+	}
+	for _, e := range entries {
+		if e.TS.IsZero() || e.TS.Before(from) || e.TS.After(to) {
+			continue
+		}
+		fn(e)
+		scanned++
+	}
+	return "ring", coveredFrom, scanned
+}

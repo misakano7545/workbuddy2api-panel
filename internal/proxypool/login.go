@@ -1,6 +1,7 @@
 package proxypool
 
 import (
+	"errors"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -46,6 +47,29 @@ func (m *Manager) PickForLogin() string {
 		return enabled[rand.IntN(len(enabled))]
 	}
 	return ""
+}
+
+// ValidateLoginProxy 校验加号时手动选择的节点：必须存在且处于启用状态。
+//
+// 手动选择是「这一次登录用哪条出口」的明确意图，不能像随机池那样悄悄换一条：
+// 不存在返回 ErrNotFound，被手动停用返回 "proxy is disabled"。调用方据此回 4xx，
+// 而不是让登录带着默认出口继续跑。
+func (m *Manager) ValidateLoginProxy(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("proxy pool is closed")
+	}
+	for _, n := range m.data.Nodes {
+		if n.ID != id {
+			continue
+		}
+		if !n.Enabled {
+			return errors.New("proxy is disabled")
+		}
+		return nil
+	}
+	return ErrNotFound
 }
 
 // NodeLabel 返回节点的可读标签（名称优先，退化为 ID 前缀），给日志与回显用。

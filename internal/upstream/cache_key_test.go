@@ -281,12 +281,47 @@ func TestPrepareBodyCacheKeyEquivalence(t *testing.T) {
 	for _, in := range bodies {
 		t.Run(in, func(t *testing.T) {
 			oldBody := InjectPromptCacheKey(PrepareBodyOpt([]byte(in), false), uid, conv)
-			newBody, _, _ := prepareBodyOpt([]byte(in), false, true, nil, nil, nil, "", nil, uid, conv, true, 0, "", "")
-			if !bytes.Equal(oldBody, newBody) {
+			newBody, _, _ := prepareBodyOpt([]byte(in), false, true, nil, nil, nil, "", nil, uid, conv, true, 0, "", "", "")
+			if !bytes.Equal(normalizeWindowID(oldBody), normalizeWindowID(newBody)) {
 				t.Fatalf("body mismatch\nold=%s\nnew=%s", oldBody, newBody)
 			}
 		})
 	}
+}
+
+// normalizeWindowID 把 extra_vars.harnessMetadata 里的 contextWindowId 抹成占位符。
+//
+// 两条路径的会话键入参不同（旧路径 PrepareBodyOpt 没有会话键，新路径带 conv），
+// contextWindowId 按会话键派生，值本就该不同；本测试要钉的是 prompt_cache_key
+// 的同一次解析等价性，故只抹这一个字段再比。
+func normalizeWindowID(body []byte) []byte {
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return body
+	}
+	ev, ok := obj["extra_vars"].(map[string]any)
+	if !ok {
+		return body
+	}
+	hm, ok := ev["harnessMetadata"].(string)
+	if !ok {
+		return body
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(hm), &m); err != nil {
+		return body
+	}
+	m["contextWindowId"] = "<window>"
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	ev["harnessMetadata"] = string(raw)
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // uuidV4Re 官方出站标识形态：36 字符带横线 UUID，version 位 4、variant 位 8/9/a/b。

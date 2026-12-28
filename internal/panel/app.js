@@ -18,7 +18,7 @@ function prefSet(k, v) {
   } catch (e) { /* 偏好丢失可接受 */ }
 }
 let remarksCache = null;
-let proxyData = null, proxyPage = 1, proxyLoading = false, proxyEditID = null, proxySettingsDirty = false;
+let proxyData = null, proxyPage = 1, proxyLoading = false, proxyEditID = null, proxySettingsDirty = false, proxyRegion = '';
 let theme = localStorage.getItem(LS_THEME) || 'auto';   // auto | light | dark
 let view = 'accounts';
 let overviewData = null, cfgLoaded = null, updateData = null, updateBusy = false;
@@ -1437,6 +1437,10 @@ function summarizeRealmCredits(accounts, nowMs) {
   const total = mk(), cn = mk(), global = mk();
   for (const s of (accounts || [])) {
     if (!s) continue;
+    // 已禁用账号不参与选号、不可消耗，overview 里 credits 也已按 0 返回；其到期桶
+    // 只是禁用前留下的冻结快照（余额刷新默认跳过禁用号），必须和下方到期提醒表
+    // renderExpirySnapshot 同口径排除，否则顶部会冒出「今日到期」的假告警。
+    if (s.disabled) continue;
     const bucket = s.realm === 'global' ? global : cn;
     const rem = Math.max(0, Number(s.credits) || 0);
     const tot = Number(s.credits_total);
@@ -2094,7 +2098,8 @@ function mdAvailabilityOf(m, locks, recent) {
   if (ev) {
     const status = Number(ev.status || 0);
     const when = ev.time ? new Date(ev.time).toLocaleString('zh-CN', { hour12: false }) : '';
-    if (ev.outcome === 'success' || (status >= 200 && status < 300)) {
+    // 与事件表 eventOK 同口径：outcome 优先，旧归档回退 status（该函数在此切片外，不能直调）
+    if (ev.outcome ? ev.outcome === 'success' : (status >= 200 && status < 300)) {
       return { key: 'ok', label: '可用', cls: 'ok',
         tip: '最近一次真实请求成功' + (when ? ' · ' + when : '') };
     }
@@ -2617,8 +2622,7 @@ async function loadLogs() {
       return;
     }
     if (logTab === 'errors') {
-      const errSum = await api('error_summary').catch(() => null);
-      renderErrorSummary(errSum);
+      await loadErrorSummary();
       return;
     }
     await loadSysLogs();
@@ -2672,43 +2676,205 @@ async function loadSysLogs() {
     : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行';
 }
 
-/* 错误汇总（后端 /panel/api/error_summary 已聚合+排序）：只渲染，不在这里再算。
-   「已读」标记存本机 localStorage（issue #288）：按 last_unix 比较而不是 last（HH:MM:SS
-   跨天不可比）。历史错误一直挂在表里时，靠它把「这次新增的」挑出来。 */
-function renderErrorSummary(d) {
-  const rows = (d && d.rows) || [];
-  let readAt = 0, hideRead = false;
-  try {
-    readAt = Number(localStorage.getItem('wb2api.errReadAt')) || 0;
-    hideRead = localStorage.getItem('wb2api.errHideRead') === '1';
-  } catch (e) { /* 隐私模式 / 无 localStorage：一律当未读，全部显示 */ }
-  const isRead = r => readAt > 0 && r.last_unix > 0 && r.last_unix <= readAt;
-  const readN = rows.filter(isRead).length;
-  const unreadN = rows.length - readN;
-  const tabBadge = $('errTabBadge');
-  if (tabBadge) {
-    tabBadge.textContent = String(unreadN);
-    tabBadge.hidden = unreadN <= 0;
+/* 错误汇总（后端 /panel/api/error_summary?window= 已按时间窗口聚合+排序）：
+   主表按「类型」汇总、可展开到账号×模型明细；info 类折叠在下方独立区块。
+   「确认」存服务端文件（见 errorack.go），按 key 记确认时刻，再次发生自动回到未确认。 */
+let errData = null;
+let errWindow = '24h';
+let errLevel = 'all';
+let errScope = '';
+let errSearch = '';
+let errOnlyUnacked = false;
+const errOpen = new Set();
+try {
+  const w = localStorage.getItem('wb2api.errWindow');
+  if (['1h', '6h', '24h', '7d'].indexOf(w) >= 0) errWindow = w;
+} catch (e) { /* 隐私模式 */ }
+
+async function loadErrorSummary() {
+  const d = await api('error_summary?window=' + encodeURIComponent(errWindow)).catch(() => null);
+  renderErrorSummary(d);
+}
+
+function errSevLabel(sev) { return sev === 'bad' ? '严重' : sev === 'warn' ? '警告' : '提示'; }
+function errSevCls(sev) { return sev === 'bad' ? 'lv-e' : sev === 'warn' ? 'lv-w' : 'lv-i'; }
+function errSpark(buckets) {
+  const b = buckets || [];
+  if (!b.length) return '—';
+  const max = Math.max.apply(null, b.concat([1]));
+  return '<span class="err-spark">' + b.map(n =>
+    '<i style="height:' + Math.round(n / max * 100) + '%" title="' + n + '"></i>').join('') + '</span>';
+}
+function errTrend(count, prev) {
+  if (!prev) return '新增';
+  if (count > prev) return '↑ +' + (count - prev);
+  if (count < prev) return '↓ −' + (prev - count);
+  return '持平';
+}
+function errEmptyText(d) {
+  if (d.source === 'ring') {
+    return '日志落盘未开启：仅内存环' + (d.covered_from_at ? '（覆盖自 ' + d.covered_from_at + '）' : '（窗口内没有日志）');
   }
-  const show = hideRead ? rows.filter(r => !isRead(r)) : rows;
-  $('errBody').innerHTML = show.length ? show.map(r =>
-    '<tr class="' + (isRead(r) ? 'is-read ' : '') + (r.sev === 'bad' ? 'lv-e' : r.sev === 'warn' ? 'lv-w' : '') + '">' +
-    '<td>' + esc(remarkLabel(r.account || '—')) + '</td>' +
-    '<td>' + esc(r.kind) + '</td>' +
-    '<td>' + esc(r.code || '—') + '</td>' +
-    '<td>' + esc(r.model || '—') + '</td>' +
-    '<td class="num">' + r.count + '</td>' +
-    '<td>' + esc(r.last || '—') + '</td>' +
-    '<td>' + esc(r.until || '—') + '</td>' +
-    '<td class="sample" title="' + esc(r.sample_full || r.sample || '') + '">' + esc(r.sample || '') + '</td></tr>'
-  ).join('') : '<tr><td colspan="8" style="color:var(--ink-3)">' +
-    (readN ? '没有未读错误（' + readN + ' 条已读被隐藏）' : '窗口内没有 WARN/ERR') + '</td></tr>';
-  $('errNote').textContent = d
-    ? '扫描 ' + (d.scanned || 0) + ' 行 · ' + rows.length + ' 类' +
-      (readN ? ' · 已读 ' + readN : '') +
-      (hideRead ? ' · 隐藏已读' : '') +
-      ' · 截至 ' + (d.updated_at || '—')
+  if (!d.scanned) return '窗口内没有日志';
+  return '窗口内没有 WARN/ERR';
+}
+function errKeysOf(rows, kind, unacked) {
+  return rows.filter(r => r.kind === kind && (unacked ? !r.acked : r.acked)).map(r => r.key).join('\n');
+}
+function errGroupHTML(g, rows) {
+  const open = errOpen.has(g.kind);
+  const inv = (g.accounts || g.models)
+    ? (g.accounts || 0) + ' 账号' + (g.models ? ' · ' + g.models + ' 模型' : '')
     : '—';
+  const cls = 'err-group ' + errSevCls(g.sev) + (g.active ? ' is-active' : '') +
+    (g.unacked === 0 ? ' is-acked' : '');
+  let html =
+    '<tr class="' + cls + '" data-kind="' + esc(g.kind) + '">' +
+    '<td>' + errSevLabel(g.sev) + '</td>' +
+    '<td>' + esc(g.kind) + '</td>' +
+    '<td>' + esc(g.scope || '—') + '</td>' +
+    '<td class="num">' + g.count + '</td>' +
+    '<td class="num">' + esc(errTrend(g.count, g.prev_count)) + '</td>' +
+    '<td>' + esc(inv) + '</td>' +
+    '<td>' + esc(g.first || '—') + '</td>' +
+    '<td>' + esc(g.last || '—') + '</td>' +
+    '<td>' + (g.active ? '<span class="err-tag on">活跃中</span>' : '<span class="err-tag">已停止</span>') + '</td>' +
+    '<td>' + errSpark(g.buckets) + '</td>' +
+    '<td class="sample" title="' + esc(g.sample_full || g.sample || '') + '">' + esc(g.sample || '') + '</td>' +
+    '<td class="err-ops">' +
+      '<button class="xs" data-err-open="' + esc(g.kind) + '">' + (open ? '收起' : '展开') + '</button>' +
+      (g.unacked > 0
+        ? '<button class="xs" data-err-ack="' + esc(errKeysOf(rows, g.kind, true)) + '">确认</button>'
+        : '<button class="xs" data-err-unack="' + esc(errKeysOf(rows, g.kind, false)) + '">取消确认</button>') +
+    '</td></tr>';
+  if (open) {
+    rows.filter(r => r.kind === g.kind).forEach(r => {
+      html += '<tr class="err-detail ' + errSevCls(r.sev) + (r.acked ? ' is-acked' : '') + '">' +
+        '<td></td>' +
+        '<td>' + esc(remarkLabel(r.account || '（全局）')) + '</td>' +
+        '<td>' + esc(r.model || '—') + '</td>' +
+        '<td class="num">' + r.count + '</td>' +
+        '<td class="num">' + esc(errTrend(r.count, r.prev_count)) + '</td>' +
+        '<td>' + esc(r.code || '—') + '</td>' +
+        '<td>' + esc(r.first || '—') + '</td>' +
+        '<td>' + esc(r.last || '—') + '</td>' +
+        '<td>' + (r.active ? '<span class="err-tag on">活跃中</span>' : '<span class="err-tag">已停止</span>') + '</td>' +
+        '<td></td>' +
+        '<td class="sample" title="' + esc(r.sample_full || r.sample || '') + '">' + esc(r.sample || '') + '</td>' +
+        '<td class="err-ops">' + (r.acked
+          ? '<span class="err-tag ok">已确认</span><button class="xs" data-err-unack="' + esc(r.key) + '">取消</button>'
+          : '<button class="xs" data-err-ack="' + esc(r.key) + '">确认</button>') + '</td></tr>';
+    });
+  }
+  return html;
+}
+function errInfoHTML(g, rows) {
+  const inv = (g.accounts || g.models)
+    ? (g.accounts || 0) + ' 账号' + (g.models ? ' · ' + g.models + ' 模型' : '')
+    : '—';
+  return '<tr class="err-group ' + errSevCls(g.sev) + '">' +
+    '<td>' + esc(g.kind) + '</td>' +
+    '<td>' + esc(g.scope || '—') + '</td>' +
+    '<td class="num">' + g.count + '</td>' +
+    '<td>' + esc(inv) + '</td>' +
+    '<td>' + esc(g.last || '—') + '</td>' +
+    '<td>' + errSpark(g.buckets) + '</td>' +
+    '<td class="sample" title="' + esc(g.sample_full || g.sample || '') + '">' + esc(g.sample || '') + '</td>' +
+    '<td class="err-ops">' + (g.unacked > 0
+      ? '<button class="xs" data-err-ack="' + esc(errKeysOf(rows, g.kind, true)) + '">确认</button>'
+      : '<span class="err-tag ok">已确认</span>') + '</td></tr>';
+}
+function errMatch(g, rows) {
+  if (errScope && g.scope !== errScope) return false;
+  if (errOnlyUnacked && !(g.unacked > 0)) return false;
+  if (errSearch) {
+    const q = errSearch.toLowerCase();
+    const own = (g.kind + ' ' + (g.sample || '') + ' ' + (g.sample_full || '')).toLowerCase().indexOf(q) >= 0;
+    const sub = rows.some(r => r.kind === g.kind &&
+      ((r.account || '') + ' ' + (r.model || '') + ' ' + (r.sample || '')).toLowerCase().indexOf(q) >= 0);
+    if (!own && !sub) return false;
+  }
+  return true;
+}
+function renderErrTable() {
+  const d = errData;
+  if (!d) return;
+  const groups = d.groups || [];
+  const rows = d.rows || [];
+  const mainGroups = groups.filter(g => {
+    if (errLevel === 'bad' || errLevel === 'warn' || errLevel === 'info') return g.sev === errLevel;
+    return g.sev !== 'info'; // 全部 = bad+warn；info 在下方独立区块
+  }).filter(g => errMatch(g, rows));
+  const infoGroups = errLevel === 'all' ? groups.filter(g => g.sev === 'info').filter(g => errMatch(g, rows)) : [];
+  $('errBody').innerHTML = mainGroups.length
+    ? mainGroups.map(g => errGroupHTML(g, rows)).join('')
+    : '<tr><td colspan="12" class="err-empty">' +
+      (groups.length ? '当前筛选下没有匹配项' : errEmptyText(d)) + '</td></tr>';
+  const infoWrap = $('errInfoWrap');
+  if (infoWrap) {
+    infoWrap.hidden = !infoGroups.length;
+    if (infoGroups.length) {
+      $('errInfoSummary').textContent = '提示 / 正常事件（' + infoGroups.length + ' 类 · ' +
+        infoGroups.reduce((a, g) => a + (g.count || 0), 0) + ' 次）';
+      $('errInfoBody').innerHTML = infoGroups.map(g => errInfoHTML(g, rows)).join('');
+    } else {
+      $('errInfoBody').innerHTML = '';
+    }
+  }
+}
+function renderErrorSummary(d) {
+  errData = d;
+  const tabBadge = $('errTabBadge');
+  if (!d) {
+    if ($('errOverview')) $('errOverview').innerHTML = '';
+    if ($('errBody')) $('errBody').innerHTML = '<tr><td colspan="12" class="err-empty">加载失败</td></tr>';
+    return;
+  }
+  const t = d.totals || {};
+  if (tabBadge) {
+    tabBadge.textContent = String(t.unacked || 0);
+    tabBadge.hidden = !(t.unacked > 0);
+  }
+  if ($('errOverview')) $('errOverview').innerHTML =
+    '<span class="err-stat bad"><b>' + (t.bad || 0) + '</b>严重</span>' +
+    '<span class="err-stat warn"><b>' + (t.warn || 0) + '</b>警告</span>' +
+    '<span class="err-stat"><b>' + (t.info || 0) + '</b>提示</span>' +
+    '<span class="err-stat bad"><b>' + (t.active || 0) + '</b>活跃中</span>' +
+    '<span class="err-stat ok"><b>' + (t.unacked || 0) + '</b>未确认</span>' +
+    '<span class="err-stat"><b>' + (t.rows || 0) + '</b>明细行</span>';
+  document.querySelectorAll('#errWindows button[data-win]').forEach(b =>
+    b.classList.toggle('on', b.dataset.win === errWindow));
+  let note = '窗口 ' + (d.from_at || '—') + ' ~ ' + (d.to_at || '—') +
+    ' · 扫描 ' + (d.scanned || 0) + ' 行 · 数据源 ' + (d.source === 'logstore' ? '日志落盘' : '内存环') +
+    ' · 截至 ' + (d.updated_at || '—');
+  if (d.clamped) note += ' · 窗口被日志保留期截断';
+  if (!d.prev_available) note += ' · 无上一窗口对比';
+  if (d.ack_error) note += ' · 确认状态异常：' + d.ack_error;
+  if ($('errNote')) $('errNote').textContent = note;
+  renderErrTable();
+}
+async function errPostAck(action, keys) {
+  keys = (keys || []).filter(k => k);
+  if (!keys.length) { toast('没有需要确认的错误'); return; }
+  try {
+    await api('error_ack', { method: 'POST', body: JSON.stringify({ action: action, keys: keys }) });
+  } catch (e) {
+    toast(e.message || '操作失败', 'err');
+    return;
+  }
+  await loadErrorSummary();
+}
+function errClick(ev) {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  if (b.dataset.errOpen != null) {
+    const k = b.dataset.errOpen;
+    if (errOpen.has(k)) errOpen.delete(k); else errOpen.add(k);
+    renderErrTable();
+    return;
+  }
+  if (b.dataset.errAck != null) { errPostAck('ack', b.dataset.errAck.split('\n')); return; }
+  if (b.dataset.errUnack != null) { errPostAck('unack', b.dataset.errUnack.split('\n')); return; }
 }
 
 function renderRequestMetrics(m) {
@@ -2992,25 +3158,34 @@ $('btnLogPin').onclick = () => {
   $('btnLogPin').textContent = '自动滚动：' + (logPin ? '开' : '关');
 };
 
-/* 错误汇总「已读」（issue #288）：标记存本机，不动日志环——日志是排查证据，清空等于
-   把还没处理的故障也删了。标为已读后新出现的行 last_unix 更大，仍然正常显示。 */
-$('btnErrRead').onclick = () => {
-  try { localStorage.setItem('wb2api.errReadAt', String(Math.floor(Date.now() / 1000))); }
-  catch (e) { toast('本机存储不可用，标为已读未生效', 'err'); return; }
-  api('error_summary').then(renderErrorSummary).catch(() => {});
+/* 错误汇总：窗口切换 / 筛选 / 展开 / 确认（确认状态存服务端，见 errorack.go）。 */
+if ($('errWindows')) $('errWindows').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-win]');
+  if (!b) return;
+  errWindow = b.dataset.win;
+  try { localStorage.setItem('wb2api.errWindow', errWindow); } catch (e) { /* 隐私模式 */ }
+  document.querySelectorAll('#errWindows button[data-win]').forEach(x => x.classList.toggle('on', x === b));
+  loadErrorSummary();
+});
+if ($('errLevels')) $('errLevels').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-lv]');
+  if (!b) return;
+  errLevel = b.dataset.lv;
+  document.querySelectorAll('#errLevels button[data-lv]').forEach(x => x.classList.toggle('on', x === b));
+  renderErrTable();
+});
+if ($('errScope')) $('errScope').addEventListener('change', ev => { errScope = ev.target.value; renderErrTable(); });
+if ($('errSearch')) $('errSearch').addEventListener('input', ev => { errSearch = ev.target.value.trim(); renderErrTable(); });
+if ($('errOnlyUnacked')) $('errOnlyUnacked').addEventListener('change', ev => {
+  errOnlyUnacked = ev.target.checked;
+  renderErrTable();
+});
+if ($('btnErrAckAll')) $('btnErrAckAll').onclick = () => {
+  if (!errData) return;
+  errPostAck('ack', (errData.rows || []).filter(r => !r.acked).map(r => r.key));
 };
-$('btnErrHideRead').onclick = () => {
-  let on = false;
-  try {
-    on = localStorage.getItem('wb2api.errHideRead') === '1';
-    localStorage.setItem('wb2api.errHideRead', on ? '0' : '1');
-  } catch (e) { /* 隐私模式：翻转无效，下次渲染仍读不到标记 */ }
-  $('btnErrHideRead').textContent = '隐藏已读：' + (on ? '关' : '开');
-  api('error_summary').then(renderErrorSummary).catch(() => {});
-};
-try {
-  if (localStorage.getItem('wb2api.errHideRead') === '1') $('btnErrHideRead').textContent = '隐藏已读：开';
-} catch (e) { /* 隐私模式 */ }
+if ($('errBody')) $('errBody').addEventListener('click', errClick);
+if ($('errInfoBody')) $('errInfoBody').addEventListener('click', errClick);
 
 /* ── 配置 ─────────────────────────────────────────────────────────── */
 const CFG_MAP = {
@@ -3405,6 +3580,10 @@ function openAdd() {
   $('apiKeyDone').hidden = true; $('apiKeyErr').hidden = true;
   $('btnCopyUrl').hidden = true; $('btnOpenUrl').hidden = true;
   $('addQr').hidden = true; $('addQr').innerHTML = ''; // 上一次的 state 已作废，二维码不留
+  $('addRoute').hidden = true; $('addRoute').textContent = '';
+  if ($('addProxy')) $('addProxy').value = 'auto';
+  fillAddProxyOptions();
+  api('proxies').then(d => { proxyData = d; fillAddProxyOptions(); }).catch(() => {});
   $('btnStartLogin').hidden = false; $('btnStartLogin').disabled = false;
   $('btnAddApiKey').hidden = true;
   stopPoll();
@@ -3427,9 +3606,11 @@ function startAddLogin() {
   // 站点（官方域表 cn/intl/workbuddy）：面板只传 site，realm 由后端按站点表决定，
   // 避免前端自己维护一份域表。
   const site = (document.querySelector('input[name="addSite"]:checked') || {}).value || 'cn';
+  // 出口：auto = 后端随机挑可用代理；direct = 直连；region:<key> = 按地区分配；其余为指定节点 ID。
+  const proxy = ($('addProxy') && $('addProxy').value) || 'auto';
   $('btnStartLogin').disabled = true;
-  $('addLoad').hidden = false; $('addErr').hidden = true;
-  api('login/start', { method: 'POST', body: JSON.stringify({ site }) }).then(r => {
+  $('addLoad').hidden = false; $('addErr').hidden = true; $('addRoute').hidden = true;
+  api('login/start', { method: 'POST', body: JSON.stringify({ site, proxy }) }).then(r => {
     loginState = r.state;
     loginStartAt = Date.now();
     $('addUrl').textContent = r.url;
@@ -3448,6 +3629,8 @@ function startAddLogin() {
     }
     $('addPick').hidden = true; // 选域锁定（会话已按该域发起）
     $('addLoad').hidden = true; $('addReady').hidden = false;
+    $('addRoute').hidden = false;
+    $('addRoute').textContent = '本次登录出口：' + (r.proxy || '直连');
     $('btnStartLogin').hidden = true;
     $('btnCopyUrl').hidden = false; $('btnOpenUrl').hidden = false;
     pollFails = 0;
@@ -3483,7 +3666,8 @@ async function pollLogin() {
       $('addReady').hidden = true;
       $('addDone').hidden = false;
       const warn = r.balance_error ? '；但余额校验失败：' + r.balance_error + '（若持续 401，请在浏览器退出腾讯账号后重登）' : '';
-      $('addDone').textContent = '已添加 ' + remarkText(r.uid, r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中' + warn;
+      const via = r.proxy ? ' · 出口 ' + r.proxy : '';
+      $('addDone').textContent = '已添加 ' + remarkText(r.uid, r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + via + '，账号已载入池中' + warn;
       invalidatePackages(); // 凭据换新：缓存里的旧 401 行必须作废
       setTimeout(() => { closeAdd(); loadOverview(true); }, 1600);
     }
@@ -8674,6 +8858,15 @@ function populateEventFilterOptions(list) {
   setHTML(acctSel, aOpt);
 }
 
+// eventOK 请求是否成功：以归档的 outcome/ok 为准（SSE 已提交 200 后失败时外层
+// status 仍是 200）；旧归档缺 outcome 才回退状态码。徽章、成功/错误筛选、模型可用都走它。
+function eventOK(e) {
+  if (!e) return false;
+  if (e.outcome) return e.outcome === 'success';
+  if (typeof e.ok === 'boolean') return e.ok;
+  return e.status >= 200 && e.status < 300;
+}
+
 function renderEventTable() {
   const tb = $('eventTableBody');
   if (!tb) return;
@@ -8686,9 +8879,9 @@ function renderEventTable() {
     if (modelFilter && e.model !== modelFilter) return false;
     if (effortFilter && eventEffortOff(e) !== (effortFilter === 'off')) return false;
     if (acctFilter && e.account !== acctFilter) return false;
-    if (statusFilter === 'success' && !(e.ok || (e.status >= 200 && e.status < 300))) return false;
+    if (statusFilter === 'success' && !eventOK(e)) return false;
     if (statusFilter === '429' && e.status !== 429) return false;
-    if (statusFilter === 'error' && (e.ok || (e.status >= 200 && e.status < 300))) return false;
+    if (statusFilter === 'error' && eventOK(e)) return false;
     if (typeof reqMatch === 'function' && typeof reqFilter !== 'undefined' && reqFilter && reqFilter.q && !reqMatch(e, { q: reqFilter.q, outcome: '' })) return false;
     return true;
   });
@@ -8720,10 +8913,16 @@ function renderEventTable() {
     const effortReq = e.reasoning_effort_requested || '';
 
     let resTag = '<span class="tag-badge tag-success">成功</span>';
-    if (e.status === 429) {
-      resTag = '<span class="tag-badge tag-warn">429 限流</span>';
-    } else if (e.status && (e.status < 200 || e.status >= 300)) {
-      resTag = '<span class="tag-badge tag-error">' + e.status + ' 错误</span>';
+    if (!eventOK(e)) {
+      if (e.outcome === 'stream_error') {
+        resTag = '<span class="tag-badge tag-error">流错误</span>';
+      } else if (e.outcome === 'interrupted') {
+        resTag = '<span class="tag-badge tag-error">中断</span>';
+      } else if (e.status === 429) {
+        resTag = '<span class="tag-badge tag-warn">429 限流</span>';
+      } else {
+        resTag = '<span class="tag-badge tag-error">' + (e.status || '错误') + ' 错误</span>';
+      }
     }
 
     const reqProto = (e.mode === 'stream' || (e.path && e.path.includes('responses'))) ? 'SSE' : 'POST';
@@ -8913,25 +9112,102 @@ if ($('btnEventExport')) $('btnEventExport').onclick = () => {
 };
 
 const PROXY_STATES = { pending: ['warn', '待检测'], healthy: ['ok', '可用'], unhealthy: ['bad', '自动禁用'], disabled: ['bad', '手动禁用'] };
+// proxyExitText 出口画像的一行描述（IP · 国家 地区 城市 住宅/机房 · ISP）。空画像返回空串。
+function proxyExitText(p) {
+  const e = p && p.exit;
+  if (!e || !e.ip) return '';
+  const kind = ({ residential: '住宅', datacenter: '机房' })[e.ip_type] || '';
+  const where = [e.country, e.region, e.city].filter(Boolean).join(' ');
+  return ['出口 ' + e.ip, [where, kind].filter(Boolean).join(' '), e.isp || ''].filter(Boolean).join(' · ');
+}
+// 出口画像推导的地区分组键/显示名（后端 View 的 region_key/region_label）。
+function proxyRegionKey(p) { return (p && p.region_key) || ''; }
+function proxyRegionLabel(p) { return (p && p.region_label) || '未知地区'; }
+function proxyPerProxyCap() {
+  const n = Number(proxyData?.health?.max_bindings_per_proxy || 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+// 可用于自动分配的节点：启用且未被判不健康（待检测也算，刚导入/重启时还没探测完）。
+function proxyUsable(p) { return !!p && p.enabled && p.status !== 'unhealthy'; }
+function proxyGroups(list) {
+  const map = new Map();
+  for (const p of (list || [])) {
+    const key = proxyRegionKey(p);
+    let g = map.get(key);
+    if (!g) { g = { key, label: proxyRegionLabel(p), proxies: [] }; map.set(key, g); }
+    g.proxies.push(p);
+  }
+  return [...map.values()].sort((a, b) => {
+    if (!!a.key !== !!b.key) return a.key ? -1 : 1;  // 未知地区排最后
+    return a.label.localeCompare(b.label, 'zh-Hans-CN');
+  });
+}
+function proxyGroupFreeCount(g, cap) {
+  return g.proxies.filter(p => proxyUsable(p) && (!cap || Number(p.bound_count || 0) < cap)).length;
+}
+// proxyChoiceOptionsHtml 按地区分组的 <optgroup> 选项；regionAuto=false 时不生成
+// 「固定地区」（realm 默认出口只支持随机/直连/指定节点）。
+function proxyChoiceOptionsHtml(list, regionAuto = true) {
+  const groups = proxyGroups(list), cap = proxyPerProxyCap();
+  const auto = regionAuto ? groups.filter(g => g.key && proxyGroupFreeCount(g, cap) > 0).map(g =>
+    '<option value="region:' + esc(g.key) + '">固定地区 · ' + esc(g.label + '（' + proxyGroupFreeCount(g, cap) + ' 个可分配）') + '</option>').join('') : '';
+  return (auto ? '<optgroup label="固定地区（地区内自动切换）">' + auto + '</optgroup>' : '') +
+    groups.map(g => '<optgroup label="' + esc('代理 · ' + g.label) + '">' +
+      g.proxies.map(p => '<option value="' + esc(p.id) + '">' + esc(proxyChoiceLabel(p)) + '</option>').join('') + '</optgroup>').join('');
+}
+// proxyChoiceLabel 下拉选项文案：名称 · 状态 · 出口信息（有画像时带上 IP，方便按出口选）。
+function proxyChoiceLabel(p) {
+  const st = PROXY_STATES[p.status]?.[1] || p.status;
+  const ex = proxyExitText(p);
+  const region = p.region_key ? p.region_label : '';
+  return p.name + (region ? ' · ' + region : '') + ' · ' + st + (ex ? ' · ' + ex : '');
+}
+// fillAddProxyOptions 填充「添加账号」弹窗的出口下拉。只列启用中的节点；
+// 缺省保留「自动选择」，手动选直连/节点后登录与落盘后的固定绑定都走同一条出口。
+function fillAddProxyOptions() {
+  const sel = $('addProxy');
+  if (!sel) return;
+  const cur = sel.value || 'auto';
+  const list = (Array.isArray(proxyData && proxyData.proxies) ? proxyData.proxies : []).filter(p => p.enabled);
+  sel.innerHTML = '<option value="auto">自动选择（随机可用代理）</option><option value="direct">直连</option>' +
+    proxyChoiceOptionsHtml(list);
+  sel.value = [...sel.options].some(o => o.value === cur) ? cur : 'auto';
+}
 function accountProxyHTML(uid) {
   if (!proxyData) return '';
   const list = Array.isArray(proxyData.proxies) ? proxyData.proxies : [];
   const binding = proxyData.bindings?.[uid] || { mode: 'random' };
   if (!list.length && (!binding.mode || binding.mode === 'random')) return '';
   const selected = binding.mode === 'fixed' ? list.find(p => p.id === binding.proxy_id) : null;
+  const current = binding.proxy_id ? list.find(p => p.id === binding.proxy_id) : null;
+  const regionKey = binding.mode === 'region' ? (binding.region || '') : '';
+  const regionGroup = regionKey ? proxyGroups(list).find(g => g.key === regionKey) : null;
+  const regionLabel = regionGroup ? regionGroup.label : (regionKey || '未知地区');
   return '<div class="account-proxy"><select aria-label="账号代理" data-proxy-uid="' + esc(uid) + '">' +
     '<option value="random"' + (binding.mode === 'random' ? ' selected' : '') + '>默认随机</option>' +
     '<option value="direct"' + (binding.mode === 'direct' ? ' selected' : '') + '>直连</option>' +
-    (selected ? '<option selected value="' + esc(selected.id) + '">' + esc(selected.name) + '</option>' : '') +
-    '</select>' + (binding.mode === 'fixed' && selected?.status !== 'healthy' ? '<span class="proxy-binding-error">绑定代理不可用</span>' : '') + '</div>';
+    (regionKey ? '<option selected value="region:' + esc(regionKey) + '">' + esc('固定地区 · ' + regionLabel + (current ? ' · 当前 ' + current.name : '')) + '</option>' : '') +
+    (selected ? '<option selected value="' + esc(selected.id) + '">' + esc(proxyChoiceLabel(selected) + (binding.auto ? ' · 自动分配' : '')) + '</option>' : '') +
+    '</select>' +
+    (binding.mode === 'fixed' && (!selected || selected.status !== 'healthy' || !selected.enabled) ? '<span class="proxy-binding-error">绑定代理不可用</span>' : '') +
+    (binding.mode === 'region' && (!current || current.status === 'unhealthy' || !current.enabled) ? '<span class="proxy-binding-error">' + esc(current ? '当前节点不可用，地区内自动切换中' : '地区内暂无可用代理') + '</span>' : '') +
+    '</div>';
 }
 
 function populateProxySelect(select) {
   if (!proxyData) return;
   const current = select.value;
   select.innerHTML = '<option value="random">默认随机</option><option value="direct">直连</option>' +
-    (proxyData.proxies || []).map(p => '<option value="' + esc(p.id) + '">' + esc(p.name + ' · ' + (PROXY_STATES[p.status]?.[1] || p.status)) + '</option>').join('');
-  select.value = current;
+    proxyChoiceOptionsHtml(proxyData.proxies || []);
+  if (current.startsWith('region:') && ![...select.options].some(o => o.value === current)) {
+    const key = current.slice(7);
+    const g = proxyGroups(proxyData.proxies || []).find(x => x.key === key);
+    const opt = document.createElement('option');
+    opt.value = current;
+    opt.textContent = '固定地区 · ' + (g ? g.label : key) + '（当前绑定）';
+    select.insertBefore(opt, select.options[2] || null);
+  }
+  select.value = [...select.options].some(o => o.value === current) ? current : 'random';
 }
 $('accBody').addEventListener('focusin', ev => {
   if (ev.target.matches('[data-proxy-uid]')) populateProxySelect(ev.target);
@@ -8943,9 +9219,11 @@ $('accBody').addEventListener('change', async ev => {
   const hadFocus = document.activeElement === select;
   select.disabled = true;
   try {
-    const body = value === 'random' || value === 'direct' ? { mode: value } : { mode: 'fixed', proxy_id: value };
+    const body = value === 'random' || value === 'direct' ? { mode: value }
+      : value.startsWith('region:') ? { mode: 'region', region: value.slice(7) }
+      : { mode: 'fixed', proxy_id: value };
     await api('accounts/' + encodeURIComponent(uid) + '/proxy', { method: 'PUT', body: JSON.stringify(body) });
-    toast('账号代理已保存', 'ok');
+    toast(value.startsWith('region:') ? '已固定到地区代理组' : '账号代理已保存', 'ok');
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
   finally {
     select.disabled = false;
@@ -8968,32 +9246,63 @@ function proxyIcon(name) {
 }
 function renderProxies() {
   if (!proxyData) return;
-  const list = proxyData.proxies || [], pages = Math.max(1, Math.ceil(list.length / 25));
+  const list = proxyData.proxies || [];
+  const groups = proxyGroups(list);
+  const groupByKey = new Map(groups.map(g => [g.key, g]));
+  const filter = $('proxyRegionFilter');
+  if (filter) {
+    filter.innerHTML = '<option value="">全部地区</option>' + groups.map(g =>
+      '<option value="' + esc(g.key || '__unknown__') + '">' + esc(g.label + '（' + g.proxies.length + '）') + '</option>').join('');
+    if (![...filter.options].some(o => o.value === proxyRegion)) proxyRegion = '';
+    filter.value = proxyRegion;
+  }
+  const ordered = groups.flatMap(g => g.proxies);
+  const visible = proxyRegion ? ordered.filter(p => proxyRegion === '__unknown__' ? !proxyRegionKey(p) : proxyRegionKey(p) === proxyRegion) : ordered;
+  const pages = Math.max(1, Math.ceil(visible.length / 25));
   proxyPage = Math.max(1, Math.min(proxyPage, pages));
   const healthy = list.filter(p => p.status === 'healthy').length;
-  $('proxySummary').textContent = list.length + ' 个代理 · ' + healthy + ' 个可用';
+  $('proxySummary').textContent = list.length + ' 个代理 · ' + groups.length + ' 个地区 · ' + healthy + ' 个可用';
   $('proxyPage').textContent = proxyPage + ' / ' + pages;
   $('proxyPrev').disabled = proxyPage === 1;
   $('proxyNext').disabled = proxyPage === pages;
   $('proxyCheckAll').disabled = !list.length;
-  setHTML($('proxyBody'), list.length ? list.slice((proxyPage - 1) * 25, proxyPage * 25).map(p => {
+  const cap = proxyPerProxyCap();
+  const rows = [];
+  let lastKey = null;
+  for (const p of visible.slice((proxyPage - 1) * 25, proxyPage * 25)) {
+    const key = proxyRegionKey(p);
+    if (key !== lastKey) {
+      lastKey = key;
+      const g = groupByKey.get(key) || { label: proxyRegionLabel(p), proxies: [p] };
+      const usable = g.proxies.filter(x => proxyUsable(x) && x.status === 'healthy').length;
+      const bound = g.proxies.reduce((sum, x) => sum + Number(x.bound_count || 0), 0);
+      rows.push('<tr class="proxy-group-head"><td colspan="9"><b>' + esc(g.label) + '</b>' +
+        '<span class="note">' + g.proxies.length + ' 个代理 · ' + usable + ' 个可用 · 已绑定 ' + bound + ' 个账号 · ' +
+        (cap ? '每代理上限 ' + cap : '每代理不限') + '</span></td></tr>');
+    }
     const [tone, text] = PROXY_STATES[p.status] || ['warn', p.status];
     const action = (type, label, disabled = false) => '<button class="icon ghost' + (type === 'remove' ? ' danger' : '') + '" data-proxy-action="' + type + '" data-id="' + esc(p.id) + '" title="' + esc(label) + '" aria-label="' + esc(label + ' ' + p.name) + '"' + (disabled ? ' disabled' : '') + '>' + proxyIcon(type) + '</button>';
-    const exitNote = p.exit && p.exit.ip
-      ? '<div class="note">出口 ' + esc(p.exit.ip) + ' · ' + esc([p.exit.country, ({residential:'住宅',datacenter:'机房'})[p.exit.ip_type] || ''].filter(Boolean).join(' ')) + (p.exit.isp ? ' · ' + esc(p.exit.isp) : '') + '</div>'
+    const exitText = proxyExitText(p);
+    const exitTitle = p.exit ? [p.exit.country_code, p.exit.asn].filter(Boolean).join(' · ') : '';
+    const exitNote = exitText
+      ? '<div class="note"' + (exitTitle ? ' title="' + esc(exitTitle) + '"' : '') + '>' + esc(exitText) + '</div>'
       : '';
-    return '<tr><td class="proxy-name"><b>' + esc(p.name) + '</b><div class="note">' + esc(p.protocol.toUpperCase()) + '</div></td>' +
+    const bound = Number(p.bound_count || 0);
+    const capTag = cap && bound > cap ? ' <span class="tag bad">超上限</span>'
+      : (cap && bound === cap ? ' <span class="tag warn">已满</span>' : '');
+    rows.push('<tr><td class="proxy-name"><b>' + esc(p.name) + '</b><div class="note">' + esc(p.protocol.toUpperCase()) + '</div></td>' +
       '<td class="proxy-address">' + esc(p.url) + (p.password_set ? '<div class="note">已设置密码</div>' : '') + exitNote + '</td>' +
       '<td><span class="tag ' + tone + '">' + (p.checking ? '检测中' : esc(text)) + '</span></td>' +
       '<td class="num">' + (p.checked_at && !p.checked_at.startsWith('0001-') ? p.latency_ms + ' ms' : '—') + '</td>' +
       '<td class="note">' + (p.checked_at && !p.checked_at.startsWith('0001-') ? esc(fmtLocalDateTime(p.checked_at)) : '—') + '</td>' +
-      '<td class="proxy-error">' + esc(p.last_error || '—') + '</td><td class="num">' + p.bound_count + '</td>' +
+      '<td class="proxy-error">' + esc(p.last_error || '—') + '</td><td class="num">' + bound + capTag + '</td>' +
       '<td><input type="checkbox" data-proxy-toggle="' + esc(p.id) + '" aria-label="' + esc('启用 ' + p.name) + '"' + (p.enabled ? ' checked' : '') + '></td>' +
-      '<td><div class="proxy-actions">' + action('check', '检测', p.checking) + action('edit', '编辑') + action('remove', p.bound_count ? '先解除账号绑定' : '删除', p.bound_count > 0) + '</div></td></tr>';
-  }).join('') : '<tr><td colspan="9"><div class="empty">代理池为空</div></td></tr>');
+      '<td><div class="proxy-actions">' + action('check', '检测', p.checking) + action('edit', '编辑') + action('remove', p.bound_count ? '先解除账号绑定' : '删除', p.bound_count > 0) + '</div></td></tr>');
+  }
+  setHTML($('proxyBody'), rows.length ? rows.join('') : '<tr><td colspan="9"><div class="empty">' + (proxyRegion ? '该地区没有代理' : '代理池为空') + '</div></td></tr>');
   // realm 级默认出口（issue #39 P3）：选项集与账号行下拉同源。
   const realmOpts = '<option value="random">默认随机</option><option value="direct">直连</option>' +
-    list.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name + ' · ' + (PROXY_STATES[p.status]?.[1] || p.status)) + '</option>').join('');
+    proxyChoiceOptionsHtml(list, false);
   for (const [id, realm] of [['proxyRealmCn', 'cn'], ['proxyRealmGlobal', 'global']]) {
     const sel = $(id);
     if (!sel) continue;
@@ -9010,6 +9319,8 @@ function renderProxies() {
     $('proxyTimeout').value = s.timeout_seconds;
     $('proxyFailures').value = s.failure_threshold;
     $('proxySuccesses').value = s.success_threshold;
+    $('proxyMaxBindings').value = s.max_bindings_per_proxy || 0;
+    $('proxyRebindMinutes').value = s.rebind_minutes || 0;
   }
 }
 async function loadProxies(quiet = false) {
@@ -9026,6 +9337,21 @@ async function loadProxies(quiet = false) {
 $('proxyAdd').onclick = () => {
   $('proxyImportPanel').open = true;
   $('proxyLines').focus();
+};
+if ($('proxyAddWarp')) $('proxyAddWarp').onclick = async () => {
+  const button = $('proxyAddWarp');
+  button.disabled = true;
+  try {
+    await api('proxies/warp', { method: 'POST' });
+    toast('已注册并添加 WARP 节点，正在探测');
+    await loadProxies();
+  } catch (e) { toast('添加 WARP 失败：' + e.message, 'err'); }
+  finally { button.disabled = false; }
+};
+if ($('proxyRegionFilter')) $('proxyRegionFilter').onchange = ev => {
+  proxyRegion = ev.target.value;
+  proxyPage = 1;
+  renderProxies();
 };
 $('proxyPrev').onclick = () => { proxyPage--; renderProxies(); };
 $('proxyNext').onclick = () => { proxyPage++; renderProxies(); };
@@ -9115,6 +9441,7 @@ $('proxyHealthSave').onclick = async () => {
     await api('proxies/health', { method: 'PUT', body: JSON.stringify({
       url: $('proxyHealthURL').value, interval_seconds: Number($('proxyInterval').value), timeout_seconds: Number($('proxyTimeout').value),
       failure_threshold: Number($('proxyFailures').value), success_threshold: Number($('proxySuccesses').value),
+      max_bindings_per_proxy: Number($('proxyMaxBindings').value), rebind_minutes: Number($('proxyRebindMinutes').value),
     }) });
     proxySettingsDirty = false;
     toast('测活设置已保存', 'ok');

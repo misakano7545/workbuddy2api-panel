@@ -26,7 +26,7 @@ func TestToolDescriptionSanitizedInIdentityScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	// brandGlobal=false = features.sanitize_brand_scope=identity
-	out, _, _ := prepareBodyOpt(body, true, false, nil, nil, nil, "", nil, "", "", false, 0, "", "")
+	out, _, _ := prepareBodyOpt(body, true, false, nil, nil, nil, "", nil, "", "", false, 0, "", "", "")
 
 	var got map[string]any
 	if err := json.Unmarshal(out, &got); err != nil {

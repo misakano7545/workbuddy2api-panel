@@ -49,39 +49,40 @@ const (
 	// **按 realm 分开**（2026-10-30 双版本抓包实测）：两版上报的版本三元组不同，
 	// 且 commit/releaseDate 是打包期常量、无法从版本号推导：
 	//
-	//	CN 5.13.1    ideVersion 5.13.1 commit 61cd03a9… releaseDate 1796898248490
-	//	global 5.12.5 ideVersion 5.12.5 commit fa32a818… releaseDate 1797266420316
+	//	CN 5.13.2    ideVersion 5.13.2 commit 396a5079… releaseDate 1797426483995
+	//	global 5.13.4 ideVersion 5.13.4 commit 82cc282b… releaseDate 1798101950150
 	//
-	// CN 三元组 2026-12-16 按本机 5.13.1 分发包与 /v2/report 真机 body 双证：
-	//   genieVersion = 5.13.1
-	//   commit       = 61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b
-	//   date         = 2026-12-10T10:24:08.490Z → 1796898248490
-	// 动态抓包 /v2/report 上报体里 ideVersion/extVersion=5.13.1、commit/releaseDate 即上值。
+	// CN 三元组 2026-12-25 按本机 5.13.2 分发包重采（静态）：
+	//   genieVersion = 5.13.2
+	//   commit       = 396a5079cb16c7d9d49ab5d5883f41eebff8c92c
+	//   date         = 2026-12-16T13:08:03.995Z → 1797426483995
+	// 客户端 ProductInfoEventProcessor：releaseDate = Date.parse(product.date)、
+	// commit = product.commit（拆包确认，非推算）。
 	//
-	// 旧值（5.12.3：ecf7b820… / 1796233767233）来自 5.12.3 分发包。
+	// 旧值（5.13.1：61cd03a9… / 1796898248490）来自 5.13.1 分发包。
 	//
 	// 此前不分档、恒用 global 的三元组，等于给每个国内号都盖了国际版的包指纹
 	// （版本号与安装清单自相矛盾），是最容易被设备侧写识破的一处。
-	desktopVersionCN         = "5.13.1"
-	desktopCommitCN          = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
-	desktopReleaseDateCN     = int64(1796898248490)
-	// global 三元组 2026-12-16 按本机国际版 5.12.5 分发包与 /v2/report 真机 body 双证：
-	//   ideVersion  = 5.12.5
-	//   commit      = fa32a818e8923b79bf4e17240ef9391f9ed128cb
-	//   releaseDate = 2026-12-14T16:40:20.316Z → 1797266420316
-	// 动态抓包上报体里 ideVersion/extVersion=5.12.5、commit/releaseDate 即上值。
-	desktopVersionGlobal     = "5.12.5"
-	desktopCommitGlobal      = "fa32a818e8923b79bf4e17240ef9391f9ed128cb"
-	desktopReleaseDateGlobal = int64(1797266420316)
+	desktopVersionCN     = "5.13.2"
+	desktopCommitCN      = "396a5079cb16c7d9d49ab5d5883f41eebff8c92c"
+	desktopReleaseDateCN = int64(1797426483995)
+	// global 三元组 2026-12-25 按本机国际版 5.13.4 分发包重采（静态）：
+	//   ideVersion  = 5.13.4
+	//   commit      = 82cc282b2b5e822760b39059de5cc49f834915c5
+	//   releaseDate = 2026-12-24T08:45:50.150Z → 1798101950150
+	// 旧值（5.12.5：fa32a818… / 1797266420316）来自 5.12.5 分发包。
+	desktopVersionGlobal     = "5.13.4"
+	desktopCommitGlobal      = "82cc282b2b5e822760b39059de5cc49f834915c5"
+	desktopReleaseDateGlobal = int64(1798101950150)
 )
 
 // desktopBase 桌面端 /v2/report 与 user-asset 走 chatBase（copilot.tencent.com）。
 func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
 
 // desktopUAFor 桌面端 UA：两段品牌一致（与业务链路同源，都是 SDK 的 buildUserAgent）。
-// CN 5.13.1 → `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`；
-// global 5.12.5 → `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`
-// （global 版本段 2026-12-16 按本机 5.12.5 分发包静态重采，/v2/report 真机 body 双证）。
+// CN 5.13.2 → `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`；
+// global 5.13.4 → `workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0`（版本段按当前
+// 分发包走，内置 CLI 两侧都是 2.185.0）。
 func desktopUAFor(a *auth.Auth) string {
 	ver, _, _ := desktopTriple(a)
 	brand := uaBrandFor(a)
@@ -219,6 +220,7 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 	// /v2/report 是 issue #257 点名的 RPC 族路径：真机 5.11.3 每条都带
 	// X-Client-*（7/7），按 realm 隔离注入（国际版不发）。
 	c.injectClientIdentityHeaders(req, a)
+	c.injectDeviceToken(req, a)
 	_, err = c.doJSON(req, a)
 	return err
 }
@@ -320,6 +322,7 @@ func (c *Client) SetAppearanceTheme(a *auth.Auth, resourceKey string) error {
 	}
 	// 真机 /v2/user-asset/appearance/set 同属首方 RPC 族，同样带 X-Client-*。
 	c.injectClientIdentityHeaders(req, a)
+	c.injectDeviceToken(req, a)
 	_, err = c.doJSON(req, a)
 	return err
 }
@@ -367,7 +370,7 @@ func DesktopAutomationCreateEvent(name string) DesktopEvent {
 //	Accept: application/json, text/plain, */*
 //	Content-Type: application/json;charset=UTF-8
 //	X-Request-ID / X-Product: SaaS
-//	User-Agent: WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0
+//	User-Agent: WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0
 //	Authorization / X-User-Id / X-Domain: www.workbuddy.cn
 //
 // **没有** sec-ch-ua / Sec-Fetch-* / Origin / Referer / x-client-platform。
@@ -420,6 +423,7 @@ func (c *Client) ReportWebEvent(a *auth.Auth, eventCode, pageURL, elementID, ele
 	// 渲染器族的 /v2/report 同样带 X-Client-*（2026-11-18 抓包：带 X-Requested-With
 	// 的那几条也齐带三头），故这里与 ReportDesktopEvent 同口径注入。
 	c.injectClientIdentityHeaders(req, a)
+	c.injectDeviceToken(req, a)
 	_, err = c.doJSON(req, a)
 	return err
 }
@@ -526,11 +530,21 @@ func (c *Client) marketExpertList(a *auth.Auth, body map[string]any) ([]MarketEx
 	req.Header.Set("User-Agent", desktopUAFor(a))
 	req.Header.Set("X-Domain", c.chatBase(a))
 	req.Header.Set("X-Product", "SaaS")
+	// 2026-12-25 双版本真机抓包（CN 5.13.2 7/7、GL 5.13.4 6/6）补齐三头：
+	//   Accept: application/json, text/plain, */*
+	//   X-Language: zh-CN      ← 客户端 UI 语言（两版都是 zh-CN，不是 realm 决定）
+	//   X-Request-ID: <32hex>
+	// 旧实现只发了 Authorization/Content-Type/UA/X-Domain/X-Product/X-User-Id，
+	// 比真机少这三行。
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("X-Language", "zh-CN")
+	req.Header.Set("X-Request-ID", session.NewTraceID())
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}
 	// 真机 /portal/operation-platform/* 同样带 X-Client-*（3/3 条 expert/list）。
 	c.injectClientIdentityHeaders(req, a)
+	c.injectDeviceToken(req, a)
 	var out struct {
 		Experts []MarketExpert `json:"experts"`
 	}

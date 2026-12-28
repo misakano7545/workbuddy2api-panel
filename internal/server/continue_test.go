@@ -24,8 +24,7 @@ func fakeContinueUpstream(t *testing.T, script func(call int) (int, string)) (*u
 	up := &upstream.Client{
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			call++
-			raw, _ := io.ReadAll(r.Body)
-			*reqs = append(*reqs, string(raw))
+			*reqs = append(*reqs, readUpstreamBody(r))
 			status, body := script(call)
 			return &http.Response{
 				StatusCode: status,

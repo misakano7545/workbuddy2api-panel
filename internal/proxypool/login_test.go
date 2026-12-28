@@ -159,3 +159,27 @@ func TestNodeLabelHidesCredentials(t *testing.T) {
 		t.Fatalf("已删节点的标签应退回 ID 前缀，got %q", got)
 	}
 }
+
+// TestValidateLoginProxy 手动选择出口只接受存在且启用的节点：
+// 不存在的报 ErrNotFound，停用的报明确错误，不能悄悄回落随机/直连。
+func TestValidateLoginProxy(t *testing.T) {
+	m := newLoginTestManager(t)
+	res, err := m.Import("http://127.0.0.1:1")
+	if err != nil || len(res) != 1 || res[0].ID == "" {
+		t.Fatalf("import: %v %+v", err, res)
+	}
+	id := res[0].ID
+	if err := m.ValidateLoginProxy(id); err != nil {
+		t.Fatalf("启用节点应通过校验: %v", err)
+	}
+	if err := m.ValidateLoginProxy("missing"); err != ErrNotFound {
+		t.Fatalf("不存在节点应返回 ErrNotFound，got %v", err)
+	}
+	disabled := false
+	if err := m.Update(id, Input{Enabled: &disabled}); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if err := m.ValidateLoginProxy(id); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("停用节点应报 disabled，got %v", err)
+	}
+}

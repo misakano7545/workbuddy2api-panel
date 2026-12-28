@@ -83,8 +83,8 @@ func TestDeviceTokenNotInjected_WhenEmpty(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFromConfigOrFile_Overrides 优先级：auth > config > 文件。
-// auth 有值时覆盖 config；auth 空时 config 兜底；auth 与 config 皆空时读文件。
+// TestDeviceTokenFromConfigOrFile_Overrides 优先级：配置了 DeviceTokenFile 时文件优先
+// （外部供给器刷新，最新）；未配置/读不到才回落 auth > config（issue #438）。
 func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
@@ -93,18 +93,20 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 
 	cases := []struct {
-		name string
-		auth string
-		cfg  string
-		want string
+		name    string
+		auth    string
+		cfg     string
+		useFile bool
+		want    string
 	}{
-		{"auth_over_config", "tok-auth", "tok-config", "tok-auth"},
-		{"config_when_auth_empty", "", "tok-config", "tok-config"},
-		{"file_when_auth_and_config_empty", "", "", "tok-from-file"},
+		{"file_over_auth", "tok-auth", "tok-config", true, "tok-from-file"},
+		{"auth_over_config", "tok-auth", "tok-config", false, "tok-auth"},
+		{"config_when_auth_empty", "", "tok-config", false, "tok-config"},
+		{"file_when_auth_and_config_empty", "", "", true, "tok-from-file"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 每个用例用独立缓存：device token 文件缓存 5 分钟，case 间会串扰。
+			// 每个用例用独立缓存：device token 文件缓存 1 分钟，case 间会串扰。
 			save := resetDeviceTokenFileCache(fp)
 			defer save()
 			a := &auth.Auth{AccessToken: "at", UID: "u1", DeviceToken: tc.auth}
@@ -116,12 +118,14 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := &Client{
-				HTTP:            srv.Client(),
-				ChatHTTP:        srv.Client(),
-				ChatBaseCN:      srv.URL,
-				BillingBaseCN:   srv.URL,
-				DeviceToken:     tc.cfg,
-				DeviceTokenFile: fp,
+				HTTP:          srv.Client(),
+				ChatHTTP:      srv.Client(),
+				ChatBaseCN:    srv.URL,
+				BillingBaseCN: srv.URL,
+				DeviceToken:   tc.cfg,
+			}
+			if tc.useFile {
+				c.DeviceTokenFile = fp
 			}
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/chat/completions", nil)
 			c.ChatHeaders(req, a, "", ChatMeta{})
@@ -137,11 +141,11 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFileTooLarge 文件超过 1KB 时忽略不注入。
+// TestDeviceTokenFileTooLarge 文件超过 4KB 上限时忽略不注入。
 func TestDeviceTokenFileTooLarge(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
-	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 2048)), 0o600); err != nil {
+	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 5000)), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
 	save := resetDeviceTokenFileCache(fp)
@@ -153,28 +157,231 @@ func TestDeviceTokenFileTooLarge(t *testing.T) {
 	}
 }
 
-// resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
-// 文件缓存 5 分钟 TTL，测试间需清空避免串扰。
+// TestDeviceTokenFileAcceptsRealV3Length 真机 v3 令牌 1.2–1.3KB，不能被旧的 1KB 上限拒绝；
+// 含控制字符/内部换行的内容必须拒绝（防头注入）。
+func TestDeviceTokenFileAcceptsRealV3Length(t *testing.T) {
+	dir := t.TempDir()
+	longTok := "v3:" + strings.Repeat("a", 1246)
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"real_length", longTok + "\n", longTok},
+		{"embedded_newline", "v3:abc\ndef", ""},
+		{"embedded_space", "v3:abc def", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fp := filepath.Join(dir, tc.name)
+			if err := os.WriteFile(fp, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write file: %v", err)
+			}
+			save := resetDeviceTokenFileCache(fp)
+			defer save()
+			c := &Client{DeviceTokenFile: fp}
+			if got := c.resolveDeviceToken(&auth.Auth{AccessToken: "at"}); got != tc.want {
+				t.Errorf("resolveDeviceToken() len=%d want len=%d", len(got), len(tc.want))
+			}
+		})
+	}
+}
+
+// TestDeviceTokenDirectoryModeStrict 按号目录：<dir>/<uid>.txt 或 <dir>/<uid>；
+// 缺号/非法 uid 严格返回空（不回退账号凭证/静态配置）；登录阶段 uid 空查 default.txt。
+func TestDeviceTokenDirectoryModeStrict(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "u1.txt"), []byte("v3:tok-u1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "u2"), []byte("v3:tok-u2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "default.txt"), []byte("v3:tok-default\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	save := resetDeviceTokenFileCache("")
+	defer save()
+	c := &Client{DeviceTokenFile: dir, DeviceToken: "v3:tok-config"}
+	cases := []struct {
+		name string
+		auth *auth.Auth
+		want string
+	}{
+		{"uid_txt", &auth.Auth{UID: "u1", DeviceToken: "v3:tok-auth"}, "v3:tok-u1"},
+		{"uid_bare", &auth.Auth{UID: "u2"}, "v3:tok-u2"},
+		{"missing_strict", &auth.Auth{UID: "u3", DeviceToken: "v3:tok-auth"}, ""},
+		{"bad_uid_strict", &auth.Auth{UID: "../u1", DeviceToken: "v3:tok-auth"}, ""},
+		{"unknown_uid_empty", &auth.Auth{}, "v3:tok-default"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := c.resolveDeviceToken(tc.auth); got != tc.want {
+				t.Errorf("resolveDeviceToken() = %q want %q", got, tc.want)
+			}
+		})
+	}
+	if got := c.LoginDeviceToken(); got != "v3:tok-default" {
+		t.Errorf("LoginDeviceToken() = %q want v3:tok-default", got)
+	}
+}
+
+// TestDeviceTokenIntlGate 国际版默认不发（避免多号共用设备令牌被关联），
+// upstream.device_token_intl=true 才发；CN 不受影响。
+func TestDeviceTokenIntlGate(t *testing.T) {
+	global := &auth.Auth{UID: "g1", Domain: "www.workbuddy.ai", DeviceToken: "v3:tok-g"}
+	cn := &auth.Auth{UID: "c1", DeviceToken: "v3:tok-c"}
+	c := &Client{DeviceToken: "v3:tok-cfg"}
+	if got := c.resolveDeviceToken(global); got != "" {
+		t.Errorf("global default resolveDeviceToken() = %q want empty", got)
+	}
+	if got := c.resolveDeviceToken(cn); got != "v3:tok-c" {
+		t.Errorf("cn resolveDeviceToken() = %q want v3:tok-c", got)
+	}
+	c.SetDeviceTokenConfig("v3:tok-cfg", "", true)
+	if got := c.resolveDeviceToken(global); got != "v3:tok-g" {
+		t.Errorf("global with intl=true resolveDeviceToken() = %q want v3:tok-g", got)
+	}
+}
+
+// TestPushedDeviceTokenPriorityAndTTL 解析优先级：按号推送 > 文件 > 全局推送 > 账号 > 配置；
+// 按号推送生效且无全局推送时，未推送的 uid 不回退静态兜底；TTL 到期自动失效。
+func TestPushedDeviceTokenPriorityAndTTL(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "device_token")
+	if err := os.WriteFile(fp, []byte("v3:tok-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	save := resetDeviceTokenFileCache(fp)
+	defer save()
+	c := &Client{DeviceTokenFile: fp, DeviceToken: "v3:tok-cfg"}
+	a := &auth.Auth{UID: "u1", DeviceToken: "v3:tok-auth"}
+
+	if _, err := c.SetPushedDeviceToken("", "v3:tok-global", time.Minute); err != nil {
+		t.Fatalf("set global: %v", err)
+	}
+	if _, err := c.SetPushedDeviceToken("u2", "v3:tok-u2", time.Minute); err != nil {
+		t.Fatalf("set u2: %v", err)
+	}
+	if got := c.resolveDeviceToken(a); got != "v3:tok-file" {
+		t.Errorf("file should beat global push: got %q", got)
+	}
+	// 按号推送只命中对应 uid；且有按号推送时其它号在文件缺号情况下不回退静态。
+	if _, err := c.SetPushedDeviceToken("u1", "v3:tok-u1", time.Minute); err != nil {
+		t.Fatalf("set u1: %v", err)
+	}
+	if got := c.resolveDeviceToken(a); got != "v3:tok-u1" {
+		t.Errorf("per-uid push should win: got %q", got)
+	}
+	c.DeviceTokenFile = ""
+	c.ClearPushedDeviceToken("") // 无全局推送 → 按号推送严格模式
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u3", DeviceToken: "v3:tok-auth"}); got != "" {
+		t.Errorf("per-uid-only mode should not fall back to static: got %q", got)
+	}
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u2"}); got != "v3:tok-u2" {
+		t.Errorf("known per-uid push: got %q", got)
+	}
+	// 去掉按号推送后回落全局推送。
+	if _, err := c.SetPushedDeviceToken("", "v3:tok-global", time.Minute); err != nil {
+		t.Fatalf("set global again: %v", err)
+	}
+	c.ClearPushedDeviceToken("u1")
+	c.ClearPushedDeviceToken("u2")
+	if got := c.resolveDeviceToken(a); got != "v3:tok-global" {
+		t.Errorf("global push should win after per-uid cleared: got %q", got)
+	}
+	// TTL 到期后回落账号凭证。
+	c.ClearPushedDeviceToken("") // 清掉全局推送，验证最终回落到账号凭证
+	short := 20 * time.Millisecond
+	if _, err := c.SetPushedDeviceToken("u1", "v3:tok-short", short); err != nil {
+		t.Fatalf("set short: %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := c.resolveDeviceToken(a); got != "v3:tok-auth" {
+		t.Errorf("expired push should fall back to auth: got %q", got)
+	}
+}
+
+// TestDeviceTokenStatusMasksAndValidation 状态只回脱敏前缀，不泄露完整令牌；输入校验拒绝非法值。
+func TestDeviceTokenStatusMasksAndValidation(t *testing.T) {
+	c := &Client{}
+	longTok := "v3:" + strings.Repeat("a", 1246)
+	st, err := c.SetPushedDeviceToken("u1", longTok, time.Hour)
+	if err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if !st.Ready || st.Mode != "push_per_account" || st.PushedAccounts != 1 {
+		t.Errorf("unexpected status: %+v", st)
+	}
+	if st.TokenPrefix != "" {
+		t.Errorf("per-account-only status should not expose a token prefix: %q", st.TokenPrefix)
+	}
+	if _, err := c.SetPushedDeviceToken("", longTok, time.Hour); err != nil {
+		t.Fatalf("set global: %v", err)
+	}
+	st = c.DeviceTokenStatus()
+	if !strings.HasPrefix(st.TokenPrefix, "v3:") || strings.Contains(st.TokenPrefix, "aaaa") {
+		t.Errorf("token prefix not masked: %q", st.TokenPrefix)
+	}
+	if st.TokenLen != len(longTok) || st.Mode != "push_global" || st.Source != "push" {
+		t.Errorf("unexpected status: %+v", st)
+	}
+	for _, bad := range []string{"", "v3:abc\ndef", "v3:abc def", strings.Repeat("x", 5000)} {
+		if _, err := c.SetPushedDeviceToken("", bad, 0); err == nil {
+			t.Errorf("SetPushedDeviceToken accepted invalid token (len=%d)", len(bad))
+		}
+	}
+	if _, err := c.SetPushedDeviceToken("bad/uid", "v3:tok", 0); err == nil {
+		t.Error("accepted invalid uid")
+	}
+	if _, err := c.SetPushedDeviceToken("", "v3:tok", 25*time.Hour); err == nil {
+		t.Error("accepted ttl > 24h")
+	}
+	c.ClearAllPushedDeviceTokens()
+	if got := c.DeviceTokenStatus(); got.PushedAccounts != 0 || got.Mode != "none" {
+		t.Errorf("after clear all: %+v", got)
+	}
+}
+
+func TestPushedDeviceTokenAutoSource(t *testing.T) {
+	c := &Client{}
+	if st := c.DeviceTokenStatus(); st.Auto != nil {
+		t.Errorf("unconfigured feeder should not expose auto status: %+v", st.Auto)
+	}
+	if err := c.putPushedDeviceToken("", "v3:auto1234", 15*time.Minute, true); err != nil {
+		t.Fatalf("put auto: %v", err)
+	}
+	st := c.DeviceTokenStatus()
+	if !st.Ready || st.Mode != "auto" || st.Source != "auto" {
+		t.Errorf("auto global should surface as mode/source=auto: %+v", st)
+	}
+	if st.Stale {
+		t.Error("fresh auto token marked stale")
+	}
+	// 手动推送会覆盖 auto 标记，状态回到 push。
+	if _, err := c.SetPushedDeviceToken("", "v3:manual12", 0); err != nil {
+		t.Fatalf("manual put: %v", err)
+	}
+	if st = c.DeviceTokenStatus(); st.Mode != "push_global" || st.Source != "push" {
+		t.Errorf("manual override should clear auto mode: %+v", st)
+	}
+	// 配了 SDK 目录即出现 auto 块（enabled=true），清空目录后不再 enabled。
+	c.ConfigureDeviceTokenFeeder("/opt/turing-sdk", "")
+	if a := c.DeviceTokenStatus().Auto; a == nil || !a.Enabled || a.SDKDir != "/opt/turing-sdk" {
+		t.Errorf("configured feeder status: %+v", a)
+	}
+	c.ConfigureDeviceTokenFeeder("", "")
+	if a := c.DeviceTokenStatus().Auto; a != nil && a.Enabled {
+		t.Errorf("cleared feeder should report enabled=false: %+v", a)
+	}
+}
+
+// resetDeviceTokenFileCache 清空全局 device token 文件缓存并返回恢复函数。
+// 文件缓存 5 秒 TTL，测试间需清空避免串扰。
 func resetDeviceTokenFileCache(path string) (restore func()) {
-	dtFileCache.mu.Lock()
-	origPath := dtFileCache.path
-	origTok := dtFileCache.token
-	origRead := dtFileCache.readAt
-	origErr := dtFileCache.lastErr
-	dtFileCache.path = path
-	dtFileCache.token = ""
-	dtFileCache.readAt = time.Time{}
-	dtFileCache.lastErr = nil
-	dtFileCache.mu.Unlock()
+	invalidateDeviceTokenFileCache()
 	var once sync.Once
 	return func() {
-		once.Do(func() {
-			dtFileCache.mu.Lock()
-			dtFileCache.path = origPath
-			dtFileCache.token = origTok
-			dtFileCache.readAt = origRead
-			dtFileCache.lastErr = origErr
-			dtFileCache.mu.Unlock()
-		})
+		once.Do(func() { invalidateDeviceTokenFileCache() })
 	}
 }
