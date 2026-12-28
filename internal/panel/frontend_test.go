@@ -4053,7 +4053,7 @@ const cells = [...html.matchAll(/<button type="button" class="([^"]*)" data-usca
 const byDay = {};
 cells.forEach(c => { byDay[c.day] = c; });
 const beforeEmpty = {
-  weeks: html.includes('data-weeks="2"') && html.includes('repeat(2,26px)'),
+  weeks: html.includes('data-weeks="2"') && html.includes('repeat(2,minmax(0,1fr))') && html.includes('width:100%') && html.includes('repeat(7,36px)'),
   cells: cells.length,
   pads: (html.match(/class="us-cal-pad"/g) || []).length,
   months: html.includes('>1月<') && html.includes('>2月<'),
