@@ -1756,20 +1756,20 @@ func (c *Client) refresh(a *auth.Auth, within time.Duration, force bool) error {
 	if c.renewed == nil {
 		c.renewed = make(map[string]*refreshResult)
 	}
-	if !force {
-		// 60s 宽限只服务于「按需刷新」：请求路径/旧快照在并发窗口内复用结果。
-		// 强制刷新（keepalive）必须真正问一次上游——它同时承担 12153 连续失败
-		// 计数；若强制调用也吃宽限，上游不换 RT 时会把后续真失败掩盖成成功。
-		if r, ok := c.renewed[key]; ok && time.Since(r.at) < refreshGrace {
-			c.refreshMu.Unlock()
-			log.Printf("refresh %s: reuse result within %s", logfmt.Label(a.UID, a.Nickname), refreshGrace)
-			return c.applyRefresh(a, r, atBefore, rtSnapshot)
-		}
-	}
 	if call, ok := c.refreshing[key]; ok {
 		c.refreshMu.Unlock()
 		<-call.done
 		return c.applyRefresh(a, call.res, atBefore, rtSnapshot)
+	}
+	if r, ok := c.renewed[key]; ok && time.Since(r.at) < refreshGrace {
+		// 旧快照携带的 RT 已经轮换时，强制求证也不能再次消费它。
+		// RT 未轮换则继续向上游求证，不能用缓存成功掩盖后续的 12153。
+		rotated := r.refreshToken != "" && r.refreshToken != rtSnapshot
+		if !force || rotated {
+			c.refreshMu.Unlock()
+			log.Printf("refresh %s: reuse result within %s", logfmt.Label(a.UID, a.Nickname), refreshGrace)
+			return c.applyRefresh(a, r, atBefore, rtSnapshot)
+		}
 	}
 	call := &refreshCall{done: make(chan struct{})}
 	c.refreshing[key] = call
@@ -1798,8 +1798,10 @@ func (c *Client) refresh(a *auth.Auth, within time.Duration, force bool) error {
 	}()
 
 	res := c.doRefresh(a, rtSnapshot)
+	// 先写回共享账号，再移除在途记录并唤醒等待者。写回期间不持有 refreshMu。
+	err := c.applyRefresh(a, res, atBefore, rtSnapshot)
 	finish(res)
-	return c.applyRefresh(a, res, atBefore, rtSnapshot)
+	return err
 }
 
 // doRefresh 只做网络刷新，不写回。调用方已保证同一 RT 只有它一个 leader。

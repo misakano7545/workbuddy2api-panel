@@ -176,7 +176,8 @@ func TestRefreshForcedBypassesGrace(t *testing.T) {
 	var calls atomic.Int32
 	c := testClient(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		return jsonResp(200, refreshOKBody), nil
+		// 未轮换 RT 时，强制求证不能把上一次成功当作本次成功。
+		return jsonResp(200, `{"code":0,"data":{"accessToken":"newat","refreshToken":"r1","expiresIn":3600}}`), nil
 	})
 
 	a := refreshAuth("u1", "r1", time.Minute)
@@ -189,6 +190,64 @@ func TestRefreshForcedBypassesGrace(t *testing.T) {
 	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("upstream refresh calls=%d want 2 (forced bypasses grace)", got)
+	}
+}
+
+func TestVerifySessionJoinsRotatedRefreshInsteadOfReusingSpentToken(t *testing.T) {
+	withRefreshGrace(t, time.Minute)
+	var calls atomic.Int32
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) > 1 {
+			return jsonResp(401, `{"code":12153,"msg":"invalid_grant"}`), nil
+		}
+		return jsonResp(200, refreshOKBody), nil
+	})
+	a := refreshAuth("u1", "r1", time.Minute)
+	older := refreshAuth("u1", "r1", time.Minute)
+	if err := c.RefreshTokenIfNeeded(a, 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.VerifySessionAlive(older); err != nil {
+		t.Errorf("rotated snapshot was treated as a dead session: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("refresh calls = %d, want 1", got)
+	}
+	if older.AccessToken != a.AccessToken || older.RefreshToken != a.RefreshToken {
+		t.Error("stale snapshot did not receive the rotated pair")
+	}
+}
+
+func TestRefreshPublishesBeforeSignallingWaiters(t *testing.T) {
+	a := refreshAuth("u1", "r1", time.Minute)
+	started, release := make(chan struct{}), make(chan struct{})
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-release
+		return jsonResp(200, refreshOKBody), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- c.RefreshToken(a) }()
+	<-started
+	c.refreshMu.Lock()
+	call := c.refreshing[refreshKey(a, "r1")]
+	c.refreshMu.Unlock()
+	if call == nil {
+		close(release)
+		t.Fatal("missing refresh flight")
+	}
+	// Hold the account at the write-back boundary. The flight must still
+	// be visible until the result has been applied to this account.
+	a.Lock()
+	close(release)
+	select {
+	case <-call.done:
+		t.Error("waiters were signalled before the new pair was published")
+	case <-time.After(100 * time.Millisecond):
+	}
+	a.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
