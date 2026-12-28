@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -354,6 +355,10 @@ type Config struct {
 		// DeviceTokenNode 运行 SDK 用的可执行文件（WorkBuddy-app.exe / node / node.exe；
 		// 空 = PATH 里的 node）。非 Windows 上指向 .exe 时自动经 wine64/wine 执行。
 		DeviceTokenNode string `json:"device_token_node"`
+		// DeviceTokenMaxLen 设备令牌长度上限（字节）；0/未设 = 内置默认 64KiB。真机 5.13.x
+		// 令牌实测 22–30KB，旧 4096 上限会误拒真令牌（issue #441），可经本配置或 env
+		// WB2A_DEVICE_TOKEN_MAX_LEN 抬高。仅校验门槛，不预分配内存。
+		DeviceTokenMaxLen int `json:"device_token_max_len"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`
 		// DumpDir 非空时把 chat 请求的出站报文 + 上游原始响应落盘（诊断用，见
@@ -629,26 +634,34 @@ type Config struct {
 		SelectionStrategy string  `json:"selection_strategy"`
 		IdleWeightPerHour float64 `json:"idle_weight_per_hour"` // 闲置补偿：每小时未用 +0.5 权重
 		IdleWeightMax     float64 `json:"idle_weight_max"`      // 闲置补偿封顶，默认 5.0
-		// PreferExpiring 快过期积分加权开关，默认 true。开启且 expiring_soon 窗口内
-		// 存在有效批次时，该账号选号权重 ×3（虚拟实例，见 pool 路由加权）；
-		// 不按到期时间排序、与批次金额无关（issue #101 对齐实现口径）。
-		// 关闭后完全不使用到期信息选号。
+		// PreferExpiring 快过期积分优先（第二层）开关，默认 true。开启且账号在
+		// expiring_soon 窗口内有到期批次时，按面板「日均需耗」剩余额度与到期时间
+		// 取 max（1.5~20 倍）做普通加权轮转（issue #435）；关闭后完全不使用到期
+		// 信息选号。只影响新会话首次选号，不覆盖优先级/成本分层/占比/策略/粘性。
 		PreferExpiring bool `json:"prefer_expiring"`
-		// ExpiringTodayFirst 到期积分优先清仓（硬路由总开关，默认 false，热生效）。
-		// 开启后选号在可用候选里硬选「窗口内到期批次最早」的账号，把即将过期的
-		// 积分先烧掉；该账号窗口桶扣完后切下一个窗口内到期账号，全部烧完后回退既有
-		// 加权/策略路由。硬路由期间临时忽略保留积分/积分保底（允许烧穿）并绕过
-		// 会话粘性；禁用/暂停/冷却/模型规则/在途上限/当日积分预算仍然生效。
-		// 窗口由 ExpiringFirstDays 控制（默认 1 = 仅今日，与旧版行为一致）。
+		// ExpiringTodayFirst 到期积分优先清仓（第一层硬路由开关，默认 false，热生效）。
+		// 开启后按 expiring_first_days 窗口内所有到期批的总额 S 与日均紧急度 U 排序，
+		// 选中目标后锁定到窗口内 S=0（或账号不可用）才换下一个；允许烧穿保留/
+		// 积分保底/媒体保留线，健康/冷却/模型规则/在途/当日预算仍然生效。
+		// 默认不绕过会话粘性（由 ExpiringFirstBypassSticky 控制），硬路由只影响新会话。
 		ExpiringTodayFirst bool `json:"expiring_today_first"`
-		// ExpiringFirstDays 硬路由到期窗口天数（含今天在内的 CST 自然日，1..7，默认 1）：
+		// ExpiringFirstDays 硬路由到期窗口天数（含今天在内的 CST 自然日，1..7，默认 7）：
 		// 1 = 仅今日；2 = 今日+明日；3 = 今日+明日+后天；7 = 今日起 7 天。
 		// 仅在 expiring_today_first 开启时生效；越界/≤0 在 normalize 夹紧到 1..7；热生效。
+		// 面板到期提醒的「N天内合计」也读取本值。
 		ExpiringFirstDays int `json:"expiring_first_days"`
-		// ExpiringSoon 快过期积分窗口（如 "720h"=30天）：签到/余额刷新时，到期时间在
-		// 此窗口内的批次令账号命中上述加权；窗口开大 → 命中账号变多、
-		// 偏好被稀释。空/0 = 禁用该加权门槛。
-		// 窗口外的批次完全不参与：账号最早批次在窗口外时即使它最近到期也不加权。
+		// ExpiringFirstMinTotal 第一层准入的最低窗口到期总额 S（积分，默认 100）。
+		// 只做入场门槛；选中后即使 S 低于本值仍锁定到 S=0。负值/NaN/Inf 在 normalize
+		// 钳 0（0 = 不设最低总额）。热生效。
+		ExpiringFirstMinTotal float64 `json:"expiring_first_min_total"`
+		// ExpiringFirstBypassSticky 第一层是否绕过会话粘性（默认 false）：
+		// false = 已绑定会话保持原号，硬路由只服务新会话/无粘性请求（保护前缀缓存）；
+		// true = 所有请求（含已绑定会话）都优先切到硬路由目标，直到 S=0/不可用。
+		// 热生效。
+		ExpiringFirstBypassSticky bool `json:"expiring_first_bypass_sticky"`
+		// ExpiringSoon 快过期积分窗口（如 "720h"=30天）：第二层（prefer_expiring）用
+		// 该窗口内的最早到期批计算 D 与时间倍率；窗口开大 → 命中账号变多、偏好被稀释。
+		// 窗口外的批次不参与第二层（账号最早批次在窗口外时即使最近到期也不加权）。
 		ExpiringSoon string `json:"expiring_soon"`
 		// CostExploreInterval costTier 条件探索窗口（issue #136 方案 a′）：tier 0
 		// 垄断层存在且 tier 1 有成员时，距上次探索 ≥ 窗口则本次 pick 生效层切
@@ -1152,8 +1165,10 @@ func Default() *Config {
 	c.Pool.IdleWeightPerHour = 0.5
 	c.Pool.IdleWeightMax = 5.0
 	c.Pool.PreferExpiring = true
-	// 到期积分硬路由窗口默认 1 天（仅今日，与旧版行为一致）；上限 7 天。
-	c.Pool.ExpiringFirstDays = 1
+	// 到期积分硬路由窗口默认 7 天（含今天）；上限 7 天。面板「N天内合计」同源。
+	c.Pool.ExpiringFirstDays = 7
+	c.Pool.ExpiringFirstMinTotal = 100
+	c.Pool.ExpiringFirstBypassSticky = false
 	// 快过期窗口默认 30 天。7 天太窄：奖励积分的批次到期日普遍排在 2～4 周后，
 	// 窗口内常常一个号都不命中，加权形同未开（实测三号池最早批次 22/25/27 天后，
 	// credits_expiring 全 0，选号退化成普通加权）。窗口内是相对紧迫度，放宽不会
@@ -1432,6 +1447,11 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_DEVICE_TOKEN_NODE"); v != "" {
 		c.Upstream.DeviceTokenNode = v
 	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_MAX_LEN"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.Upstream.DeviceTokenMaxLen = n
+		}
+	}
 	if v := os.Getenv("WB2A_DUMP_UPSTREAM"); v != "" {
 		c.Upstream.DumpDir = v
 	}
@@ -1556,6 +1576,16 @@ func applyEnv(c *Config) {
 			c.Pool.ExpiringFirstDays = n
 		}
 	}
+	if v := os.Getenv("WB2A_EXPIRING_FIRST_MIN_TOTAL"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			c.Pool.ExpiringFirstMinTotal = f
+		}
+	}
+	if v := os.Getenv("WB2A_EXPIRING_FIRST_BYPASS_STICKY"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Pool.ExpiringFirstBypassSticky = b
+		}
+	}
 }
 
 // EnvironmentManagedFields 列出被启动环境变量覆盖的配置字段路径（**值不回传**——
@@ -1574,7 +1604,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_TLS_FINGERPRINT", "upstream.tls_fingerprint", ""},
 		{"WB2A_CLIENT_VERSION", "upstream.client_version", ""}, {"WB2A_CLI_VERSION", "upstream.cli_version", ""},
 		{"WB2A_CLIENT_NAME", "upstream.client_name", ""}, {"WB2A_DEVICE_TOKEN", "upstream.device_token", ""},
-		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_DEVICE_TOKEN_INTL", "upstream.device_token_intl", "bool"}, {"WB2A_DEVICE_TOKEN_SDK_DIR", "upstream.device_token_sdk_dir", ""}, {"WB2A_DEVICE_TOKEN_NODE", "upstream.device_token_node", ""}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
+		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_DEVICE_TOKEN_INTL", "upstream.device_token_intl", "bool"}, {"WB2A_DEVICE_TOKEN_SDK_DIR", "upstream.device_token_sdk_dir", ""}, {"WB2A_DEVICE_TOKEN_NODE", "upstream.device_token_node", ""}, {"WB2A_DEVICE_TOKEN_MAX_LEN", "upstream.device_token_max_len", "int"}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
 		{"WB2A_SANITIZE_FINGERPRINTS", "features.sanitize_blacklist_fingerprints", "bool"},
 		{"WB2A_SANITIZE_BRAND_SCOPE", "features.sanitize_brand_scope", ""},
 		{"WB2A_PROMPT_MODE", "prompt.mode", ""}, {"WB2A_PROMPT_FILE", "prompt.file", ""},
@@ -1585,6 +1615,8 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_EXPIRING_SOON", "pool.expiring_soon", ""}, {"WB2A_PREFER_EXPIRING", "pool.prefer_expiring", "bool"},
 		{"WB2A_EXPIRING_TODAY_FIRST", "pool.expiring_today_first", "bool"},
 		{"WB2A_EXPIRING_FIRST_DAYS", "pool.expiring_first_days", "int"},
+		{"WB2A_EXPIRING_FIRST_MIN_TOTAL", "pool.expiring_first_min_total", "float"},
+		{"WB2A_EXPIRING_FIRST_BYPASS_STICKY", "pool.expiring_first_bypass_sticky", "bool"},
 		{"WB2A_SCHEDULE_JITTER_MINUTES", "schedule.jitter_minutes", "int"},
 		{"WB2A_SCHEDULE_ACCOUNT_SPREAD_MINUTES", "schedule.account_spread_minutes", "int"},
 		{"WB2A_SCHEDULE_ACCOUNT_SPREAD_MIN_GAP_SECONDS", "schedule.account_spread_min_gap_seconds", "int"},
@@ -1698,12 +1730,16 @@ func (c *Config) normalize() error {
 		return err
 	}
 	// 到期积分硬路由窗口天数：含今天在内的 CST 自然日，1..7；越界/≤0 夹紧（缺键由
-	// Default() 给 1，显式 0 也按 1 处理——关闭由 expiring_today_first 控制）。
+	// Default() 给 7，显式 0 也按 1 处理——关闭由 expiring_today_first 控制）。
 	if c.Pool.ExpiringFirstDays < 1 {
 		c.Pool.ExpiringFirstDays = 1
 	}
 	if c.Pool.ExpiringFirstDays > pool.MaxExpiringFirstDays {
 		c.Pool.ExpiringFirstDays = pool.MaxExpiringFirstDays
+	}
+	// 第一层准入总额 H：负值钳 0；NaN/Inf 同样视为 0，避免比较被污染。
+	if c.Pool.ExpiringFirstMinTotal < 0 || math.IsNaN(c.Pool.ExpiringFirstMinTotal) || math.IsInf(c.Pool.ExpiringFirstMinTotal, 0) {
+		c.Pool.ExpiringFirstMinTotal = 0
 	}
 	// 入站黑名单逐项校验（issue #244）：写错的条目静默跳过等于假安全——运维以为
 	// 封了，实际一条没生效。宁可保存时就 400 点名第几项。

@@ -2373,7 +2373,7 @@ $('mdBody').addEventListener('click', async ev => {
     finishTest(r, (r.auto ? '自动 · ' : '') + mdTestWho(r));
     return;
   }
-  // 手动选号浮层挂在 body 上（fixed 贴着按钮），不塞进 td.vis：模型表 10 列在窄
+  // 「测」的选择浮层挂在 body 上（fixed 贴着按钮），不再塞进 td.vis：模型表 10 列在窄
   // 视口会横向滚动，内联展开的选择框被挤出视口 → 用户点了像「没反应」。
   // 同一时间只开一个；再点同一个模型的「测」= 收起。
   const prevBox = document.querySelector('[data-test-pick]');
@@ -3221,6 +3221,8 @@ const CFG_MAP = {
   prefer_expiring: ['pool', 'prefer_expiring'], expiring_soon: ['pool', 'expiring_soon'],
   expiring_today_first: ['pool', 'expiring_today_first'],
   expiring_first_days: ['pool', 'expiring_first_days'],
+  expiring_first_min_total: ['pool', 'expiring_first_min_total'],
+  expiring_first_bypass_sticky: ['pool', 'expiring_first_bypass_sticky'],
   soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
   breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
   idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
@@ -3242,6 +3244,10 @@ const CFG_MAP = {
   session_change_threshold_percent: ['session_sticky', 'change_threshold_percent'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
+  // 设备令牌（X-Device-Token）供给与 #441 长度上限：均在 upstream 段，保存即热生效。
+  device_token_max_len: ['upstream', 'device_token_max_len'],
+  device_token_file: ['upstream', 'device_token_file'], device_token_intl: ['upstream', 'device_token_intl'],
+  device_token_sdk_dir: ['upstream', 'device_token_sdk_dir'], device_token_node: ['upstream', 'device_token_node'],
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'],
   keep_recent_rounds: ['prompt', 'keep_recent_rounds'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
@@ -3281,7 +3287,7 @@ const CFG_MAP = {
  *
  * update_proxy / update_mirror 也是覆盖型（后端空串 = 直连/不设代理，issue #399）。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'device_token_file', 'device_token_sdk_dir', 'device_token_node']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -6961,6 +6967,15 @@ function expDayDiff(dateStr) {
   return Math.round((ms - base) / PK_DAY_MS);
 }
 
+// 面板「N 天内合计」的 N 与第一层清仓窗口同源：读取配置 expiring_first_days（1..7，
+// 默认 7），不再固定写死 7 天/8 天窗口。配置尚未加载时用后端默认值 7。
+function expiryFirstDays() {
+  const raw = (typeof cfgLoaded !== 'undefined' && cfgLoaded && cfgLoaded.pool)
+    ? Number(cfgLoaded.pool.expiring_first_days) : NaN;
+  const n = Number.isFinite(raw) ? Math.floor(raw) : 7;
+  return Math.min(7, Math.max(1, n));
+}
+
 function renderExpirySnapshot(d) {
   /* 三档：可用（顶部）/ 已暂停（中间）/ 已禁用（底部）。
      - 已禁用：不参与选号、积分无法消耗；余额后台刷新还会跳过它
@@ -7001,7 +7016,11 @@ function renderExpirySnapshot(d) {
     const first = bs[0];
     const days = expDayDiff(first.date);
     const daily = Math.ceil(first.remain / Math.max(1, days));
-    const week = bs.filter(b => expDayDiff(b.date) <= 7).reduce((s, b) => s + b.remain, 0);
+    const firstDays = expiryFirstDays();
+    const week = bs.filter(b => {
+      const dd = expDayDiff(b.date);
+      return dd !== null && dd >= 0 && dd < firstDays;
+    }).reduce((s, b) => s + b.remain, 0);
     // 已禁用号没有「消耗」可言：距到期与金额弱化，日均需耗留 —；日期照常显示（重登截止）。
     // 已暂停号余额是新的、到期日照常计入，所以不弱化，只加标签说明它暂时不参与派发。
     const off = tier === 'off';
@@ -7015,7 +7034,7 @@ function renderExpirySnapshot(d) {
     const head = '<div class="exp-first">' +
       '<span class="exp-date">' + esc(first.date) + '</span>' +
       '<span class="exp-days">（' + when + '）</span>' +
-      (week > first.remain ? '<span class="exp-week">7 天内合计 <b>' + fmtTok(week) + '</b></span>' : '') +
+      (week > first.remain ? '<span class="exp-week">' + firstDays + ' 天内合计 <b>' + fmtTok(week) + '</b></span>' : '') +
       (first.estimated ? '<span class="exp-est" title="该日期是按计量周期（CycleEndTime）推算的，不是上游给出的真实扣费截止">按计量周期推算</span>' : '') +
       '</div>';
     const rest = bs.slice(1, 4).map(b => '<span>随后 ' + esc(b.date.slice(5)) + ' · ' +

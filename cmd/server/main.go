@@ -194,6 +194,7 @@ func main() {
 	}
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring, cfg.ExpiringSoonDur)
 	p.SetExpiringFirst(cfg.Pool.ExpiringTodayFirst, cfg.Pool.ExpiringFirstDays)
+	p.SetExpiringFirstPolicy(cfg.Pool.ExpiringFirstMinTotal, cfg.Pool.ExpiringFirstBypassSticky)
 	p.SetAccountPriority(cfg.Pool.AccountPriority) // 账号优先级/占比（issue #62）：空表 = 不启用
 	p.SetAccountShare(cfg.Pool.AccountShare)
 	// 选号策略（pool.selection_strategy）：weighted 缺省 / round_robin / sequential。
@@ -341,6 +342,7 @@ func main() {
 	up.CliVersion = cfg.Upstream.CliVersion
 	up.ClientName = cfg.Upstream.ClientName
 	up.SetDeviceTokenConfig(cfg.Upstream.DeviceToken, cfg.Upstream.DeviceTokenFile, cfg.Upstream.DeviceTokenIntl)
+	up.SetDeviceTokenMaxLen(cfg.Upstream.DeviceTokenMaxLen)
 	up.ConfigureDeviceTokenFeeder(cfg.Upstream.DeviceTokenSDKDir, cfg.Upstream.DeviceTokenNode)
 	up.DumpDir = cfg.Upstream.DumpDir
 	up.DumpRequestMax = cfg.Upstream.DumpMaxBytes
@@ -1329,6 +1331,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	up.SetEffortPolicy(effortPolicyOf(newCfg))
 	// 设备令牌配置热生效（v3 字符串 / 文件或目录路径 / intl 开关），并清空文件热读缓存。
 	up.SetDeviceTokenConfig(newCfg.Upstream.DeviceToken, newCfg.Upstream.DeviceTokenFile, newCfg.Upstream.DeviceTokenIntl)
+	up.SetDeviceTokenMaxLen(newCfg.Upstream.DeviceTokenMaxLen)
 	up.ConfigureDeviceTokenFeeder(newCfg.Upstream.DeviceTokenSDKDir, newCfg.Upstream.DeviceTokenNode)
 	up.InvalidateDeviceTokenCaches()
 	newConnPoolOn := newCfg.Upstream.ConnPoolPerCredential == nil || *newCfg.Upstream.ConnPoolPerCredential
@@ -1353,6 +1356,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetWeights(newCfg.Pool.IdleWeightPerHour, newCfg.Pool.IdleWeightMax)
 	p.SetPreferExpiring(newCfg.Pool.PreferExpiring, newCfg.ExpiringSoonDur)
 	p.SetExpiringFirst(newCfg.Pool.ExpiringTodayFirst, newCfg.Pool.ExpiringFirstDays)
+	p.SetExpiringFirstPolicy(newCfg.Pool.ExpiringFirstMinTotal, newCfg.Pool.ExpiringFirstBypassSticky)
 	sch.SetExpiringSoonWindow(newCfg.ExpiringSoonDur)
 	sch.SetKeepaliveRefreshWindow(newCfg.KeepaliveRefreshWindowDur)
 	p.SetModelQuotaSkipPercent(newCfg.Pool.ModelQuotaSkipPercent) // 窗口百分比阈值热生效（0 = 关闭）

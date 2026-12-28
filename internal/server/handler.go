@@ -1927,17 +1927,25 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		stickyModel = "global:" + bareModel
 	}
 	stickyUID := ""
-	// 到期积分优先清仓（硬路由，窗口含今日及未来 N-1 天）：仅当本次确实存在窗口内
-	// 到期候选、选号会走硬路由时才绕过会话粘性；窗口内无候选时会回退普通加权/策略
-	// 路由，粘性照常解析/生效（不再因为开关开启就全程禁用粘性）。请求成功仍照常
-	// Bind（粘性跟随最终成功号），硬路由结束后可直接接回最近暖号。
-	if stickAllowed && h.cfg.Session != nil && bindKey != "" && !h.cfg.Pool.HasExpiringFirstCandidate(curModel, realm) {
+	// 到期积分优先清仓（硬路由，窗口含今日及未来 N-1 天）：
+	//   - bypass=true 且存在硬路由候选：所有请求（含已绑定会话）都绕过粘性；
+	//   - bypass=false 且存在硬路由候选：只有**没有绑定记录的新会话**绕过粘性，
+	//     旧会话继续走原绑定号（保护前缀缓存）；
+	//   - 无硬路由候选：粘性正常解析/生效。
+	// 请求成功仍照常 Bind（粘性跟随最终成功号）。
+	hasExpiringFirst := h.cfg.Pool.HasExpiringFirstCandidate(curModel, realm)
+	bypassExpiringSticky := hasExpiringFirst && h.cfg.Pool.ExpiringFirstBypassSticky()
+	if stickAllowed && h.cfg.Session != nil && bindKey != "" && !bypassExpiringSticky {
 		// 按模型解析：绑定号在**当前模型**被 6004 限额时视为不可用 → 重新分配，
 		// 而不是钉在限额号上反复失败（"限额后换不动号"的正解）。
 		// 用 routeModel 而非 peek.Model（issue #30）：映射后必须按真实模型的
 		// 可用性口径判绑定，别名名不在任何账本里。
-		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModel); ok {
-			stickyUID = uid
+		// bypass=false + 硬路由存在：没有 binding 的新会话不在这里分配，留给 pickCost
+		// 第一层硬路由选锁定的目标；已有 binding 的旧会话照常解析/保留粘性。
+		if !hasExpiringFirst || h.cfg.Session.HasBindingForModel(bindKey, stickyModel) {
+			if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModel); ok {
+				stickyUID = uid
+			}
 		}
 	}
 	// 降级换模型后按新模型重解析粘性（issue #407）：全池原模型 6004 时上面的
@@ -1958,12 +1966,17 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stickyUID = ""
-		// 降级换模型后按新模型判断硬路由候选：新模型上有窗口内到期候选时仍走硬路由，
-		// 不解析粘性；没有时按新模型正常解析粘性（#407）。
-		if h.cfg.Pool.HasExpiringFirstCandidate(curModel, realm) {
+		// 降级换模型后按新模型判断硬路由候选：bypass=true 且有候选时仍走硬路由；
+		// bypass=false 时只有没有 binding 的新会话留给硬路由，旧会话照常解析粘性（#407）。
+		hasExpiring := h.cfg.Pool.HasExpiringFirstCandidate(curModel, realm)
+		if hasExpiring && h.cfg.Pool.ExpiringFirstBypassSticky() {
 			return
 		}
-		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModelFor(curModel)); ok {
+		sm := stickyModelFor(curModel)
+		if hasExpiring && !h.cfg.Session.HasBindingForModel(bindKey, sm) {
+			return
+		}
+		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, sm); ok {
 			stickyUID = uid
 		}
 	}

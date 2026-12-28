@@ -325,6 +325,21 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 	return uid, true
 }
 
+// HasBindingForModel 报告会话当前是否存在（未过期的）绑定记录，不分配、不写状态。
+// 仅供需要区分「已有会话」与「首次出现的新会话」的调用方使用（如硬路由默认不抢旧会话
+// 粘性，但允许新会话走硬路由）；没有 binding 时不要调用 ResolveForModel，否则会提前
+// 把新会话哈希绑定到某个号上，绕过选号层。
+func (r *Router) HasBindingForModel(key, model string) bool {
+	now := time.Now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e, found := r.entries[key]
+	if !found {
+		return false
+	}
+	return !expired(e, now, r.ttlForModel(model))
+}
+
 // promote 把 uid 移到列表首位（MRU 语义），其余顺序保持不变。
 // uid 不在列表内时前置插入（调用方只在命中列表时调用，此处为防御）。
 func promote(uids []string, uid string) []string {

@@ -141,6 +141,28 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 	p.dirty.Store(true)
 }
 
+// SetExpiryBuckets 只更新按日到期桶与最早批次（/panel/api/packages 已拿到上游权威
+// 包列表时回写，issue #450）。不动 credits / creditsExpiring / creditsRemainder：
+// 包明细推不出余额总额与窗口内快过期子集，那三个字段仍归余额刷新写。
+func (p *Pool) SetExpiryBuckets(uid string, buckets []ExpiryBucket) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return
+	}
+	bs := sanitizeExpiryBuckets(buckets, time.Now())
+	e.expiryBuckets = bs
+	if len(bs) > 0 {
+		e.creditsEarliestExpiry = bs[0].ExpireAt
+		e.creditsEarliestRemaining = bs[0].Remain
+	} else {
+		e.creditsEarliestExpiry = time.Time{}
+		e.creditsEarliestRemaining = 0
+	}
+	p.dirty.Store(true)
+}
+
 // SetCreditsDetailed 旧入口：只有聚合余额与最早一批，没有按日批次。
 // 保留给测试与只关心最早批次的调用方；生产路径统一走 SetCreditsSnapshot。
 func (p *Pool) SetCreditsDetailed(uid string, credits, total, expiring int64, earliestAt time.Time, earliestRemaining int64) {
