@@ -11,6 +11,7 @@
 package upstream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -175,6 +176,61 @@ func (c *Client) deviceTokenFeederTick(ctx context.Context, now time.Time) {
 	}
 }
 
+// checkDomesticSDKVariant 在启动子进程前检查两个位置。旧版没有标记文件时
+// 保持原行为；有多个标记时必须全部有效，不能用其中一个覆盖另一个。
+func checkDomesticSDKVariant(dir string) error {
+	const name = "turing-sdk-variant.json"
+	for _, rel := range []string{name, filepath.Join("build", "Release", name)} {
+		path := filepath.Join(dir, rel)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("无法检查 SDK 区域标记 %s", rel)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("无法读取 SDK 区域标记 %s", rel)
+		}
+		if !validDomesticMarker(data) {
+			return fmt.Errorf("SDK 区域标记 %s 无效或不属于国内版", rel)
+		}
+	}
+	return nil
+}
+
+// 普通 map 解码只保留同名字段的最后一个值，会掩盖冲突的区域声明。
+func validDomesticMarker(data []byte) bool {
+	if !json.Valid(data) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return false
+	}
+	found := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if key != "variant" {
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return false
+			}
+			continue
+		}
+		var variant string
+		if found || dec.Decode(&variant) != nil || variant != "domestic" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // fetchDeviceTokenViaSDK 拉起 node / WorkBuddy 自带 Electron（或 Wine）执行内嵌辅助
 // 脚本，从官方 native/turing-sdk 取一枚 v3 令牌。nodeExe 为空时用 PATH 里的 node。
 func fetchDeviceTokenViaSDK(ctx context.Context, nodeExe, sdkDir, version string) (string, error) {
@@ -184,10 +240,13 @@ func fetchDeviceTokenViaSDK(ctx context.Context, nodeExe, sdkDir, version string
 	}
 	info, err := os.Stat(sdkDir)
 	if err != nil {
-		return "", fmt.Errorf("SDK 目录不可用: %w", err)
+		return "", errors.New("SDK 目录不可用，请检查目录是否存在及读取权限")
 	}
 	if !info.IsDir() {
 		return "", errors.New("device_token_sdk_dir 不是目录")
+	}
+	if err := checkDomesticSDKVariant(sdkDir); err != nil {
+		return "", err
 	}
 	has := func(rel ...string) bool {
 		_, err := os.Stat(filepath.Join(append([]string{sdkDir}, rel...)...))
