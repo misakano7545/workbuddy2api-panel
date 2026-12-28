@@ -2552,6 +2552,26 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             </div>
             <div class="hr"></div>
             <div class="grid2">
+              <label class="fld"><span class="lb">设备令牌长度上限</span>
+                <input name="device_token_max_len" type="number" min="1024" placeholder="65536">
+                <span class="hint">X-Device-Token 字节上限，默认 64KiB。真机 5.13.x 令牌实测可达 22–30KB（随软件清单增长），旧 4096 上限会误拒真令牌（issue #441）。仅校验门槛、不预分配内存；保存即热生效。</span></label>
+              <label class="fld"><span class="lb">设备令牌文件 / 按号目录</span>
+                <input name="device_token_file" placeholder="留空 = 不用文件供给">
+                <span class="hint">单文件或按号目录（&lt;dir&gt;/&lt;uid&gt;.txt），5 秒热读缓存；清空 = 取消文件供给。</span></label>
+            </div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">内置供给器 SDK 目录</span>
+                <input name="device_token_sdk_dir" placeholder="留空 = 不启用内置供给器">
+                <span class="hint">官方 native/turing-sdk 目录；非空则进程每 4 分钟拉起生成令牌写入内存槽位。本仓不下载 / 分发 SDK / Node / Wine。</span></label>
+              <label class="fld"><span class="lb">供给器 Node / Electron</span>
+                <input name="device_token_node" placeholder="留空 = PATH 里的 node">
+                <span class="hint">WorkBuddy-app.exe / node.exe / node；非 Windows 上指向 .exe 时自动经 wine64/wine 执行。</span></label>
+            </div>
+            <div class="switch"><span class="lb">国际版也发 X-Device-Token</span>
+              <input type="checkbox" name="device_token_intl"></div>
+            <div class="hint">默认只发 CN 号；国际版共用同一设备令牌会让多号被上游关联成同一设备，需要时才开。</div>
+            <div class="hr"></div>
+            <div class="grid2">
               <label class="fld"><span class="lb">模型黑名单</span>
                 <input name="models_hidden" placeholder="deepseek-pro, cn:legacy-model">
                 <span class="hint">逗号分隔；裸名隐藏两域，cn: / global: 只隐藏该域；/v1/models 不列且点名调用直接拒绝，保存即热生效</span></label>
