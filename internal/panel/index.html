@@ -2556,6 +2556,12 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <label class="fld"><span class="lb">出站 User-Agent</span>
                 <input name="user_agent" placeholder="留空 = CLI/2.63.2 CodeBuddy/2.63.2">
                 <span class="hint">影响官网积分记录「使用端」显示；需重启</span></label>
+              <label class="fld"><span class="lb">出站客户端平台（实验）</span>
+                <select name="client_platform">
+                  <option value="">Windows（默认，5.13.x 桌面端）</option>
+                  <option value="linux">Linux（实验，CN 5.11.8 / CLI 2.176.0）</option>
+                </select>
+                <span class="hint">按官方 Linux 桌面端身份出站（仅 CN 号）：X-Client-Platform: linux、X-Device-Token-Error 报 SDK 平台不支持原文、不发设备令牌；国际版保持 Windows。需重启</span></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">

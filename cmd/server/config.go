@@ -338,6 +338,11 @@ type Config struct {
 		ClientVersion string `json:"client_version"`
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（CN / GL 分发包内置 CLI 都是 2.185.0）。
 		CliVersion string `json:"cli_version"`
+		// ClientPlatform 出站客户端平台身份（实验）："linux" = 按官方 Linux 桌面端出站
+		// （仅 CN 号；WorkBuddy 5.11.8 / CLI 2.176.0，X-Client-Platform: linux，
+		// X-Device-Token-Error 报 SDK 平台不支持原文、不发设备令牌）；留空 = Windows
+		// 桌面端（默认，5.13.x）。仅装配期生效，改后需重启。
+		ClientPlatform string `json:"client_platform"`
 		// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。
 		ClientName string `json:"client_name"`
@@ -1411,6 +1416,9 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_CLI_VERSION"); v != "" {
 		c.Upstream.CliVersion = v
 	}
+	if v := os.Getenv("WB2A_CLIENT_PLATFORM"); v != "" {
+		c.Upstream.ClientPlatform = v
+	}
 	if v := os.Getenv("WB2A_CLIENT_NAME"); v != "" {
 		c.Upstream.ClientName = v
 	}
@@ -1584,6 +1592,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_IDLE_TIMEOUT_SECONDS", "upstream.idle_timeout_seconds", "int"}, {"WB2A_USER_AGENT", "upstream.user_agent", ""},
 		{"WB2A_TLS_FINGERPRINT", "upstream.tls_fingerprint", ""},
 		{"WB2A_CLIENT_VERSION", "upstream.client_version", ""}, {"WB2A_CLI_VERSION", "upstream.cli_version", ""},
+		{"WB2A_CLIENT_PLATFORM", "upstream.client_platform", ""},
 		{"WB2A_CLIENT_NAME", "upstream.client_name", ""}, {"WB2A_DEVICE_TOKEN", "upstream.device_token", ""},
 		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_DEVICE_TOKEN_INTL", "upstream.device_token_intl", "bool"}, {"WB2A_DEVICE_TOKEN_SDK_DIR", "upstream.device_token_sdk_dir", ""}, {"WB2A_DEVICE_TOKEN_NODE", "upstream.device_token_node", ""}, {"WB2A_DEVICE_TOKEN_MAX_LEN", "upstream.device_token_max_len", "int"}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
 		{"WB2A_SANITIZE_FINGERPRINTS", "features.sanitize_blacklist_fingerprints", "bool"},
@@ -1703,6 +1712,14 @@ func (c *Config) normalize() error {
 		c.Models.BareRealm = v
 	default:
 		return fmt.Errorf("models.bare_realm: %q 不是合法档位（留空 / cn / global / auto）", c.Models.BareRealm)
+	}
+	switch v := strings.ToLower(strings.TrimSpace(c.Upstream.ClientPlatform)); v {
+	case "", "windows":
+		c.Upstream.ClientPlatform = ""
+	case "linux":
+		c.Upstream.ClientPlatform = v
+	default:
+		return fmt.Errorf("upstream.client_platform: %q 不是合法平台（留空 / windows / linux）", c.Upstream.ClientPlatform)
 	}
 	if err = c.normalizeModelRoutes(); err != nil {
 		return err

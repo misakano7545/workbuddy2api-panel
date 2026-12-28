@@ -105,6 +105,7 @@
     "user_agent": "",
     "client_version": "",
     "cli_version": "",
+    "client_platform": "",
     "client_name": "",
     "device_token": "",
     "device_token_file": "",

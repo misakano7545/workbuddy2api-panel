@@ -1110,6 +1110,11 @@ type Client struct {
 	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（CN / GL 分发包内置 CLI 都是 2.185.0）。
 	CliVersion string
 
+	// ClientPlatform 出站客户端平台身份（实验，upstream.client_platform）："linux" =
+	// 按官方 Linux 桌面端出站（仅 CN 号，见 headers.go linuxClientFor）；空 = Windows 桌面端。
+	// 仅装配期写入（改后需重启），请求路径只读。
+	ClientPlatform string
+
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 	// 空 = 旧行为：X-Product="SaaS"，不设 X-IDE-*（向后兼容，不突变归因）。
 	ClientName string
