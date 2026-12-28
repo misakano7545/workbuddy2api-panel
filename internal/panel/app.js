@@ -5140,12 +5140,17 @@ function renderUsageCalendar(data) {
   }
 
   const LABEL_W = 22, GAP = 3;
-  const rawCell = Math.floor((measureWidth(host) - LABEL_W) / nWeeks) - GAP;
-  const cell = Math.max(14, Math.min(26, Number.isFinite(rawCell) ? rawCell : 16));
+  // 列宽铺满容器：够宽（>=12px/列）时用 1fr 拉伸、宽度 100%，不再卡 26px 上限把
+  // 整张卡片只用到左半边（用户反馈「怎么不利用满」）；极窄屏退回固定 12px 列 +
+  // 横向滚动。行高跟随列宽但封顶 36px——宽屏下方格不会拉成巨块、卡片也不会太高。
+  const naturalCol = Math.floor((measureWidth(host) - LABEL_W - nWeeks * GAP) / nWeeks);
+  const stretch = Number.isFinite(naturalCol) && naturalCol >= 12;
+  const rowH = stretch ? Math.max(14, Math.min(36, naturalCol)) : 14;
+  const colTrack = stretch ? 'minmax(0,1fr)' : '12px';
   let out = '<div class="us-cal-scroll"><div class="us-cal" role="grid" aria-rowcount="7" aria-colcount="' +
     nWeeks + '" data-weeks="' + nWeeks + '" style="grid-template-columns:' + LABEL_W +
-    'px repeat(' + nWeeks + ',' + cell + 'px);grid-template-rows:14px repeat(7,' + cell +
-    'px);gap:' + GAP + 'px">';
+    'px repeat(' + nWeeks + ',' + colTrack + ');grid-template-rows:14px repeat(7,' + rowH +
+    'px);gap:' + GAP + 'px;' + (stretch ? 'width:100%' : 'width:max-content') + '">';
   Object.keys(monthLabels).forEach(wk => {
     out += '<div class="us-cal-month" style="grid-row:1;grid-column:' + (Number(wk) + 2) + '">' +
       esc(monthLabels[wk]) + '</div>';
