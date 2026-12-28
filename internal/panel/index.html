@@ -375,6 +375,19 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
   box-shadow: var(--shadow); padding: 16px 18px; display: flex; flex-direction: column; min-width: 0;
 }
 .hero-pool { grid-column: span 4; }
+/* 费用换算：独立一块放在三张概览卡下面，三个口径（日常/闲时/实际）并排 + 模型明细表。 */
+.cost-nums { display: flex; gap: 28px; flex-wrap: wrap; padding: 14px 18px 6px; }
+.cost-num { display: flex; flex-direction: column; min-width: 132px; }
+.cost-num .k { font-size: 11.5px; color: var(--ink-3); letter-spacing: .02em; }
+.cost-num .v { font-size: 24px; font-weight: 620; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.cost-num .v small { font-size: 12px; font-weight: 500; color: var(--ink-3); margin-left: 3px; }
+.cost-num .s { font-size: 11.5px; color: var(--ink-3); }
+.cost-tbl { max-height: 320px; overflow: auto; }
+/* API 密钥页：表格下方口径提示 + 行内操作按钮组（新建走 .dlg 弹窗，与其它页一致）。 */
+.ak-ops { display: flex; gap: 4px; flex-wrap: wrap; }
+.ak-key { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; color: var(--ink-2); }
+.ak-key code { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+.ak-key small { flex-basis: 100%; font-size: 11px; color: var(--ink-3); }
 .hero-credits { grid-column: span 5; }
 .hero-runtime { grid-column: span 3; }
 @media (max-width: 1220px) {
@@ -751,6 +764,8 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
     gap: 10px; padding: 14px 18px 16px; }
   .kpis.k4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .kpis.k8 { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  /* 用量总览多一张「费用」卡：9 栏，窄屏回落 4 栏 / 2 栏（与 k8 同步）。 */
+  .kpis.k9 { grid-template-columns: repeat(9, minmax(0, 1fr)); }
   .kpis.pk-kpis { padding: 0; margin-bottom: 18px; }
   .kpis.pk-kpis .kpi {
     background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow);
@@ -761,9 +776,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   }
   @media (max-width: 1180px) {
     .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .kpis.k8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .kpis.k8, .kpis.k9 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
-  @media (max-width: 700px) { .kpis, .kpis.k4, .kpis.k8 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 700px) { .kpis, .kpis.k4, .kpis.k8, .kpis.k9 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .kpi {
     position: relative; min-width: 0; overflow: hidden;
     background: var(--surface-2); border: 1px solid var(--line-soft);
@@ -1436,6 +1451,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       <li><a href="#usage" data-view="usage" title="用量">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13.5h12"/><path d="M4.5 13.5V8.2M8 13.5V3.5M11.5 13.5v-3"/></svg>
         用量</a></li>
+      <li><a href="#apikeys" data-view="apikeys" title="API 密钥">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5.2" cy="8" r="2.4"/><path d="M7.6 8H14M11.4 8v2.2M13 8v1.6"/></svg>
+        API 密钥</a></li>
       <li><a href="#packages" data-view="packages" title="积分构成">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.2 5.4 8 2.5l5.8 2.9v5.2L8 13.5l-5.8-2.9z"/><path d="M2.2 5.4 8 8.3l5.8-2.9M8 8.3v5.2"/></svg>
         积分构成</a></li>
@@ -1462,9 +1480,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-4h14v4M12 12V8"/></svg>
         代理池</a></li>
       <li class="nav-sec">监控与配置</li>
-      <li><a href="#logs" data-view="logs" title="运行日志">
+      <li><a href="#logs" data-view="logs" title="使用记录">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="12" height="12" rx="2.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/></svg>
-        运行日志</a></li>
+        使用记录</a></li>
       <li><a href="#agents" data-view="agents" title="客户端接入">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="4.6" r="2.1"/><path d="M3.8 13.4c0-2.2 1.9-3.6 4.2-3.6s4.2 1.4 4.2 3.6"/></svg>
         客户端接入</a></li>
@@ -1573,6 +1591,29 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <div class="rt-s">补发续写次数</div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- 费用换算：单独一块放在三张概览卡下面（塞在同一行会挤成豆腐块）。
+           只回答「这批 token 按官方价值多少钱」，与上面「当前可用积分」（上游口径的
+           实扣积分）严格分列，互不顶替。 -->
+      <div class="box cost-box">
+        <header>
+          <h3>费用换算 <span class="hint">官方价 × Token · 日常 / 闲时 / 实际</span></h3>
+          <span class="grow"></span>
+          <span class="trange" id="costRange"></span>
+          <button class="xs ghost" id="btnCostRefresh" type="button">刷新</button>
+        </header>
+        <div class="cost-nums" id="costNums"></div>
+        <div class="tbl-wrap cost-tbl">
+          <table class="acc">
+            <thead><tr>
+              <th>模型</th><th>按官方价</th><th class="num">请求</th>
+              <th class="num">缓存命中</th><th class="num">未命中</th><th class="num">输出</th>
+              <th class="num">日常价</th><th class="num">闲时价</th><th class="num">实际</th>
+            </tr></thead>
+            <tbody id="costBody"><tr><td colspan="9" class="empty">读取中…</td></tr></tbody>
+          </table>
         </div>
       </div>
 
@@ -1962,7 +2003,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <span class="trange" id="usRange"></span>
           <button class="xs" id="btnUsage">刷新</button>
         </header>
-        <div class="kpis k8" id="usStats"></div>
+        <div class="kpis k9" id="usStats"></div>
         <div class="pad">
           <div class="uschart">
             <div class="uschart-hd">
@@ -2035,15 +2076,42 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 
       <div class="box">
         <header><h3>积分与 token 按小时</h3><span class="grow"></span>
-          <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
+          <span class="note">积分取上游 usage.credit（没观测到的请求不计）；费用按官方价 × 时段折算（与积分分列）；兑换率 = token ÷ 积分</span></header>
         <div class="tbl-wrap">
           <table class="acc">
             <thead><tr>
               <th class="mark" aria-hidden="true"></th><th>时段</th>
               <th class="num">请求</th><th class="num">Prompt</th><th class="num">Completion</th>
-              <th class="num">合计</th><th class="num">积分</th><th class="num">token/积分</th>
+              <th class="num">合计</th><th class="num">积分</th><th class="num">费用</th><th class="num">token/积分</th>
             </tr></thead>
             <tbody id="usHourBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- API 密钥：发给下游客户端用的密钥。管理主密钥（配置里的 api_key）不在本页，
+         也不受这里的配额/限流约束——它是面板登录与运维脚本的唯一通道。 -->
+    <section class="view" id="view-apikeys" hidden>
+      <div class="box">
+        <header>
+          <h3>API 密钥 <span class="hint">发给客户端用的下游密钥；首行主密钥为配置里的 api_key，只读、不受配额与限流约束</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="akNote">—</span>
+          <span class="trange" id="akRange"></span>
+          <button class="xs" id="btnAkReload" type="button">刷新</button>
+          <button class="xs primary" id="btnAkNew" type="button">新建密钥</button>
+        </header>
+        <div class="kpis k4" id="akStats"></div>
+        <div class="tbl-wrap">
+          <table class="acc zebra">
+            <thead><tr>
+              <th>名称</th><th>密钥</th><th>状态</th>
+              <th class="num">请求</th><th class="num">Token</th><th class="num">积分</th>
+              <th class="num">费用</th><th class="num">配额</th><th class="num">每分钟</th>
+              <th>到期</th><th>最近使用</th><th>操作</th>
+            </tr></thead>
+            <tbody id="akBody"><tr><td colspan="12" class="empty">读取中…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -2802,6 +2870,10 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <select id="eventFilterAccount"><option value="">全部</option></select>
             </div>
             <div class="events-filter-group">
+              <label for="eventFilterKey">密钥</label>
+              <select id="eventFilterKey"><option value="">全部</option></select>
+            </div>
+            <div class="events-filter-group">
               <label for="eventFilterStatus">状态</label>
               <select id="eventFilterStatus">
                 <option value="">全部</option>
@@ -2841,6 +2913,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <thead>
                 <tr>
                   <th style="min-width: 90px">时间</th>
+                  <th style="min-width: 130px">密钥</th>
                   <th style="min-width: 180px">来源</th>
                   <th style="min-width: 180px">模型</th>
                   <th style="min-width: 75px">推理强度</th>
@@ -2850,13 +2923,14 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
                   <th style="min-width: 85px">生成速度</th>
                   <th style="min-width: 125px">Token</th>
                   <th style="min-width: 115px">缓存</th>
+                  <th style="min-width: 110px">扣费</th>
                   <th style="min-width: 140px">执行器</th>
                   <th style="min-width: 110px">客户端 IP</th>
                   <th style="min-width: 180px">用户代理</th>
                 </tr>
               </thead>
               <tbody id="eventTableBody">
-                <tr><td colspan="13" style="text-align: center; padding: 30px; color: var(--ink-3);">加载中...</td></tr>
+                <tr><td colspan="15" style="text-align: center; padding: 30px; color: var(--ink-3);">加载中...</td></tr>
               </tbody>
             </table>
           </div>
@@ -3114,6 +3188,62 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
     <footer>
       <span class="grow"></span>
       <button id="btnEvCtxClose">关闭</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 账号备注与分组（都存服务端 state.json）；账号池与用量两个视图同步显示 -->
+<!-- 新建 API 密钥：与其它页一致用 .dlg 弹窗；明文只在创建后显示一次。 -->
+<div class="veil" id="akNewVeil">
+  <div class="dlg" style="width:560px">
+    <header>
+      <h3 id="akDlgTitle">新建 API 密钥</h3>
+    </header>
+    <div class="body">
+      <div id="akNewForm">
+        <label class="fld" id="akNameWrap">
+          <span class="lb">名称</span>
+          <input id="akFormName" type="text" placeholder="例如：笔记本 / 客户端A" autocomplete="off">
+        </label>
+        <div class="grid2">
+          <label class="fld">
+            <span class="lb">积分配额</span>
+            <input id="akFormQuota" type="number" min="0" step="1" placeholder="0 = 不限">
+            <span class="hint">按上游实扣积分累计；用尽后回 402。</span>
+          </label>
+          <label class="fld">
+            <span class="lb">每分钟请求上限</span>
+            <input id="akFormRpm" type="number" min="0" step="1" placeholder="0 = 不限">
+            <span class="hint">滑动 60 秒窗口；超出回 429。</span>
+          </label>
+        </div>
+        <div class="grid2">
+          <label class="fld">
+            <span class="lb">有效期</span>
+            <select id="akFormDays">
+              <option value="0">永久</option>
+              <option value="7">7 天</option>
+              <option value="30">30 天</option>
+              <option value="90">90 天</option>
+              <option value="365">1 年</option>
+            </select>
+          </label>
+          <label class="fld">
+            <span class="lb">备注</span>
+            <input id="akFormNote" type="text" placeholder="可选" autocomplete="off">
+          </label>
+        </div>
+      </div>
+      <div id="akNewDone" hidden>
+        <div class="state ok">密钥已创建。</div>
+        <div class="url" id="akNewToken"></div>
+      </div>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button id="btnAkNewClose">关闭</button>
+      <button id="btnAkNewCopy" hidden>复制</button>
+      <button id="btnAkNewCreate" class="primary">创建</button>
     </footer>
   </div>
 </div>

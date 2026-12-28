@@ -1263,8 +1263,12 @@ func TestFillMissingConfigKeys(t *testing.T) {
 			t.Errorf("补写列表应含 %s，实际 %v", want, added)
 		}
 	}
-	if strings.Contains(joined, "api_key") {
-		t.Errorf("api_key 不该被补（空串只会让人以为配过）：%v", added)
+	// 精确比对而非子串：合并进来的 api_keys（多密钥）区块名里含着 api_key，
+	// 用 strings.Contains 会把合法的 api_keys.* 补写误判成「补了 api_key」。
+	for _, k := range added {
+		if k == "api_key" {
+			t.Errorf("api_key 不该被补（空串只会让人以为配过）：%v", added)
+		}
 	}
 
 	raw, err := os.ReadFile(path)

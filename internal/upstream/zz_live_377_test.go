@@ -19,9 +19,9 @@ import (
 // （$wbEncrypted 信封由 internal/auth 就地解；复制成 workbuddy-<uid>.json 即可）。
 // 这里不刷新 token：过期就换号，别拿真机 refresh token 做轮换。
 //
-// 2026-12-12 实测（CN 个人号，uid 11f49997…，客户端 5.12.3）：
+// 2026-12-12 实测（CN 个人号，uid 11f49997…，客户端 5.13.1）：
 //
-//	状态 UA=WorkBuddy/5.12.3 → 200 active=true today_checked_in=true
+//	状态 UA=WorkBuddy/5.13.1 → 200 active=true today_checked_in=true
 //	余额 UA=axios / WorkBuddy → 都是 200 code=0（第三方报的 10085 不适用于我们的头族）
 //	签到 UA=axios / WorkBuddy → 都是 400 10001「今天已签到」（当天已领过，属幂等拒绝）
 //

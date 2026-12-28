@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/alert"
+	"github.com/misakano7545/workbuddy2api-panel/internal/apikey"
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/balance"
 	"github.com/misakano7545/workbuddy2api-panel/internal/cachestat"
@@ -549,6 +550,24 @@ func main() {
 		return bare
 	})
 
+	// 下游客户端密钥存储（internal/apikey）：主密钥 cfg.APIKey 不进这里，
+	// 它始终是「管理员 / 无配额」口径。关掉 api_keys.enabled 时保持 nil，
+	// 鉴权路径与引入本特性之前逐位一致。
+	var keyStore *apikey.Store
+	if cfg.APIKeys.Enabled {
+		keyPath := strings.TrimSpace(cfg.APIKeys.File)
+		if keyPath == "" {
+			keyPath = stateSibling(cfg.StateFile, "api-keys.json")
+		}
+		keyStore = apikey.New(keyPath)
+		keyStore.Start()
+		defer keyStore.Stop()
+		total, active := keyStore.Count()
+		log.Printf("[apikey] 下游密钥已启用: %s（共 %d 把，可用 %d 把）", keyPath, total, active)
+	}
+	// 费用换算价目表：pricing.disabled=true 时为 nil（事件里不写 cost_*）。
+	priceTable := cfg.PricingTable()
+
 	// 模型限流映射 tracker：面板与网关共用**同一个实例**——面板改完策略，网关下一次判定
 	// 就按新策略走；两边各建一个会出现「面板说已超额、请求照样放行」。
 	// 策略文件与 state.json 同目录（<数据目录>/model_limits.json），随数据目录搬移。
@@ -659,6 +678,11 @@ func main() {
 		Updater:         updateManager,
 		PollIntervalSec: cfg.Panel.PollIntervalSec,
 		Live:            live,
+		// 费用换算价目表与下游密钥存储：面板「费用换算」「API 密钥」两页的数据源。
+		// 与网关注入的是**同一份**（价目表只读、密钥存储共用），否则面板签发完
+		// key，网关要重启才能认。
+		Pricing: priceTable,
+		APIKeys: keyStore,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile: stateSibling(cfg.StateFile, "output_probes.json"),
@@ -788,6 +812,9 @@ func main() {
 		// 6020/6021 渠道排队：网关内先等一轮（features.busy_retry / busy_wait_seconds）。
 		BusyRetry:   cfg.Features.BusyRetry,
 		BusyWaitMax: time.Duration(cfg.Features.BusyWaitSeconds) * time.Second,
+		// 费用换算价目表（事件里的 cost_*）与下游密钥（鉴权/配额/限流）。
+		Pricing: priceTable,
+		APIKeys: keyStore,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -38,6 +38,8 @@ let reqFilter = { q: '', outcome: '' };
 let logTab = 'events';
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
+// usageCostData 与用量同一窗口的费用换算结果（/panel/api/cost）；null = 未启用换算或读取失败。
+let usageCostData = null;
 // usDsRefIdx「100 积分 ≈ 官网价」卡片当前选中的 DeepSeek 参考模型下标
 // （列表由 /panel/api/usage 的 deepseek_ref.models 给；默认第 0 个 = V4 Flash）。
 let usDsRefIdx = 0;
@@ -598,7 +600,7 @@ $('btnLogout').onclick = () => {
 };
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', agents: '客户端接入', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
+const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', apikeys: 'API 密钥', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', agents: '客户端接入', config: '配置', events: '使用记录', logs: '使用记录', modelrules: '模型规则', modellimits: '模型限流映射' };
 function go(v) {
   if (v === 'events') {
     v = 'logs';
@@ -620,8 +622,17 @@ function go(v) {
   // 切到日志视图：本地窗口为空（首次）时全量拉一次；已有窗口则继续增量。
   // 注意**不要**在每次切视图时 resetLogWindow()——那会把增量游标清掉，下一轮
   // 又变成全量拉，白白丢掉增量带来的收益。
-  if (v === 'logs') { if (logTab === 'sys' && !logRows.length) resetLogWindow(); loadLogs(); }
+  if (v === 'logs') {
+    if (logTab === 'sys' && !logRows.length) resetLogWindow();
+    // 密钥下拉的选项来自密钥表：切到日志页先补一次（静默，失败不影响事件加载）。
+    if (!akKeys.length) loadAPIKeys(true);
+    loadLogs();
+  }
   if (v === 'usage') loadUsage();
+  // 费用换算是账号池的一张卡：切回账号池就按当前区间重算一次（它是重算量，不跟着
+  // 5s 轮询跑，否则每轮都白扫一遍小时桶）。
+  if (v === 'accounts') loadCost();
+  if (v === 'apikeys') loadAPIKeys();
   if (v === 'packages') loadPackages();
   if (v === 'balhist') loadBalance();
   if (v === 'quotascan') loadQuotaScan();
@@ -640,10 +651,26 @@ document.querySelectorAll('.nav a').forEach(a => a.onclick = e => { e.preventDef
    直接深链 #usage / #packages 打开页面时会踩 TDZ（"Cannot access 'x' before
    initialization"），表现为该页永远显示"读取失败"，而点导航进去一切正常。
    延迟 0ms 让整份脚本先求值完，是修这一类问题最省事也最不容易再犯的办法。 */
+/* parseHash 解析 #<view>?k=v：返回视图名与查询参数，并顺手接住 key 预选值。
+   页面里没有别的读 hash 的地方，深链（含 #logs?key=<id>）只靠这里落地。 */
+function parseHash() {
+  const raw = (location.hash || '#accounts').slice(1);
+  const [name, qs] = raw.split('?');
+  const params = new URLSearchParams(qs || '');
+  if (params.get('key')) akPendingKeyFilter = params.get('key');
+  return { name: name in TITLES ? name : 'accounts', params };
+}
+
 setTimeout(() => {
-  const hash = (location.hash || '#accounts').slice(1);
-  go(hash in TITLES ? hash : 'accounts');
+  go(parseHash().name);
 }, 0);
+
+// 页内改 hash（含深链 #logs?key=…）也要真的切视图：此前只有导航点击会调 go()，
+// 手改 hash 或从外部点进来是同一文档导航、不重载，页面纹丝不动——看起来像"点了没反应"。
+window.addEventListener('hashchange', () => {
+  const h = parseHash();
+  if (h.name !== view) go(h.name);
+});
 
 /* ── 账号池 ───────────────────────────────────────────────────────── */
 let accRealmFilter = 'all';
@@ -2674,7 +2701,7 @@ function reqModelText(e) {
    不是归档全量；转义与公式注入防护口径同 kiro2cc 的 usage CSV 导出。 */
 /* 列名 time_local：时间按浏览器本地时区输出（与表格、文件名时间戳同口径），
    不是 RFC3339 带 offset 的 UTC 时间；导出后跨机分析需自行换算。 */
-const REQ_CSV_HEADER = ['time_local', 'result', 'model', 'account', 'client_ip', 'user_agent', 'duration_ms', 'total_tokens', 'credit', 'request_id'];
+const REQ_CSV_HEADER = ['time_local', 'result', 'model', 'account', 'client_ip', 'user_agent', 'duration_ms', 'total_tokens', 'credit', 'cost_cny', 'cost_peak', 'api_key', 'request_id'];
 
 /* reqCsvField RFC 4180 字段转义。guardFormula 用于模型 / UA / 账号这类来自客户端或
    上游的文本：以 = + - @ 或制表/回车开头时前置单引号，避免被 Excel / WPS 当公式执行。 */
@@ -2714,6 +2741,9 @@ function reqCsvText(rows) {
       reqCsvField(e && e.duration_ms == null ? '' : e.duration_ms, false),
       reqCsvField(total, false),
       reqCsvField(e && e.credit_known ? e.credit : '', false),
+      reqCsvField(e && e.cost_known ? Number(e.cost_est).toFixed(6) : '', false),
+      reqCsvField(e && e.cost_known ? (e.cost_peak ? 'peak' : 'offpeak') : '', false),
+      reqCsvField(e && e.key_id ? ((typeof akKeyName === 'function' ? akKeyName(e.key_id) : '') || e.key_id) : 'master', true),
       reqCsvField(e && e.request_id, true),
     ].join(','));
   }
@@ -4380,7 +4410,7 @@ function usPct(part, total) {
 
 /* usRow 生成一行。mid 是插在「名称」之后、请求数之前的额外单元格（如「域」列）。
    withPerf 控制延迟/速率两列；列开关显式传入，避免调用方改动后与表头错列。 */
-function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
+function usRow(name, sub, a, mid, withPerf, nameHtml, tail, cost) {
   return '<tr>' +
     '<td class="mark" aria-hidden="true"></td>' +
     '<td>' + (nameHtml || esc(name)) + (sub ? '<div class="note">' + esc(sub) + '</div>' : '') + '</td>' +
@@ -4392,6 +4422,10 @@ function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
     '<td class="num">' + fmtTok(a.completion_tokens) + '</td>' +
     '<td class="num">' + fmtTok(a.total_tokens) +
       usMixBar(a.prompt_tokens, a.completion_tokens, a.total_tokens) + '</td>' +
+    // 费用：按官方价 × 时段折算（与积分分列）；该行没配价模型时是「—」而不是 ¥0.00。
+    '<td class="num">' + (typeof cost === 'number' && cost > 0
+      ? (typeof costMoney === 'function' ? costMoney(cost) : cost.toFixed(2))
+      : '—') + '</td>' +
     (withPerf
       ? '<td class="num">' + fmtMs(a.avg_latency_ms) + '</td>' +
         '<td class="num">' + fmtRate(a.avg_tokens_per_second) + '</td>'
@@ -4404,9 +4438,9 @@ function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
    账号 / 模型 / 域三张表此前各自占一个 box，页面纵向拉得很长且表头结构几乎一样。
    现在合成一个 box：表头由维度定义生成，行渲染复用 usRow，切换零请求。 */
 const US_DIMS = {
-  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 11 },
-  model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 9 },
-  realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
+  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 12 },
+  model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 10 },
+  realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 9 },
 };
 
 // usSortRows 按当前排序字段降序（默认合计 Token，最大者最相关）。
@@ -4427,6 +4461,7 @@ function usDimHead(dim) {
     (m.withRealm ? '<th>域</th>' : '') +
     '<th class="num">请求</th><th class="num">失败</th>' +
     '<th class="num">Prompt</th><th class="num">缓存命中率</th><th class="num">Completion</th><th class="num">合计</th>' +
+    '<th class="num">费用</th>' +
     (m.withPerf ? '<th class="num">均延迟</th><th class="num">均速率</th>' : '') +
     (dim === 'model' ? '<th class="num" title="按 DeepSeek 官网价折算（峰谷/周末/节假日口径同 dsh）；未命中官价表的模型显示 —">官网等效成本</th>' : '') +
     '</tr>';
@@ -4454,6 +4489,9 @@ function renderUsageDim() {
     realm: (d.by_realm || []).length,
   });
   $('usDimHead').innerHTML = usDimHead(usDim);
+  // 费用按维度查表（后端与快照同一窗口算好）：账号用 uid、模型用裸名、域用 realm。
+  const costMap = usDim === 'account' ? (d.cost_by_account || {})
+    : usDim === 'model' ? (d.cost_by_model || {}) : (d.cost_by_realm || {});
   // 按模型行的官网等效成本（deepseek_ref_by_model，key 与 by_model 同口径）。
   const dsRefRows = {};
   (d.deepseek_ref_by_model || []).forEach(r => { dsRefRows[r.key] = r; });
@@ -4468,7 +4506,8 @@ function renderUsageDim() {
       isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
       m.withPerf,
       isAcct ? remarkNameWithUID(x.key, esc(key)) : '',
-      usDim === 'model' ? usModelCostCell(dsRefRows[x.key]) : '');
+      usDim === 'model' ? usModelCostCell(dsRefRows[x.key]) : '',
+      Number(costMap[x.key] || 0));
   }).join('') || '<tr><td colspan="' + m.span + '" class="empty">暂无数据</td></tr>';
   $('usDimNote').textContent = rows.length + ' 行 · 请求数含失败尝试';
 }
@@ -4487,11 +4526,18 @@ function usModelCostCell(r) {
 function usCreditHead(dim) {
   return dim === 'model'
     ? '<tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th>' +
-      '<th class="num">请求</th><th class="num">扣除积分</th>' +
+      '<th class="num">请求</th><th class="num">扣除积分</th><th class="num">费用</th>' +
       '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>'
     : '<tr><th class="mark" aria-hidden="true"></th><th>账号</th>' +
-      '<th class="num">请求</th><th class="num">扣除积分</th>' +
+      '<th class="num">请求</th><th class="num">扣除积分</th><th class="num">费用</th>' +
       '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>';
+}
+
+/* costCellFor 费用单元格：0/缺省一律「—」——没配价的模型不该显示 ¥0.00。 */
+function costCellFor(v) {
+  const n = Number(v || 0);
+  if (!(n > 0)) return '—';
+  return typeof costMoney === 'function' ? costMoney(n) : n.toFixed(2);
 }
 
 function renderCreditDim() {
@@ -4507,11 +4553,12 @@ function renderCreditDim() {
         '<td>' + esc(fmtModelRate(row.rate)) + '</td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
+        '<td class="num">' + costCellFor((d.cost_by_realm_model || {})[row.key]) + '</td>' +
         '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
         '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
       '</tr>'
-    ).join('') || '<tr><td colspan="8" class="empty">' + empty + '</td></tr>';
+    ).join('') || '<tr><td colspan="9" class="empty">' + empty + '</td></tr>';
   } else {
     const accounts = d.credit_by_account || [];
     $('usCreditBody').innerHTML = accounts.map(row => {
@@ -4522,11 +4569,12 @@ function renderCreditDim() {
         '<td>' + remarkName(uid, esc(account)) + '<div class="note">' + esc(row.realm || '') + ' · ' + esc(uid.slice(0, 8)) + '</div></td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
+        '<td class="num">' + costCellFor((d.cost_by_account || {})[uid]) + '</td>' +
         '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
         '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
         '</tr>';
-    }).join('') || '<tr><td colspan="7" class="empty">' + empty + '</td></tr>';
+    }).join('') || '<tr><td colspan="8" class="empty">' + empty + '</td></tr>';
   }
   $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, {
     account: (d.credit_by_account || []).length,
@@ -4563,6 +4611,13 @@ function renderUsage(d) {
     // 是哪种（issue #375 就是这么问上来的）。
     usKpi(creditSamples ? fmtCredit(t.credits) : '—', '总积分', 'c-accent',
       creditSamples ? creditSamples + ' 条样本' : (reqs ? '有请求·上游未回积分' : '本区间无请求')) +
+    // 费用：官方价 × token 分量 × 时段（与积分严格分列）。未启用换算或该窗口无
+    // 已计价用量时显示「—」，不显示 ¥0.00（「没算」与「算出来是 0」不是一回事）。
+    usKpi(typeof usageCostData !== 'undefined' && usageCostData && typeof costMoney === 'function'
+      ? costMoney(usageCostData.totals.actual) : '—', '总费用', 'c-soft',
+      typeof usageCostData !== 'undefined' && usageCostData && typeof costMoney === 'function'
+        ? '官方价 · 闲时已折 ' + costMoney(usageCostData.totals.saved)
+        : '未启用费用换算') +
     usKpi(cacheRateText(chTok, cmTok), '平均缓存命中率', 'c-accent',
       (chTok + cmTok) ? '命中 ' + fmtTok(chTok) + ' · 未命中 ' + fmtTok(cmTok) : '无缓存观测样本') +
     usKpi(fmtTok(pt), 'prompt（输入）', 'c-soft', '占比 ' + usPct(pt, total)) +
@@ -4646,7 +4701,9 @@ function renderUsage(d) {
   renderCreditDim();
   renderUsageChart(usageData.series || []);
   renderUsageSpeedChart(usageData.series || []);
-  renderUsageHours(usageData.series || []);
+  // 按小时表同时要费用列：与卡片/图表同一窗口的费用换算结果（切片测试里取不到，
+  // 用 typeof 兜底成 null —— 那一列就显示「—」）。
+  renderUsageHours(usageData.series || [], typeof usageCostData !== 'undefined' ? usageCostData : null);
 }
 
 // 维度切换 / 排序控件。
@@ -4688,9 +4745,16 @@ if ($('usSort')) $('usSort').onchange = () => {
    一小时一行、day 点一行代表当天聚合），最新时段排在最上面。此前这张表只有静态
    表头、没有任何渲染代码，用户永远看到一张空表。token/积分 = 合计 Token ÷ 该时段
    实测扣除积分（兑换率），没有积分样本的时段留 —，不拿 0 顶替。 */
-function renderUsageHours(series) {
+function renderUsageHours(series, cost) {
   const body = $('usHourBody');
   if (!body) return;
+  // 费用按「小时起点毫秒」对齐：cost 的 series 是本地小时标签（"2026-12-07T15:00"），
+  // usage 的 t 是截到小时的本地时间。两边都过 Date 解析再取整点键，避免字符串格式差异。
+  const costByHour = new Map();
+  ((cost && cost.series) || []).forEach(c => {
+    const ms = new Date(c.t).getTime();
+    if (!isNaN(ms)) costByHour.set(Math.floor(ms / 3600000), c);
+  });
   const rows = [];
   for (const p of (series || [])) {
     if (parsePointTime(p) !== null) rows.push(p);
@@ -4701,6 +4765,10 @@ function renderUsageHours(series) {
   body.innerHTML = rows.map(p => {
     const tt = Number(p.total_tokens || 0);
     const cr = Number(p.credits || 0);
+    // 日桶（90 天前折叠）按日对齐取费用；小时桶按整点对齐。
+    const hrKey = Math.floor(parsePointTime(p) / 3600000);
+    const c = costByHour.get(hrKey);
+    const costCell = c ? costMoney(c.actual) : '—';
     return '<tr>' +
       '<td class="mark" aria-hidden="true"></td>' +
       '<td>' + esc(usHourLabel(p)) + '</td>' +
@@ -4709,9 +4777,10 @@ function renderUsageHours(series) {
       '<td class="num">' + fmtTok(p.completion_tokens) + '</td>' +
       '<td class="num">' + fmtTok(p.total_tokens) + '</td>' +
       '<td class="num">' + (cr ? fmtCredit(p.credits) : '—') + '</td>' +
+      '<td class="num">' + costCell + '</td>' +
       '<td class="num">' + (cr > 0 && tt > 0 ? fmtTok(tt / cr) : '—') + '</td>' +
       '</tr>';
-  }).join('') || '<tr><td colspan="8" class="empty">暂无数据</td></tr>';
+  }).join('') || '<tr><td colspan="9" class="empty">暂无数据</td></tr>';
 }
 
 /* usHourLabel 时段列的完整标签：小时桶「MM-DD HH:00」（跨天窗口下只有 HH:00 分不清
@@ -5112,11 +5181,18 @@ async function loadUsage() {
     // 备注取自 overview 快照；深链直接进用量页时先补一次，否则备注列全空。
     if (!overviewData) { try { await loadOverview(true); } catch (e) { /* 备注缺失不影响用量数字 */ } }
     await warmUsageModelRates();
-    const d = await api('usage?' + q.toString());
+    // usage 与 cost 同一窗口并行取：费用是按窗口重算的派生量，串行等于把延迟翻倍。
+    // cost 失败（未启用换算 / 501）不影响用量本体，只是费用列显示「—」。
+    const [d, cost] = await Promise.all([
+      api('usage?' + q.toString()),
+      api('cost?' + q.toString()).catch(() => null),
+    ]);
+    usageCostData = cost;
     renderUsage(d);
   } catch (e) {
     // 失败时三块都要清干净：只改图表会留下上一次窗口的数字，看起来像"刷新成功"。
     usageData = null;
+    usageCostData = null;
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
     $('usChartNote').textContent = '—';
     $('usStats').innerHTML = '';
@@ -5130,7 +5206,7 @@ async function loadUsage() {
     $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, null);
     $('usDimBody').innerHTML = '<tr><td colspan="11" class="empty">读取用量失败</td></tr>';
     $('usCreditBody').innerHTML = '<tr><td colspan="7" class="empty">读取用量失败</td></tr>';
-    $('usHourBody').innerHTML = '<tr><td colspan="8" class="empty">读取用量失败</td></tr>';
+    $('usHourBody').innerHTML = '<tr><td colspan="9" class="empty">读取用量失败</td></tr>';
   }
 }
 
@@ -7428,6 +7504,10 @@ async function loadEvents() {
   if (typeof trangeQuery === 'function') {
     const rq = trangeQuery('reqRange', false);
     rq.set('limit', limit);
+    // 密钥筛选下推到服务端：只在已加载的 N 条里筛，会漏掉「这个 key 更早的请求」，
+    // 用户看到的「共 N 条」就成了假的。
+    const kf = keyFilterValue();
+    if (kf) rq.set('key', kf);
     query = rq.toString();
   }
   try {
@@ -7440,7 +7520,7 @@ async function loadEvents() {
     rawEventsData = [];
     eventRows = [];
     if ($('eventBadge')) $('eventBadge').textContent = '读取失败';
-    if (tb) setHTML(tb, '<tr><td colspan="13" style="text-align:center;padding:20px;color:var(--err);">' +
+    if (tb) setHTML(tb, '<tr><td colspan="15" style="text-align:center;padding:20px;color:var(--err);">' +
       (err.status === 501 ? '请求归档未开启，事件日志不可用' : '读取失败: ' + esc(err.message || String(err))) + '</td></tr>');
   }
 }
@@ -7466,6 +7546,57 @@ function populateEventFilterOptions(list) {
   let aOpt = '<option value="">全部 (' + accts.size + ')</option>';
   accts.forEach(a => aOpt += '<option value="' + esc(a) + '"' + (a === currAcct ? ' selected' : '') + '>' + esc(remarkLabel(a)) + '</option>');
   setHTML(acctSel, aOpt);
+
+  renderKeyFilterOptions(list);
+}
+
+/* renderKeyFilterOptions 重建「密钥」下拉。
+   选项来源是密钥表（含已停用的，已停用 key 的历史流量仍然要看），再补上事件里
+   出现、但密钥表里没有的 id（比如已删除的 key）——只列密钥表会让历史流量筛不出来。
+   akPendingKeyFilter 是深链 #logs?key=… 带过来的待选值，选项一建好就落位。 */
+function renderKeyFilterOptions(list) {
+  const sel = $('eventFilterKey');
+  if (!sel) return;
+  if (!sel.dataset) sel.dataset = {}; // 前端测试的桩元素没有 dataset
+  // akKeys / akPendingKeyFilter 定义在文件末尾的密钥区块：切片测试里取不到，
+  // 用 typeof 兜底（与 costMoney / akKeyName 同套路）。
+  const pending = typeof akPendingKeyFilter === 'string' ? akPendingKeyFilter : '';
+  const curr = pending || sel.value;
+  const names = new Map();
+  const known = typeof akKeys !== 'undefined' && akKeys ? akKeys : [];
+  // 主密钥固定第一项：它的流量在归档里 key_id 为空，服务端认 master 这个特殊值。
+  names.set('master', '主密钥');
+  known.forEach(k => {
+    // 累计请求为 0 的密钥也要列出来，并直接标明「暂无使用」——列里找不到最容易被
+    // 当成「密钥没生效」，实际只是它还没被调过。
+    // 累计与当前区间取较大者：密钥刚签发、归档已落盘但 store 计数还没攒起来的极端
+    // 情况（或反过来）都不至于把「有流量」显示成「暂无使用」。
+    const used = Math.max(
+      Number((k.usage && k.usage.requests) || 0),
+      Number((typeof akWindowUsage !== 'undefined' && akWindowUsage[k.id] && akWindowUsage[k.id].requests) || 0));
+    const tail = k.deleted_at ? '（已删）' : (used > 0 ? '（' + fmtNum(used) + ' 次）' : '（暂无使用）');
+    names.set(k.id, (k.name || k.id.slice(0, 8)) + tail);
+  });
+  (list || []).forEach(e => { if (e && e.key_id && !names.has(e.key_id)) names.set(e.key_id, e.key_id.slice(0, 8)); });
+  let opt = '<option value="">全部' + (names.size > 1 ? ' (' + (names.size - 1) + ')' : '') + '</option>';
+  names.forEach((label, id) => {
+    opt += '<option value="' + esc(id) + '"' + (id === curr ? ' selected' : '') + '>' + esc(label) + '</option>';
+  });
+  // 只在选项集合真的变了时才重建：重建会把用户正在展开的原生下拉关掉。
+  if (sel.dataset.sig !== opt) {
+    setHTML(sel, opt);
+    sel.dataset.sig = opt;
+  }
+  if (pending) {
+    sel.value = pending;
+    akPendingKeyFilter = '';
+  }
+}
+
+/* keyFilterValue 当前选中的密钥 id（空 = 不筛）。 */
+function keyFilterValue() {
+  const sel = $('eventFilterKey');
+  return (sel && sel.value) || '';
 }
 
 // eventOK 请求是否成功：以归档的 outcome/ok 为准（SSE 已提交 200 后失败时外层
@@ -7483,9 +7614,19 @@ function renderEventTable() {
   const modelFilter = ($('eventFilterModel') && $('eventFilterModel').value) || '';
   const acctFilter = ($('eventFilterAccount') && $('eventFilterAccount').value) || '';
   const statusFilter = ($('eventFilterStatus') && $('eventFilterStatus').value) || '';
+  // 事件页的三处跨区块依赖（筛选值/密钥名/金额格式）都用 typeof 兜底：前端测试按
+  // 函数边界切片跑 node，切不到的定义不该让整张表渲染失败（与 reqModelText 同套路）。
+  const keyFilter = typeof keyFilterValue === 'function' ? keyFilterValue() : '';
   const effortFilter = ($('eventFilterEffort') && $('eventFilterEffort').value) || '';
 
   let filtered = rawEventsData.filter(e => {
+    // 密钥筛选已下推给服务端（loadEvents 带 key=），本地再判一次是为了「切换下拉
+    // 立刻生效」——不必等一次往返，也不会短暂显示别的 key 的行。
+    // master 是「主密钥流量」的哨兵值（归档里主密钥 key_id 为空串）：
+    // 这里必须与后端 Filter 同口径，否则选了「主密钥」会被本地这层全部滤掉，
+    // 表现就是「切换密钥没反应 / 一条都不显示」。
+    const keyHit = keyFilter === 'master' ? !e.key_id : (e.key_id || '') === keyFilter;
+    if (keyFilter && !keyHit) return false;
     if (modelFilter && e.model !== modelFilter) return false;
     if (effortFilter && eventEffortOff(e) !== (effortFilter === 'off')) return false;
     if (acctFilter && e.account !== acctFilter) return false;
@@ -7500,7 +7641,10 @@ function renderEventTable() {
 
   eventRows = filtered;
   if (!filtered.length) {
-    setHTML(tb, '<tr><td colspan="13" style="text-align:center;padding:30px;color:var(--ink-3);">没有符合筛选条件的请求事件</td></tr>');
+    const emptyMsg = keyFilter
+      ? '这把密钥在这个区间没有任何使用记录（换密钥或放宽时间范围再看）'
+      : '没有符合筛选条件的请求事件';
+    setHTML(tb, '<tr><td colspan="15" style="text-align:center;padding:30px;color:var(--ink-3);">' + emptyMsg + '</td></tr>');
     return;
   }
   const html = filtered.map((e, i) => {
@@ -7559,6 +7703,18 @@ function renderEventTable() {
         creditTag = '<span class="tok-credit" title="实测积分">' + esc(cStr) + ' 积分</span>';
       }
     }
+    // 扣费列：按官方价折算的钱（与积分严格分列）。cost_known=false 的老归档行
+    // 显示「—」而不是「¥0.00」——「没算过」和「算出来是 0」不是一回事。
+    const money = v => typeof costMoney === 'function' ? costMoney(v) : '¥' + (Number(v) || 0).toFixed(2);
+    const costCell = e && e.cost_known
+      ? '<div class="metric-main">' + money(e.cost_est) + '</div>' +
+        '<div class="metric-sub">' + (e.cost_peak ? '高峰' : '闲时') +
+        (e.cost_model ? ' · ' + esc(e.cost_model) : '') + '</div>'
+      : '<div class="metric-main hint">—</div>';
+    // 密钥列：key_id 只存 id，名字从密钥表映射（改名/删除后历史行跟着变）。
+    const keyLabel = e && e.key_id
+      ? ((typeof akKeyName === 'function' ? akKeyName(e.key_id) : '') || e.key_id.slice(0, 8))
+      : (e ? '主密钥' : '—');
 
     const cHit = e.cache_hit_tokens || 0;
     const cMiss = e.cache_miss_tokens || 0;
@@ -7571,6 +7727,7 @@ function renderEventTable() {
 
     return '<tr data-ev="' + i + '"' + (e.context ? ' title="点击查看请求上下文"' : '') + '>' +
       '<td class="time-cell"><div class="t-time">' + esc(tStr) + '</div><div class="t-date">' + esc(dStr) + '</div></td>' +
+      '<td><span class="key-cell" title="' + esc(e && e.key_id ? e.key_id : '主密钥（config.api_key）') + '">' + esc(keyLabel) + '</span></td>' +
       '<td><div class="acct-cell"><span class="acct-icon"></span><span title="' + esc(remarkLabel(acctRaw)) + '">' + esc(remarkLabel(acctRaw, acctClean)) + '</span></div></td>' +
       '<td class="model-cell"><div class="m-name">' + esc(mName) + realmTag + '</div></td>' +
       '<td>' + eventEffortPill(effort, effortReq, hasEffortReq) + '</td>' +
@@ -7580,6 +7737,7 @@ function renderEventTable() {
       '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
       '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
+      '<td class="cost-cell">' + costCell + '</td>' +
       '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
       '<td><code class="ip-mono">' + esc(ip) + '</code></td>' +
       '<td><div class="ua-cell" title="' + esc(ua) + '">' + esc(ua) + '</div></td>' +
@@ -7675,6 +7833,8 @@ if ($('eventFilterLimit')) {
 }
 if ($('eventFilterEffort')) $('eventFilterEffort').onchange = renderEventTable;
 if ($('eventFilterModel')) $('eventFilterModel').onchange = renderEventTable;
+// 密钥筛选要回服务端查（只筛已加载的 N 条会漏掉更早的请求），所以走 loadEvents。
+if ($('eventFilterKey')) $('eventFilterKey').onchange = loadEvents;
 if ($('eventFilterAccount')) $('eventFilterAccount').onchange = renderEventTable;
 if ($('eventFilterStatus')) $('eventFilterStatus').onchange = () => {
   prefSet('eventStatus', $('eventFilterStatus').value);
@@ -10081,6 +10241,440 @@ async function releaseRestriction() {
 if ($('btnRestrictRelease')) $('btnRestrictRelease').onclick = releaseRestriction;
 if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
 if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
+
+/* ── 费用换算（官方价 × Token 分量 × 时段）───────────────────────────
+   三个口径并排：日常价（全按高峰价）、闲时价（全按半价）、实际（按时段结算）。
+   数据全部来自 /panel/api/cost（小时桶聚合），本块只管渲染与时间筛选。
+   与「当前可用积分」严格分列：积分是上游实扣口径，这里是按官方价折算的钱。 */
+function costMoney(v) {
+  const n = Number(v) || 0;
+  // 单条请求的费用常在 0.001 量级：两位小数会把它们全显示成 ¥0.00，看起来像「没算钱」。
+  // 不足 1 分时给 4 位小数，合计仍是两位（合计不会小到需要 4 位）。
+  if (Math.abs(n) > 0 && Math.abs(n) < 0.01) {
+    return '¥' + n.toFixed(4);
+  }
+  return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function loadCost() {
+  const box = $('costNums');
+  if (!box) return;
+  const q = typeof trangeQuery === 'function' ? trangeQuery('costRange', true) : new URLSearchParams();
+  try {
+    renderCost(await api('cost?' + q.toString()));
+  } catch (err) {
+    setHTML(box, '');
+    if ($('costBody')) setHTML($('costBody'), '<tr><td colspan="9" class="empty">没有读到费用数据</td></tr>');
+  }
+}
+
+/* renderCost 渲染费用卡：四个数（日常/闲时/实际/省下）+ 上游实扣积分 + 模型明细表。 */
+function renderCost(d) {
+  d = d || {};
+  const t = d.totals || {};
+  const tile = (cls, value, label) =>
+    '<div class="cost-num ' + cls + '"><span class="k">' + esc(label) + '</span>' +
+    '<span class="v">' + value + '</span></div>';
+  const savedPct = Number(t.daily) > 0 ? (Number(t.saved) / Number(t.daily) * 100).toFixed(1) + '%' : '—';
+  setHTML($('costNums'),
+    tile('daily', costMoney(t.daily), '日常价 · 全按高峰') +
+    tile('offpeak', costMoney(t.offpeak), '闲时价 · 全按半价') +
+    tile('actual', costMoney(t.actual), '实际 · 按时段结算') +
+    tile('saved', costMoney(t.saved) + '<small>(' + savedPct + ')</small>', '闲时省下') +
+    tile('credits', fmtNum(t.credits) + '<small>积分</small>', '上游实扣积分'));
+
+  const rows = d.by_model || [];
+  const body = $('costBody');
+  if (!body) return;
+  if (!rows.length) {
+    setHTML(body, '<tr><td colspan="9" class="empty">这段时间没有已计价的用量</td></tr>');
+    return;
+  }
+  setHTML(body, rows.map(m => '<tr>' +
+    '<td>' + esc(m.model) + '</td>' +
+    '<td class="hint">' + esc(m.official || '—') + '</td>' +
+    '<td class="num">' + fmtNum(m.requests) + '</td>' +
+    '<td class="num">' + esc(formatEventNum(m.hit_tokens)) + '</td>' +
+    '<td class="num">' + esc(formatEventNum(m.miss_tokens)) + '</td>' +
+    '<td class="num">' + esc(formatEventNum(m.out_tokens)) + '</td>' +
+    '<td class="num">' + costMoney(m.daily) + '</td>' +
+    '<td class="num">' + costMoney(m.offpeak) + '</td>' +
+    '<td class="num"><b>' + costMoney(m.actual) + '</b></td>' +
+    '</tr>').join(''));
+}
+
+if ($('costRange')) trangeBind('costRange', loadCost);
+if ($('btnCostRefresh')) $('btnCostRefresh').onclick = loadCost;
+
+/* ── API 密钥（下游客户端密钥）────────────────────────────────────────
+   主密钥（配置里的 api_key）是管理员口径：面板登录、运维脚本都用它，不进本页、
+   不受配额与限流约束。这里签发的是发给别人用的 key，明文只在创建/轮换时出现一次。
+   表格里的 请求/Token/积分/费用 四列按页头的区间筛选统计（一次归档扫描按 key 分组），
+   配额列是累计用量（配额是长期账，不随筛选变化）。 */
+let akKeys = [];
+// akPendingKeyFilter 深链 #logs?key=<id> 带过来的待选密钥（事件页选项建好后落位）。
+let akPendingKeyFilter = '';
+// akWindowUsage 区间用量：id → {requests,tokens,credits,cost_est,priced_rows}
+let akWindowUsage = {};
+// akWindowMeta 区间口径回显（「近 7 天 · 扫描 812/5000 条」）。列表与单 key 共用。
+let akWindowMeta = '';
+// akMaster 主密钥的展示信息（含明文，供「复制」用；不进 akKeys——它不属存储里的密钥）。
+let akMaster = {};
+// akMasterUsage 主密钥自己的区间用量（后端 master_usage：归档口径，独立统计）。
+let akMasterUsage = {};
+// akLastToken 新签发/轮换得到的明文 token（只活在本页内存，不落 localStorage）。
+let akLastToken = '';
+
+
+/* akKeyName 按 id 取密钥名（事件表/CSV 用）；表里没有就返回空串，调用方退到 id 前缀。 */
+function akKeyName(id) {
+  const hit = (akKeys || []).find(k => k.id === id);
+  if (!hit) return '';
+  return hit.name + (hit.deleted_at ? '（已删）' : '');
+}
+
+/* akMaskToken 展示用脱敏：保留前缀与末 4 位，中间省略。太短的串整体打码。 */
+function akMaskToken(token) {
+  const t = String(token || '');
+  if (!t) return '';
+  if (t.length <= 16) return t.slice(0, 6) + '…';
+  return t.slice(0, 14) + '…' + t.slice(-4);
+}
+
+/* akKeyCell 密钥列：脱敏文本 + 小眼睛（显示/隐藏）+ 复制。
+   明文放在 data-full 里，只有点了「显示」才写进 DOM——页面一打开就满屏明文，
+   截个图/录个屏就把所有 key 泄出去了。 */
+function akKeyCell(k) {
+  const token = String(k.token || '');
+  const mask = akMaskToken(token) || (k.prefix ? k.prefix + '…' : '—');
+  let html = '<code class="ak-tok" data-id="' + esc(k.id) + '" data-mask="' + esc(mask) + '"' +
+    (token ? ' data-full="' + esc(token) + '"' : '') + '>' + esc(mask) + '</code>';
+  if (token) {
+    html += '<button class="xs ghost" data-ak="eye" data-id="' + esc(k.id) + '">显示</button>' +
+      '<button class="xs ghost" data-ak="copy" data-id="' + esc(k.id) + '">复制</button>';
+  } else {
+    // 升级前签发的 key 只存了摘要，明文已不可恢复——只能换 token。
+    html += '<span class="hint">需换 token 才能再查看</span>';
+  }
+  return html;
+}
+
+/* akQuery 页头时间筛选 → 查询串（滚动预设发 hours，今天/自定义发 from/to）。 */
+function akQuery() {
+  return typeof trangeQuery === 'function' ? trangeQuery('akRange', true) : new URLSearchParams();
+}
+
+async function loadAPIKeys(silent) {
+  const body = $('akBody');
+  if (!silent && body && !akKeys.length) setHTML(body, '<tr><td colspan="12" class="empty">读取中…</td></tr>');
+  const q = akQuery();
+  try {
+    // 列表与区间用量并行拉：两者都只读，串行等于把延迟翻倍。
+    const [list, win] = await Promise.all([
+      api('apikeys'),
+      api('apikeys/usage?' + q.toString()).catch(() => null),
+    ]);
+    akKeys = list.keys || [];
+    akWindowUsage = {};
+    if (win) {
+      (win.keys || []).forEach(k => { akWindowUsage[k.id] = k; });
+      akMasterUsage = win.master_usage || {};
+      const span = (win.window_from || '起始') + ' → ' + (win.window_to || '现在');
+      akWindowMeta = '区间 ' + span + ' · 扫描 ' + win.scanned + '/' + win.limit + ' 条事件';
+    } else {
+      akWindowMeta = '区间用量读取失败（请求归档未开启？）';
+      akMasterUsage = {};
+    }
+    renderAPIKeys({ ...list, window_meta: akWindowMeta });
+    // 密钥表变了就该重画事件页的密钥下拉（新签的 key 立刻能筛）。
+    renderKeyFilterOptions(rawEventsData);
+  } catch (err) {
+    if (silent) return;
+    if ($('akNote')) {
+      $('akNote').textContent = err.status === 501
+        ? '未启用多密钥（配置里 api_keys.enabled=false）'
+        : '读取失败：' + (err.message || err);
+    }
+    if (body) setHTML(body, '<tr><td colspan="12" class="empty">读取失败：' + esc(err.message || String(err)) + '</td></tr>');
+  }
+}
+
+/* renderAPIKeys 渲染密钥表与顶部计数。
+   主密钥固定第一行：它永远可见（面板/脚本都靠它），但不可删除、不可停用、不可轮换
+   ——把它停掉就等于把自己锁在面板外面。它的区间用量与其它 key 同列统计。 */
+function renderAPIKeys(d) {
+  d = d || {};
+  const keys = d.keys || [];
+  const master = d.master || {};
+  akMaster = master;
+  const sum = keys.reduce((acc, k) => {
+    const w = akWindowUsage[k.id] || {};
+    if (!k.deleted_at) acc.keys++;
+    if (k.alive) acc.active++;
+    acc.requests += Number(w.requests || 0);
+    acc.cost += Number(w.cost_est || 0);
+    return acc;
+  }, { keys: 0, active: 0, requests: 0, cost: 0 });
+  // 合计只算下游密钥：主密钥的流量等于整个网关，权威口径在账号池费用卡与用量页
+  // （小时桶）。把它折进这张表只会让两处数字对不上——这两个数是「发出去的 key 用了多少」。
+  if ($('akNote')) {
+    $('akNote').textContent = '共 ' + sum.keys + ' 把（另含主密钥）· 可用 ' + sum.active + ' 把' +
+      (d.last_error ? ' · 落盘错误：' + d.last_error : '');
+  }
+  setHTML($('akStats'),
+    usStat(String(sum.keys), '下游密钥') +
+    usStat(String(sum.active), '可用') +
+    // 这两张卡只统计**下游密钥**（主密钥有自己的行，不并进合计），标题写清口径。
+    usStat(fmtNum(sum.requests), '下游请求数') +
+    usStat(costMoney(sum.cost), '下游费用'));
+
+  const body = $('akBody');
+  if (!body) return;
+  const dt = v => v ? fmtLocalDateTime(v) : '—';
+  const numCell = v => '<td class="num">' + v + '</td>';
+  const costCell = w => Number(w.priced_rows || 0) > 0
+    ? costMoney(w.cost_est) + '<small class="hint"> ·' + w.priced_rows + ' 条计价</small>'
+    : (Number(w.requests || 0) > 0 ? '未计价' : '—');
+
+  const rows = [];
+  // 主密钥行：与其它行同一套「脱敏 + 显示/复制」，只是操作列固定「不可删除」。
+  rows.push('<tr>' +
+    '<td>' + esc(master.name || '主密钥') + '</td>' +
+    '<td><span class="ak-key">' + akKeyCell({ id: 'master', token: master.token || '', prefix: master.prefix || '' }) + '</span></td>' +
+    '<td><span class="tag-badge tag-success">管理</span></td>' +
+    // 主密钥显示**自己的**区间用量（后端 master_usage，归档口径）：
+    // 它不并进顶部合计、也不与下游密钥混算，这里只是它这一行的数。
+    numCell(fmtNum(akMasterUsage.requests || 0)) +
+    numCell(formatEventNum(akMasterUsage.tokens || 0)) +
+    numCell(fmtNum(Number(akMasterUsage.credits || 0).toFixed(2))) +
+    numCell(costCell(akMasterUsage)) +
+    numCell('不限') +
+    numCell('不限') +
+    '<td>—</td><td>—</td>' +
+    '<td><span class="hint">不可删除</span></td>' +
+    '</tr>');
+
+  keys.forEach(k => {
+    const w = akWindowUsage[k.id] || {};
+    const state = k.deleted_at ? '<span class="tag-badge tag-warn">已删除</span>'
+      : (k.alive ? '<span class="tag-badge tag-success">可用</span>' : '<span class="tag-badge tag-warn">已停用</span>');
+    const used = Number(k.usage && k.usage.credits || 0);
+    const quota = Number(k.quota) > 0
+      ? fmtNum(used.toFixed(2)) + ' / ' + fmtNum(k.quota)
+      : '不限（已用 ' + fmtNum(used.toFixed(2)) + '）';
+    const rpm = Number(k.rpm_limit) > 0 ? String(k.rpm_limit) + ' 次/分' : '不限';
+    const ops = k.deleted_at ? '<span class="hint">已删除</span>' : [
+      '<button class="xs ghost" data-ak="edit" data-id="' + esc(k.id) + '">编辑</button>',
+      k.alive
+        ? '<button class="xs ghost" data-ak="disable" data-id="' + esc(k.id) + '">停用</button>'
+        : '<button class="xs ghost" data-ak="enable" data-id="' + esc(k.id) + '">启用</button>',
+      '<button class="xs ghost danger" data-ak="delete" data-id="' + esc(k.id) + '">删除</button>',
+    ].join(' ');
+    rows.push('<tr>' +
+      '<td>' + esc(k.name) + (k.note ? '<div class="hint">' + esc(k.note) + '</div>' : '') + '</td>' +
+      '<td><span class="ak-key">' + akKeyCell(k) + '</span></td>' +
+      '<td>' + state + '</td>' +
+      numCell(fmtNum(w.requests || 0)) +
+      numCell(formatEventNum(w.tokens || 0)) +
+      numCell(fmtNum(Number(w.credits || 0).toFixed(2))) +
+      numCell(costCell(w)) +
+      numCell(quota) +
+      numCell(rpm) +
+      '<td>' + dt(k.expires_at) + '</td>' +
+      '<td>' + dt(k.last_used_at) + '</td>' +
+      '<td><div class="ak-ops">' + ops + '</div></td>' +
+      '</tr>');
+  });
+  if (!keys.length) {
+    rows.push('<tr><td colspan="12" class="empty">还没有下游密钥；点右上「新建密钥」签发第一把。</td></tr>');
+  }
+  setHTML(body, rows.join(''));
+}
+
+/* ── 密钥弹窗：新建 / 编辑共用一套表单 ───────────────────────────────
+   akEditId 为空 = 新建（可填名称、有效期从今天算）；非空 = 编辑（名称只读改不了，
+   有效期默认「保持不变」，避免保存一次就把原本的到期时间清成永久）。 */
+let akEditId = '';
+
+/* akSetDaysOptions 有效期下拉的两种形态：新建给固定档位，编辑多一个「保持不变」。 */
+function akSetDaysOptions(editMode) {
+  const sel = $('akFormDays');
+  if (!sel) return;
+  const keep = '<option value="">保持不变</option>';
+  const opts = keep + '<option value="0">永久</option><option value="7">7 天</option>' +
+    '<option value="30">30 天</option><option value="90">90 天</option><option value="365">1 年</option>';
+  setHTML(sel, editMode ? opts : opts.replace(keep, ''));
+  sel.value = editMode ? '' : '0';
+}
+
+function akOpenNew() {
+  akEditId = '';
+  akLastToken = '';
+  if ($('akDlgTitle')) $('akDlgTitle').textContent = '新建 API 密钥';
+  if ($('akNameWrap')) $('akNameWrap').hidden = false;
+  if ($('akFormName')) $('akFormName').value = '';
+  if ($('akFormQuota')) $('akFormQuota').value = '';
+  if ($('akFormRpm')) $('akFormRpm').value = '';
+  if ($('akFormNote')) $('akFormNote').value = '';
+  akSetDaysOptions(false);
+  if ($('akNewForm')) $('akNewForm').hidden = false;
+  if ($('akNewDone')) $('akNewDone').hidden = true;
+  if ($('btnAkNewCreate')) { $('btnAkNewCreate').hidden = false; $('btnAkNewCreate').textContent = '创建'; }
+  if ($('btnAkNewCopy')) $('btnAkNewCopy').hidden = true;
+  if ($('akNewVeil')) $('akNewVeil').classList.add('on');
+  if ($('akFormName')) setTimeout(() => $('akFormName').focus(), 30);
+}
+
+/* akOpenEdit 编辑一把已有密钥：只改配额 / 每分钟上限 / 到期 / 备注。
+   名称不可改（事件与用量都按 id 归属，改名反而让历史对不上），明文用列表里的小眼睛看。 */
+function akOpenEdit(id) {
+  const k = (akKeys || []).find(x => x.id === id);
+  if (!k) { toast('这把密钥已不在列表里，刷新后再试', 'err'); return; }
+  akEditId = id;
+  akLastToken = '';
+  if ($('akDlgTitle')) $('akDlgTitle').textContent = '编辑 API 密钥 · ' + (k.name || '');
+  if ($('akNameWrap')) $('akNameWrap').hidden = true;
+  if ($('akFormName')) $('akFormName').value = k.name || '';
+  if ($('akFormQuota')) $('akFormQuota').value = Number(k.quota) > 0 ? String(k.quota) : '';
+  if ($('akFormRpm')) $('akFormRpm').value = Number(k.rpm_limit) > 0 ? String(k.rpm_limit) : '';
+  if ($('akFormNote')) $('akFormNote').value = k.note || '';
+  akSetDaysOptions(true);
+  if ($('akNewForm')) $('akNewForm').hidden = false;
+  if ($('akNewDone')) $('akNewDone').hidden = true;
+  if ($('btnAkNewCreate')) { $('btnAkNewCreate').hidden = false; $('btnAkNewCreate').textContent = '保存'; }
+  if ($('btnAkNewCopy')) $('btnAkNewCopy').hidden = true;
+  if ($('akNewVeil')) $('akNewVeil').classList.add('on');
+}
+function akCloseNew() {
+  akEditId = '';
+  if ($('akNewVeil')) $('akNewVeil').classList.remove('on');
+  // 关掉就把明文从 DOM 里抹掉（页面上不再有任何可直接复制的 token）。
+  akLastToken = '';
+  if ($('akNewToken')) $('akNewToken').textContent = '';
+}
+
+async function akCreate() {
+  const num = id => Number(($(id) && $(id).value) || 0) || 0;
+  const btn = $('btnAkNewCreate');
+  const daysRaw = $('akFormDays') ? $('akFormDays').value : '';
+
+  // 编辑：只提交四项改动。有效期留空 = 保持不变（后端据此不动到期时间）。
+  if (akEditId) {
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    try {
+      const body = {
+        quota: num('akFormQuota'),
+        rpm: Math.round(num('akFormRpm')),
+        note: ($('akFormNote') && $('akFormNote').value || '').trim(),
+      };
+      if (daysRaw !== '') body.expires_days = Math.round(Number(daysRaw) || 0);
+      const d = await api('apikeys/' + encodeURIComponent(akEditId) + '/update', {
+        method: 'POST', body: JSON.stringify(body),
+      });
+      akCloseNew();
+      await loadAPIKeys();
+      toast('已保存 ' + ((d.key && d.key.name) || ''), 'ok');
+    } catch (e) {
+      toast('保存失败：' + (e.message || e), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '保存'; }
+    }
+    return;
+  }
+
+  const name = ($('akFormName') && $('akFormName').value || '').trim();
+  if (!name) { toast('先填名称', 'err'); if ($('akFormName')) $('akFormName').focus(); return; }
+  if (btn) { btn.disabled = true; btn.textContent = '创建中…'; }
+  try {
+    const d = await api('apikeys/create', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        quota: num('akFormQuota'),
+        rpm: Math.round(num('akFormRpm')),
+        expires_days: Math.round(num('akFormDays')),
+        note: ($('akFormNote') && $('akFormNote').value || '').trim(),
+      }),
+    });
+    akLastToken = d.token || '';
+    if ($('akNewForm')) $('akNewForm').hidden = true;
+    if ($('akNewDone')) $('akNewDone').hidden = false;
+    if ($('akNewToken')) $('akNewToken').textContent = akLastToken;
+    if ($('btnAkNewCreate')) $('btnAkNewCreate').hidden = true;
+    if ($('btnAkNewCopy')) $('btnAkNewCopy').hidden = false;
+    await loadAPIKeys();
+    toast('已创建密钥 ' + (d.key && d.key.name || ''), 'ok');
+  } catch (e) {
+    toast('创建失败：' + (e.message || e), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '创建'; }
+  }
+}
+
+/* akCopyToken 复制明文。非 https / 无剪贴板权限时退回选中文本。 */
+async function akCopyToken() {
+  if (!akLastToken) return;
+  try {
+    await copyText(akLastToken);
+    toast('已复制', 'ok');
+  } catch (e) {
+    const node = $('akNewToken');
+    if (!node) return;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    toast('已选中，按 Ctrl/⌘+C 复制', 'err');
+  }
+}
+
+if ($('akRange')) trangeBind('akRange', loadAPIKeys);
+if ($('btnAkReload')) $('btnAkReload').onclick = () => loadAPIKeys();
+if ($('btnAkNew')) $('btnAkNew').onclick = akOpenNew;
+if ($('btnAkNewClose')) $('btnAkNewClose').onclick = akCloseNew;
+if ($('btnAkNewCreate')) $('btnAkNewCreate').onclick = akCreate;
+if ($('btnAkNewCopy')) $('btnAkNewCopy').onclick = akCopyToken;
+if ($('akNewVeil')) $('akNewVeil').onclick = ev => { if (ev.target === $('akNewVeil')) akCloseNew(); };
+// 行内操作走事件委托：表格每次重渲染都不必重挂监听。
+if ($('akBody')) $('akBody').onclick = async ev => {
+  const btn = ev.target.closest('button[data-ak]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const act = btn.dataset.ak;
+  if (act === 'eye') {
+    const code = document.querySelector('code.ak-tok[data-id="' + CSS.escape(id) + '"]');
+    if (!code) return;
+    const full = code.dataset.full || '';
+    const showing = code.dataset.on === '1';
+    code.textContent = showing ? (code.dataset.mask || '') : full;
+    code.dataset.on = showing ? '0' : '1';
+    btn.textContent = showing ? '显示' : '隐藏';
+    return;
+  }
+  if (act === 'copy') {
+    // master 不在 akKeys 里（它不是存储中的密钥），单独从上次列表响应里取。
+    const k = id === 'master' ? (akMaster || {}) : ((akKeys || []).find(x => x.id === id) || {});
+    const token = k.token || '';
+    if (!token) { toast('这把 key 没有可复制的明文（请换 token）', 'err'); return; }
+    try {
+      await copyText(token);
+      toast('已复制', 'ok');
+    } catch (e) {
+      toast('复制失败（非 https 或无剪贴板权限），请点「显示」后手动复制', 'err');
+    }
+    return;
+  }
+  if (act === 'edit') { akOpenEdit(id); return; }
+  if (act === 'delete' && !confirm('删除后这把 key 立即失效（历史用量保留），确定？')) return;
+  try {
+    await api('apikeys/' + encodeURIComponent(id) + '/' + act, { method: 'POST' });
+    await loadAPIKeys();
+    toast({ disable: '已停用', enable: '已启用', delete: '已删除', reset: '用量已清零' }[act] || '已处理', 'ok');
+  } catch (e) {
+    toast('操作失败：' + (e.message || e), 'err');
+  }
+};
 
 /* ── 客户端接入 ───────────────────────────────────────────────────── */
 /* 只向服务端要「路径 + 片段」，不写盘：面板可能在容器里，碰不到客户端机器。

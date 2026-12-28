@@ -104,8 +104,24 @@ type Event struct {
 	HasCredit          bool    `json:"credit_known"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92 同步）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
-	CacheHitTokens  int64  `json:"cache_hit_tokens,omitempty"`
-	CacheMissTokens int64  `json:"cache_miss_tokens,omitempty"`
+	CacheHitTokens  int64 `json:"cache_hit_tokens,omitempty"`
+	CacheMissTokens int64 `json:"cache_miss_tokens,omitempty"`
+	// KeyID 本次请求用的下游密钥 id（见 internal/apikey）；空 = 主密钥
+	// （config.api_key）或未启用多 key。只存 id 不存名称：名称属当前属性，
+	// 读取时按需映射，改名/删除后历史事件跟着更新，不留两份会漂移的真相。
+	KeyID string `json:"key_id,omitempty"`
+	// 费用换算（元）：token 分量 × 官方价 × 该请求所在时段折扣。与 Credit 严格
+	// 分列——Credit 是上游实扣积分，CostEst 是按官方价折算的钱，两者不可互推。
+	// 写在事件里而不是读时算：官方调价后历史账必须保持当时口径。
+	CostHit   float64 `json:"cost_hit,omitempty"`
+	CostMiss  float64 `json:"cost_miss,omitempty"`
+	CostOut   float64 `json:"cost_out,omitempty"`
+	CostEst   float64 `json:"cost_est,omitempty"`
+	CostPeak  bool    `json:"cost_peak,omitempty"`
+	CostModel string  `json:"cost_model,omitempty"`
+	// CostKnown 显式标记「算过没有」（与 credit_known 同风格，刻意不带 omitempty：
+	// 旧归档行没有这个键 = 不知道，新行恒有）。false 时前端显示「—」而不是「¥0.00」。
+	CostKnown       bool   `json:"cost_known"`
 	ClientIP        string `json:"client_ip,omitempty"`
 	UserAgent       string `json:"user_agent,omitempty"`
 	Mode            string `json:"mode,omitempty"`
@@ -134,14 +150,21 @@ type Event struct {
 // Filter 用于从归档中筛选最近记录。字符串字段一律「包含」匹配（大小写不敏感），
 // 便于面板用一段 IP 前缀或 UA 片段捞请求；From/To 是闭区间（零值 = 该侧不设界），
 // 供「今天 / 近 7 天 / 自定义区间」这类时间查询使用。
+// MasterKeyID 归档里的主密钥流量标记（config.api_key 打的请求没有 key_id）。
+const MasterKeyID = "master"
+
 type Filter struct {
 	Outcome   string
 	Account   string
 	Model     string
 	ClientIP  string
 	UserAgent string
-	From      time.Time
-	To        time.Time
+	// KeyID 下游密钥 id 精确匹配；"" = 不筛。启用该筛选时，升级前没有 key_id 的
+	// 旧归档行会被一并剔除（它们确实不属于任何一把 key，不能算进「这个 key 的流量」）。
+	// 特殊值 MasterKeyID 表示「主密钥流量」（归档里 key_id 为空）。
+	KeyID string
+	From  time.Time
+	To    time.Time
 }
 
 // ArchiveStats 归档存储状态。
@@ -964,6 +987,13 @@ func (w *archiveWriter) read(limit int, filter Filter) ([]Event, error) {
 		}
 		rows, skipped, err := readFile(file.path, filter)
 		if err != nil {
+			// 列举之后文件消失是正常并发，不是故障：保留期/体积上限的 prune、按天轮转
+			// 都会删改 requests-*.jsonl（生产实案 2026-12-08：panel 读归档恰好撞上
+			// prune 删掉 requests-2026-12-08.4.jsonl，整页 500「no such file or
+			// directory」）。少一个分片只损失那一段旧事件，把整页打成 500 是更糟的选择。
+			if os.IsNotExist(err) {
+				continue
+			}
 			return out, err
 		}
 		out = append(out, rows...)
@@ -1116,6 +1146,15 @@ func (f Filter) match(e Event) bool {
 	if !containsFold(e.UserAgent, f.UserAgent) {
 		return false
 	}
+	if f.KeyID == MasterKeyID {
+		// 主密钥流量在归档里 key_id 为空：单独筛它才能把「管理/脚本打的流量」与
+		// 下游 key 的流量分开看（面板下拉里的「主密钥」一项就映射到这里）。
+		if e.KeyID != "" {
+			return false
+		}
+	} else if f.KeyID != "" && e.KeyID != f.KeyID {
+		return false
+	}
 	if !f.From.IsZero() && e.Time.Before(f.From) {
 		return false
 	}
@@ -1178,4 +1217,87 @@ func (w *archiveWriter) errString() string {
 	w.lastErrMu.Lock()
 	defer w.lastErrMu.Unlock()
 	return w.lastErr
+}
+
+// Aggregate 遍历窗口内的**全部**归档事件，逐条交给 fn（不保留切片）。
+//
+// 与 ReadArchive 的分工：
+//   - ReadArchive 是「最近 N 条」的展示口径，limit 上限 1000（defaultReadMax），
+//     越界的事件根本不会被看到；
+//   - Aggregate 是「区间全量」的统计口径，内存只与单行大小相关，窗口内有多少条
+//     就扫多少条。
+//
+// 需要它是因为按密钥/按天汇总时用 ReadArchive 会静默截断：一天上万条请求只取到
+// 1000 条，算出来的「区间请求 / 费用」既偏小又刚好停在一个整数上（1000），
+// 面板上看起来像是「这个键只用了 1000 次」。
+//
+// 返回扫描的事件行数与文件数（供面板回显口径）。
+func (w *archiveWriter) Aggregate(filter Filter, fn func(Event)) (rows, files int, err error) {
+	if !w.enabled() || fn == nil {
+		return 0, 0, nil
+	}
+	entries, err := os.ReadDir(w.cfg.Dir)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "requests-") || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		day := archiveFileDay(name)
+		// 与 read() 同一窗口短路：文件名日期整段落在窗口外就不必打开。
+		if archiveWindowSkips(day, filter) {
+			continue
+		}
+		path := filepath.Join(w.cfg.Dir, name)
+		n, _, ferr := streamFile(path, filter, fn)
+		if ferr != nil {
+			// prune / 轮转导致的消失不是错误（见 read() 里的同款处理）。
+			if os.IsNotExist(ferr) {
+				continue
+			}
+			return rows, files, ferr
+		}
+		rows += n
+		files++
+	}
+	return rows, files, nil
+}
+
+// streamFile 逐行扫描一个归档文件，命中的事件交给 fn；返回命中行数与超长跳过数。
+func streamFile(path string, filter Filter, fn func(Event)) (int, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64<<10)
+	hit, skipped := 0, 0
+	for {
+		line, tooLong, err := nextLine(r, eventLineMaxBytes)
+		if tooLong {
+			skipped++
+		} else if len(line) > 0 {
+			var e Event
+			if json.Unmarshal(line, &e) == nil && filter.match(e) {
+				fn(e)
+				hit++
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return hit, skipped, nil
+			}
+			return hit, skipped, err
+		}
+	}
+}
+
+// Aggregate 遍历归档（Recorder 层入口，供面板统计用）。
+func (r *Recorder) Aggregate(filter Filter, fn func(Event)) (rows, files int, err error) {
+	if r == nil || r.archive == nil {
+		return 0, 0, nil
+	}
+	return r.archive.Aggregate(filter, fn)
 }

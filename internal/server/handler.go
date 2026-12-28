@@ -17,11 +17,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/misakano7545/workbuddy2api-panel/internal/apikey"
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pricing"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/ratelimit"
@@ -178,6 +180,13 @@ type Config struct {
 	// RestrictionHold 11140 风控连坐的全池暂停时长（upstream.restriction_hold_seconds，
 	// 默认 1800s；0 = 只保留「命中即停手」）。见 restrict.go。启动时读取。
 	RestrictionHold time.Duration
+
+	// Pricing 官方价目表（费用换算用）；nil = 不换算（事件里不出现 cost_*）。
+	// 管理主密钥（APIKey）不受它的任何影响，本表只影响展示与统计。
+	Pricing *pricing.Table
+	// APIKeys 下游客户端密钥存储（internal/apikey）；nil = 只认主密钥（老行为）。
+	// 主密钥始终是「管理员/无配额」口径，不进本存储、不受配额与限流约束。
+	APIKeys *apikey.Store
 }
 
 // loadLive 返回当前运行期快照；Live 为 nil 时用静态字段合成。
@@ -551,8 +560,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusForbidden, "ip_blocked", "client IP is blocked by gateway policy")
 		return
 	}
+	// 请求身份一次解析（主密钥 / 下游密钥 / 鉴权失败），随后全程复用：
+	// 请求事件要靠它标记「这条流量是谁的」，鉴权闸门要靠它判配额与限流。
+	ident := h.identify(r)
+	r = r.WithContext(context.WithValue(r.Context(), keyIdentKey{}, ident))
 	if h.cfg.RequestLog != nil && r.Method == http.MethodPost && isChatEntry(r.URL.Path) {
-		trace := &requestTrace{id: reqlog.NewRequestID(), start: time.Now(), path: r.URL.Path}
+		trace := &requestTrace{id: reqlog.NewRequestID(), start: time.Now(), path: r.URL.Path, keyID: ident.keyID}
 		if h.loadLive().RecordClientInfo {
 			trace.captureClientInfo(r)
 		}
@@ -565,7 +578,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if status == 0 {
 				status = http.StatusOK
 			}
-			h.cfg.RequestLog.Record(trace.event(status))
+			ev := trace.event(status)
+			h.applyCost(&ev)
+			if h.cfg.APIKeys != nil && ev.KeyID != "" {
+				h.cfg.APIKeys.Record(ev.KeyID, ev.Credit, ev.TotalTokens)
+			}
+			h.cfg.RequestLog.Record(ev)
 		}()
 		h.mux.ServeHTTP(obs, r)
 		return
@@ -575,12 +593,147 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !httpauth.VerifyBearer(r, h.loadLive().APIKey) {
-			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
+		// 主密钥优先：这是管理员/运维口径，也覆盖「服务端没配 api_key = 不鉴权」的老语义
+		// （VerifyBearer 对空 key 恒真）。它不受配额与限流约束，否则运维改不了配置。
+		if httpauth.VerifyBearer(r, h.loadLive().APIKey) {
+			next(w, r)
 			return
 		}
-		next(w, r)
+		if h.downstreamKeyAllowed(w, r, false) {
+			next(w, r)
+		}
 	}
+}
+
+// downstreamKeyAllowed 放行从上下文识别到的下游密钥并检查配额/限流。
+// 主密钥已由调用方先放行；这里只处理下游密钥（含 x-api-key 路由提升后需重新识别的请求）。
+func (h *Handler) downstreamKeyAllowed(w http.ResponseWriter, r *http.Request, anthropic bool) bool {
+	ident, _ := r.Context().Value(keyIdentKey{}).(keyIdent)
+	if ident.key == nil {
+		// identify 在 ServeHTTP 入口只读 Authorization；Anthropic 路由此后才把
+		// x-api-key 提升到标准头，因此按提升后的头重新识别一次。请求 trace 的
+		// keyID 一并补上，用量/归属才不会丢。
+		ident = h.identify(r)
+		if ident.keyID != "" {
+			if tr, ok := r.Context().Value(requestTraceKey{}).(*requestTrace); ok {
+				tr.keyID = ident.keyID
+			}
+		}
+	}
+	fail := func(status int, code, typ, msg string) {
+		if anthropic {
+			writeAnthropicError(w, status, typ, msg)
+			return
+		}
+		writeOpenAIError(w, status, code, msg)
+	}
+	// 鉴权失败的原因来自 identify（不存在 / 已停用 / 已过期），直接回 401 并带上
+	// 可行动的原因——只说「invalid api key」会让运维分不清「key 写错」和「被停了」。
+	if ident.err != nil {
+		fail(http.StatusUnauthorized, "invalid_api_key", "authentication_error", ident.err.Error())
+		return false
+	}
+	if ident.key == nil {
+		// 既不是主密钥、也没命中下游密钥表（含未启用多密钥的部署）。
+		fail(http.StatusUnauthorized, "invalid_api_key", "authentication_error", "missing or invalid API key")
+		return false
+	}
+	// 下游密钥：配额与每分钟上限。主密钥（ident.key == nil）两条都不查：
+	// 管理用途的 key 被配额卡住就再也进不了面板改配置了。
+	if h.cfg.APIKeys != nil {
+		if h.cfg.APIKeys.QuotaExceeded(ident.key.ID) {
+			fail(http.StatusPaymentRequired, "insufficient_quota", "insufficient_quota", "api key quota exhausted")
+			return false
+		}
+		if !h.cfg.APIKeys.AllowRPM(ident.key.ID) {
+			w.Header().Set("Retry-After", "60")
+			fail(http.StatusTooManyRequests, "rate_limit_exceeded", "rate_limit_error", "api key rate limit exceeded")
+			return false
+		}
+	}
+	return true
+}
+
+// keyIdentKey 请求身份的 context 键（见 identify）。
+type keyIdentKey struct{}
+
+// keyIdent 一次请求的鉴权结论。
+type keyIdent struct {
+	keyID string      // 下游密钥 id；空 = 主密钥或未启用鉴权
+	key   *apikey.Key // 非 nil = 命中的下游密钥（配额/限流要用）
+	err   error       // 非 nil = 鉴权失败原因
+}
+
+// identify 查下游密钥表，给请求事件标身份（key_id）。
+//
+// 只做归属、不做放行判定：放行仍由各路由的 withAuth 决定（主密钥 + 这里查到的
+// key 两条来源），这样 /healthz、/panel/ 这类豁免路径不会被无关的 key 问题牵连
+// ——面板是唯一的在线恢复入口。
+func (h *Handler) identify(r *http.Request) keyIdent {
+	if h.cfg.APIKeys == nil {
+		return keyIdent{}
+	}
+	k, err := h.cfg.APIKeys.Authenticate(bearerToken(r))
+	if err != nil {
+		return keyIdent{err: err}
+	}
+	if k == nil {
+		return keyIdent{err: apikey.ErrNotFound}
+	}
+	return keyIdent{keyID: k.ID, key: k}
+}
+
+// bearerToken 取 Authorization: Bearer 的令牌原文（httpauth 只做比较，不导出解析）。
+func bearerToken(r *http.Request) string {
+	const prefix = "Bearer "
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(h, prefix) {
+		return ""
+	}
+	return h[len(prefix):]
+}
+
+// applyCost 给请求事件补算费用（官方价 × 该请求所在时段折扣）。
+//
+// 跳过条件（保持 CostKnown=false，前端显示「—」而不是「¥0.00」）：
+//   - 未配置价目表 / 该模型没配官方价（未计价模型不参与换算）；
+//   - 三个 token 分量全为零（失败请求、上游没回 usage）。
+//
+// 分量缺失的兜底：上游只回了 prompt 总数而没拆缓存命中/未命中时，整段按**未命中**
+// 计价（贵的那一档）——宁可高估也不把开销算成零，与「没测到 ≠ 没花钱」同口径。
+func (h *Handler) applyCost(e *reqlog.Event) {
+	tbl := h.cfg.Pricing
+	if tbl == nil || e == nil {
+		return
+	}
+	hit, miss, out := e.CacheHitTokens, e.CacheMissTokens, e.CompletionTokens
+	if hit == 0 && miss == 0 && e.PromptTokens > 0 {
+		miss = e.PromptTokens
+	}
+	if hit == 0 && miss == 0 && out == 0 {
+		return
+	}
+	// 降级后的实际模型才是计价的模型（ModelEff 空 = 未降级）。
+	model := e.Model
+	if e.ModelEff != "" {
+		model = e.ModelEff
+	}
+	costHit, costMiss, costOut, priced, official := tbl.CostParts(model, hit, miss, out)
+	if !priced {
+		return
+	}
+	peak := tbl.IsPeak(e.Time)
+	mul := 1.0
+	if !peak {
+		mul = tbl.Ratio()
+	}
+	e.CostHit = costHit * mul
+	e.CostMiss = costMiss * mul
+	e.CostOut = costOut * mul
+	e.CostEst = e.CostHit + e.CostMiss + e.CostOut
+	e.CostPeak = peak
+	e.CostModel = official
+	e.CostKnown = true
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {

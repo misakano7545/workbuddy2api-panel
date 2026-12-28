@@ -252,7 +252,9 @@ func (c *Client) defaultWorkBuddyUA() string {
 //
 // 2026-12-16 CN 5.13.1 与 GL 5.12.5 动态抓包：/v3/config 均改为 RPC 层三段式
 // （CN `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`；
-//  GL `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`），并带 X-Requested-With。
+//
+//	GL `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`），并带 X-Requested-With。
+//
 // 2026-12-25 静态拆包（CN 5.13.2 / GL 5.13.4）：同形态，版本段跟常量走
 // （CN `WorkBuddy/5.13.2 … CLI/2.185.0`；GL `workbuddy-ai/5.13.4 … CLI/2.185.0`）。
 //

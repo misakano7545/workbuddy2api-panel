@@ -164,20 +164,23 @@ func TestUsageOverviewCacheHitKPI(t *testing.T) {
 	}
 }
 
-// TestUsageOverviewK8Grid 钉住 index.html：usStats 用 k8 栅格（八卡一行）。
-func TestUsageOverviewK8Grid(t *testing.T) {
+// TestUsageOverviewK9Grid 钉住 index.html：usStats 用 k9 栅格（九卡一行）。
+//
+// 2026-12-08 起总览多一张「总费用」卡（官方价 × 时段折算，与积分分列），所以栅格
+// 从 k8 提到 k9；k8 规则仍给其它八卡容器留着。
+func TestUsageOverviewK9Grid(t *testing.T) {
 	raw, err := os.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	html := string(raw)
-	if !strings.Contains(html, `class="kpis k8" id="usStats"`) {
-		t.Fatal("usStats 容器应使用 kpis k8 栅格")
+	if !strings.Contains(html, `class="kpis k9" id="usStats"`) {
+		t.Fatal("usStats 容器应使用 kpis k9 栅格")
 	}
-	if !strings.Contains(html, ".kpis.k8 { grid-template-columns: repeat(8") {
-		t.Fatal("缺少 .kpis.k8 八列栅格规则")
+	if !strings.Contains(html, ".kpis.k9 { grid-template-columns: repeat(9") {
+		t.Fatal("缺少 .kpis.k9 九列栅格规则")
 	}
-	if !strings.Contains(html, "@media (max-width: 700px) { .kpis, .kpis.k4, .kpis.k8 {") {
-		t.Fatal("窄屏断点应把 k8 一并折成 2 列")
+	if !strings.Contains(html, "@media (max-width: 700px) { .kpis, .kpis.k4, .kpis.k8, .kpis.k9 {") {
+		t.Fatal("窄屏断点应把 k9 一并折成 2 列")
 	}
 }

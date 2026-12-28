@@ -48,6 +48,9 @@ func TestClassify(t *testing.T) {
 		// 不是额度耗尽；200 信封形态也必须归软限流（否则账号不会被停车）。
 		{429, `{"code":14003,"msg":"too many requests","displayMsg":{"zh":"请求过于频繁，请稍后重试。"}}`, ErrSoftRate},
 		{200, `{"code":14003,"msg":"too many requests","displayMsg":{"zh":"请求过于频繁，请稍后重试。"}}`, ErrSoftRate},
+		// 14024 模型池限额：该模型到达使用限额，换其他模型仍可用 → 按模型软限流。
+		{429, `{"code":14024,"msg":"model pool limit exceeded"}`, ErrSoftRate},
+		{403, `{"code":14024,"msg":"model pool limit exceeded"}`, ErrSoftRate},
 		// 通用 4xx（非审核文案）：仍判 ErrClient，只换号不罚。
 		{400, `bad request`, ErrClient},
 		// ErrBadParams：请求体解析失败（HTTP 400 + Unmarshal chat params failed / code 11101）。
@@ -960,6 +963,8 @@ func TestIsModelRateLimitCodes(t *testing.T) {
 		{"6004 带空格", `{"code": 6004}`, true},
 		{"14003 模型忙", `{"code":14003,"msg":"too many requests"}`, true},
 		{"14003 字符串码", `{"code":"14003"}`, true},
+		{"14024 模型池限额", `{"code":14024,"msg":"model pool limit exceeded"}`, true},
+		{"14024 字符串码", `{"code":"14024"}`, true},
 		{"14018 额度耗尽不算模型级", `{"code":14018,"msg":"credits exhausted"}`, false},
 		{"11140 账号风控不算模型级", `{"code":11140,"msg":"request illegal"}`, false},
 		{"无 code", `{"msg":"too many requests"}`, false},

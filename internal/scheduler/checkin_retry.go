@@ -68,6 +68,27 @@ func checkinActivityClosed(act upstream.CheckinActivity, now time.Time) bool {
 	return false
 }
 
+// checkinRetryable 报告一次签到失败是否值得排进延后补签。
+//
+// 判据 = 计费类瞬时错误（5xx / 网络 / 429「请求处理中」）**或** 429 软限流。
+//
+// 为什么把 429 软限流也算进来（2026-12-08 实案）：09:00 那一轮 36 个号是准点齐发的
+// （schedule.account_spread_minutes=0），上游对「第 2 个号」直接回了
+// 429 {"error_msg":"Too Many Requests"}。这属于**突发打热**，不是账号被真限流——
+// 但 IsTransientBilling 明确把真·限流归为「不可重试」，于是这个号当天就漏签了，
+// 要等 12 小时后的 21:00 排程。补签只有两轮（10m / 40m）、每轮都是单次写调用，
+// 对真限流的代价可以忽略，对突发 429 却能救回当天的签到（断一天就是断连登）。
+func checkinRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if upstream.IsTransientBilling(err) {
+		return true
+	}
+	var ue *upstream.Error
+	return errors.As(err, &ue) && ue.Kind == upstream.ErrSoftRate
+}
+
 // checkinOne 对单个 CN 账号执行签到（不含余额查询）。返回 done 表示今天确实已签
 // （成功、上游显示已签、幂等拒绝三种都算），err 是真实失败原因供调用方判断可否重试。
 //
@@ -218,7 +239,7 @@ func (s *Scheduler) checkinRetryLoop(ctx context.Context, pending []string, dela
 			case errors.Is(err, errCheckinActivityClosed):
 				// 截止后重试不会有不同结果；checkinOne 已经打过一行日志，这里不重复。
 				// 不放进 still：本轮队列到此结束。
-			case err != nil && upstream.IsTransientBilling(err):
+			case err != nil && checkinRetryable(err):
 				still = append(still, uid)
 			default:
 				// 非瞬时错误（业务拒绝等）：重试不会有不同结果，本轮就放弃它。

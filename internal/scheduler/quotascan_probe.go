@@ -173,7 +173,6 @@ func (s *Scheduler) probeQuotaLine(ctx context.Context, row quotascan.Row) bool 
 	}
 }
 
-
 // SetQuotaScanInterval 热改扫描周期（0 = 关闭）。仿 SetBalanceInterval。
 func (s *Scheduler) SetQuotaScanInterval(d time.Duration) {
 	if d < 0 {

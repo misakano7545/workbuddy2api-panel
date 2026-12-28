@@ -21,6 +21,7 @@ import (
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pricing"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/server"
@@ -858,6 +859,33 @@ type Config struct {
 	ShutdownTimeoutDur time.Duration `json:"-"`
 	// ReloadIntervalDur 解析后的账号目录轮询间隔（issue #199）；0 = 关闭轮询。
 	ReloadIntervalDur time.Duration `json:"-"`
+
+	// Pricing 费用换算价目表（官方价）。缺省内置 DeepSeek 两条官方价；
+	// 没配价的模型一律「未计价」，绝不按 0 元记账。只影响面板展示与统计，
+	// 不参与转发、选号与积分结算。
+	Pricing struct {
+		// Disabled 关闭费用换算：请求事件不写 cost_*，/panel/api/cost 返回 501。
+		Disabled bool `json:"disabled"`
+		// Models 网关模型名（小写裸名，不带 cn:/global: 前缀）→ 高峰时段价
+		// （元 / 百万 tokens）。留空 = 用内置官方价。
+		Models map[string]pricing.Price `json:"models"`
+		// Aliases 网关模型名 → 官方价目名，仅用于面板展示「按哪条官方价算的」。
+		Aliases map[string]string `json:"aliases"`
+		// OffPeakRatio 闲时价 ÷ 高峰价，缺省 0.5（官方规则：空闲时段半价）。
+		OffPeakRatio float64 `json:"off_peak_ratio"`
+		// Holidays 法定节假日（"2006-01-02"，北京时间）：全天按闲时价。
+		// 需要人工维护——官方口径里调休上班的周六仍算闲时，自动推算只会算错。
+		Holidays []string `json:"holidays"`
+	} `json:"pricing"`
+
+	// APIKeys 下游客户端密钥（见 internal/apikey）。主密钥 api_key 不受本段影响：
+	// 它始终是「管理员 / 无配额」口径，面板与运维脚本都靠它。
+	APIKeys struct {
+		// Enabled 启用多 key 校验（缺省 true）。关掉后只认主密钥，密钥页返回 501。
+		Enabled bool `json:"enabled"`
+		// File 密钥文件路径；空 = 与 state_file 同目录的 api-keys.json。
+		File string `json:"file"`
+	} `json:"api_keys"`
 }
 
 const legacyDefaultAuthDir = "./auths"
@@ -1075,6 +1103,13 @@ func Default() *Config {
 	// 缺省 true 靠显式赋值实现（同 Schedule 开关）：JSON 里键缺席时字段保留此值，
 	// 只有显式 false 才关闭来源记录。
 	c.Logging.RequestClientInfo = true
+	// 费用换算：内置官方价（目前只覆盖 DeepSeek 两条），闲时半价；节假日留空由运维补。
+	def := pricing.Default()
+	c.Pricing.Models = def.Models
+	c.Pricing.Aliases = def.Aliases
+	c.Pricing.OffPeakRatio = def.OffPeakRatio
+	// 下游多密钥缺省开启：主密钥照旧可用，新签发的 key 才能立刻生效。
+	c.APIKeys.Enabled = true
 	c.Schedule.CheckinHours = []int{9, 21}
 	c.Schedule.TravelHours = []int{9, 21}
 	c.Schedule.ActivityHours = []int{10}
@@ -1697,6 +1732,9 @@ func (c *Config) normalize() error {
 	if strings.TrimSpace(c.AuthDir) == "" {
 		c.AuthDir = defaultAuthDir()
 	}
+	if err = c.normalizePricing(); err != nil {
+		return err
+	}
 	// 裸名域偏好（issue #320）：写错的值静默跳过等于「配了不生效」，保存时就点名。
 	switch v := strings.ToLower(strings.TrimSpace(c.Models.BareRealm)); v {
 	case "", "cn", "global", "auto":
@@ -2263,6 +2301,53 @@ func (c *Config) ModelHeaderTimeoutDurations() map[string]time.Duration {
 		}
 	}
 	return out
+}
+
+// normalizePricing 补齐价目表缺省值并校验取值范围。
+//
+// 价目表为空时回落内置官方价（而不是「无价可算」）：老配置文件里没有 pricing 段，
+// 升级后费用换算应该立刻可用，不需要用户先手抄一份价目表。
+func (c *Config) normalizePricing() error {
+	def := pricing.Default()
+	if len(c.Pricing.Models) == 0 {
+		c.Pricing.Models = def.Models
+	}
+	if len(c.Pricing.Aliases) == 0 {
+		c.Pricing.Aliases = def.Aliases
+	}
+	if c.Pricing.OffPeakRatio <= 0 || c.Pricing.OffPeakRatio >= 1 {
+		// 0 表示「没配」；1 及以上表示「闲时不该打折」，两种都按官方 0.5 回落，
+		// 而不是把它们当成合法值——否则「闲时比高峰还贵」这种配置会静默生效。
+		c.Pricing.OffPeakRatio = def.OffPeakRatio
+	}
+	for name, p := range c.Pricing.Models {
+		if p.CacheHit < 0 || p.CacheMiss < 0 || p.Output < 0 {
+			return fmt.Errorf("pricing.models.%s: 单价不能为负", name)
+		}
+	}
+	for _, d := range c.Pricing.Holidays {
+		s := strings.TrimSpace(d)
+		if s == "" {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", s); err != nil {
+			return fmt.Errorf("pricing.holidays: %q 不是合法日期（应为 2006-01-02）", d)
+		}
+	}
+	return nil
+}
+
+// PricingTable 返回启用时的价目表；关闭时 nil（调用方据此不做换算）。
+func (c *Config) PricingTable() *pricing.Table {
+	if c == nil || c.Pricing.Disabled {
+		return nil
+	}
+	return &pricing.Table{
+		Models:       c.Pricing.Models,
+		Aliases:      c.Pricing.Aliases,
+		OffPeakRatio: c.Pricing.OffPeakRatio,
+		Holidays:     c.Pricing.Holidays,
+	}
 }
 
 // ModelIdleTimeoutDurations 把按模型/档位的空闲秒表转成 duration 表。

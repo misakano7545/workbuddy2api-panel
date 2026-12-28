@@ -195,8 +195,8 @@ run().catch(e => { console.error(e); process.exit(1); });`
 	if got.Rows != 3 {
 		t.Fatalf("应当渲染 3 行，实际 %d", got.Rows)
 	}
-	if got.Cells != 13 {
-		t.Errorf("行内列数应为 13（与表头一致），实际 %v", got.Cells)
+	if got.Cells != 15 {
+		t.Errorf("行内列数应为 15（与表头一致；扣费/密钥两列是 2026-12-08 新增），实际 %v", got.Cells)
 	}
 	if got.HasFakeKey || got.HasUpstreamLie {
 		t.Errorf("伪造列回来了：假 key=%v 假上游模型=%v", got.HasFakeKey, got.HasUpstreamLie)
@@ -248,8 +248,8 @@ func TestEventsTableHeaderColumns(t *testing.T) {
 		seg = seg[:j]
 	}
 	n := len(regexp.MustCompile(`<th[ >]`).FindAllString(seg, -1))
-	if n != 13 {
-		t.Errorf("事件表表头应为 13 列，实际 %d", n)
+	if n != 15 {
+		t.Errorf("事件表表头应为 15 列（2026-12-08 起加「扣费」「密钥」两列），实际 %d", n)
 	}
 }
 

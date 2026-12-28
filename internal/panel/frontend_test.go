@@ -35,6 +35,20 @@ func TestAppJSSyntax(t *testing.T) {
 	}
 }
 
+// TestAppJSDeclaresTokenUnitStyle 顶层声明不能只存在于测试桩里。
+// toggleTokenUnit/fmtTok/formatTokenCount 都会读它；缺失时浏览器在顶层求值即抛
+// ReferenceError，整个面板停在“连接中 / v— / 0 个账号”，而 TestAppJSTopLevelSmoke
+// 的 has 陷阱会把未声明全局伪装成 undefined，照不出这类错误。
+func TestAppJSDeclaresTokenUnitStyle(t *testing.T) {
+	src, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^let tokenUnitStyle\s*=`).Match(src) {
+		t.Fatal("app.js 缺少顶层 tokenUnitStyle 声明（面板启动会 ReferenceError 白屏）")
+	}
+}
+
 // TestIndexHTMLNoInlineScript index.html 不得含内联 <script> 块：
 // 严格 CSP（script-src 'self'）会拦截内联脚本，页面将完全不可用。
 // 外链形式 <script src="..."> 允许。
@@ -590,10 +604,12 @@ process.stdout.write(JSON.stringify({ csv: ctx.reqCsvText(rows).replace(/\uFEFF/
 	if err != nil {
 		t.Fatalf("request csv export node test failed: %v\n%s", err, out)
 	}
-	want := "<BOM>time_local,result,model,account,client_ip,user_agent,duration_ms,total_tokens,credit,request_id\r\n" +
-		"2026-09-28 14:05:06,200 成功,glm-5.3,账号(uid8),203.0.113.7,\"claude-cli/2.1.231 (external, cli)\",1250,2300,0.12,req-1\r\n" +
-		",,,\"'=SUM(A1)\",,\"a,\"\"b\"\"\nline\",0,15,,\r\n" +
-		"2026-09-28 14:05:06,499 中断,global:glm-5.3->glm-5.3-sg,\"'+8613800000000\",\"'\t=cmd\",\"'@evil\",15000,0,0,\"'-1\"\r\n"
+	// 2026-12-08：CSV 增加 cost_cny / cost_peak / api_key 三列（与事件表新增的
+	// 「扣费」「密钥」两列同源）。老归档行没算过费用 → cost 两列留空；无 key_id → master。
+	want := "<BOM>time_local,result,model,account,client_ip,user_agent,duration_ms,total_tokens,credit,cost_cny,cost_peak,api_key,request_id\r\n" +
+		"2026-09-28 14:05:06,200 成功,glm-5.3,账号(uid8),203.0.113.7,\"claude-cli/2.1.231 (external, cli)\",1250,2300,0.12,,,master,req-1\r\n" +
+		",,,\"'=SUM(A1)\",,\"a,\"\"b\"\"\nline\",0,15,,,,master,\r\n" +
+		"2026-09-28 14:05:06,499 中断,global:glm-5.3->glm-5.3-sg,\"'+8613800000000\",\"'\t=cmd\",\"'@evil\",15000,0,0,,,master,\"'-1\"\r\n"
 	if got := `{"csv":` + strconv.Quote(want) + `}`; strings.TrimSpace(string(out)) != got {
 		t.Fatalf("request csv=%s want %s", out, got)
 	}
@@ -3199,7 +3215,8 @@ process.stdout.write(JSON.stringify(out));`
 		t.Fatalf("usage dim column test failed: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
-	const want = `{"account":{"head":11,"row":11,"span":11},"model":{"head":9,"row":9,"span":9},"realm":{"head":8,"row":8,"span":8}}`
+	// 本地费用列 + 上游 DeepSeek 官网成本列：账号 12、模型 10、域 9。
+	const want = `{"account":{"head":12,"row":12,"span":12},"model":{"head":10,"row":10,"span":10},"realm":{"head":9,"row":9,"span":9}}`
 	if got != want {
 		t.Fatalf("usage dim counts=%s want %s", got, want)
 	}

@@ -253,5 +253,26 @@
     "_comment": "上游目录改版监控：定期对 /v1/models 结果取指纹，模型新增/下线或能力字段变动时经 alerting.webhook_url 通知。默认关闭——只在想第一时间知道上游改了目录时开。",
     "enabled": false,
     "interval_seconds": 3600
+  },
+  "pricing": {
+    "_comment": "费用换算的官方价目（元 / 百万 tokens，高峰时段价）。只影响面板展示与统计，不参与转发、选号与积分结算。留空 = 用内置官方价（目前只覆盖 DeepSeek 两条：deepseek-v4.1-flash / deepseek-v4-pro）；没配价的模型一律「未计价」，不按 0 元记账。",
+    "disabled": false,
+    "models": {
+      "deepseek-v4.1-flash": {"cache_hit": 0.04, "cache_miss": 2, "output": 8},
+      "deepseek-v4-pro": {"cache_hit": 0.3, "cache_miss": 9, "output": 27}
+    },
+    "aliases": {
+      "deepseek-v4.1-flash": "deepseek-flash",
+      "deepseek-v4-pro": "deepseek-v4-pro"
+    },
+    "_off_peak_ratio_comment": "闲时价 ÷ 高峰价（官方规则 = 空闲时段半价）。取值须在 (0,1) 内，否则回落 0.5。",
+    "off_peak_ratio": 0.5,
+    "_holidays_comment": "法定节假日（2006-01-02，北京时间）：全天按闲时价。官方口径里调休上班的周六仍算闲时，所以必须人工填，程序不自动推算。",
+    "holidays": []
+  },
+  "api_keys": {
+    "_comment": "下游客户端密钥（发给别人用的那把）。管理主密钥 api_key 不受本段影响：它始终是无配额、无限流的管理员口径，面板与运维脚本都靠它。",
+    "enabled": true,
+    "file": ""
   }
 }

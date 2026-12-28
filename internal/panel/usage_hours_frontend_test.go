@@ -49,10 +49,11 @@ assert(html.includes('<td>9-15</td>'),'日桶标签为 MM-DD');
 assert(html.includes('<td class="num">—</td>'),'无积分样本显示 —');
 assert(html.includes('<td class="num">50</td>'),'token/积分 = 150÷3 = 50');
 assert(html.includes('<td class="num">3.00</td>'),'积分列走 fmtCredit');
-// 空数据：整行占位，colspan 必须等于表头列数（8），否则空表会错位。
+// 空数据：整行占位，colspan 必须等于表头列数（9，2026-12-08 起加「费用」列），
+// 否则空表会错位。
 hosts.usHourBody.innerHTML='';
 ctx.renderUsageHours([]);
-assert.equal(hosts.usHourBody.innerHTML,'<tr><td colspan="8" class="empty">暂无数据</td></tr>');
+assert.equal(hosts.usHourBody.innerHTML,'<tr><td colspan="9" class="empty">暂无数据</td></tr>');
 console.log('usage hours frontend regression passed');`
 	path := filepath.Join(t.TempDir(), "usage-hours.cjs")
 	if err := os.WriteFile(path, []byte(script), 0600); err != nil {

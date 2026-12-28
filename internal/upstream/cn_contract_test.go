@@ -178,7 +178,7 @@ var cnGoldenCases = []cnGolden{
 	},
 	{
 		// 2026-12-16 CN 5.13.1 动态抓包：/v3/config 改为三段 RPC UA 并带 X-Requested-With
-// （版本段现跟 5.13.2，形态未变）
+		// （版本段现跟 5.13.2，形态未变）
 		// （旧 5.9.3/5.12 样本是两段式且无 XRW）。
 		path: "/v3/config",
 		headers: []string{
