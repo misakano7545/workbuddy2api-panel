@@ -55,6 +55,7 @@ func TestChatExpiringTodayFirstBypassesSticky(t *testing.T) {
 		},
 	})
 	p.SetExpiringTodayFirst(true)
+	p.SetExpiringFirstPolicy(100, true) // 显式开启绕过旧会话粘性
 	h := NewHandler(Config{Pool: p, Upstream: up, Session: sess, SoftCooldown: time.Minute})
 	sess.Bind("conv-1", "b")
 
@@ -138,6 +139,7 @@ func TestChatExpiringFirstDaysBypassesStickyForWindow(t *testing.T) {
 
 	// days=2：a 的明日桶在窗口内 → 硬路由绕过粘性选 a，且不重写绑定。
 	p.SetExpiringFirst(true, 2)
+	p.SetExpiringFirstPolicy(100, true) // 显式开启绕过旧会话粘性
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(reqBody)))
 	if rec2.Code != 200 {

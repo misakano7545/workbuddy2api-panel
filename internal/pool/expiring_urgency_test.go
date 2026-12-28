@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -63,39 +64,6 @@ func TestExpiringUrgencyGradient(t *testing.T) {
 	}
 }
 
-// issue #140 第 2 点的验收：**快到期的低余额号压过下周到期的高余额号**。
-// 两号闲置状态相同（都「刚用过」，无闲置补偿）以隔离出 credits 基数 vs 紧迫度这一对变量：
-// 高余额号余量 500（池内最大 → credits 项拿满 10）、剩 6 天；低余额号余量 50、剩 1 天。
-func TestExpiringUrgencyFlipsHighCreditAccount(t *testing.T) {
-	const w = 168 * time.Hour
-	now := time.Now()
-	p := New("")
-	p.Add(&auth.Auth{UID: "hi"})
-	p.Add(&auth.Auth{UID: "lo"})
-	p.SetPreferExpiring(true, w)
-	p.SetCreditsDetailed("hi", 500, 500, 500, now.Add(6*24*time.Hour), 500)
-	p.SetCreditsDetailed("lo", 50, 50, 50, now.Add(24*time.Hour), 50)
-
-	p.mu.Lock()
-	p.byUID["hi"].lastUsed = now // 两号都刚用过 → 闲置项同为 0，只剩 credits 项之差
-	p.byUID["lo"].lastUsed = now
-	hi := p.routingWeightOf(p.byUID["hi"], 500, now, 0)
-	lo := p.routingWeightOf(p.byUID["lo"], 500, now, 0)
-	p.mu.Unlock()
-
-	if lo <= hi {
-		t.Fatalf("快到期的低余额号应压过高余额号: lo=%v hi=%v", lo, hi)
-	}
-	// 不是「勉强高一点」：差距要够大才算「压过」（余额差 10 倍、到期差 6 天，实测 ≈1.4×）。
-	//
-	// 原本要求 ≥1.5×，那个数值隐含了「hi 也被压到自身基线以下」（8.6 < 11）这一副作用
-	// ——正是 routingWeightOf 里 max(normal, …) 修掉的「窗口边缘反降权」。加了这道下限后
-	// hi 恒为自身基线 11，lo/hi ≈ 1.4 是当前紧迫度常量下的最大值。
-	if lo <= hi*1.3 {
-		t.Fatalf("压过幅度过小（应 ≥1.3×）: lo=%v hi=%v", lo, hi)
-	}
-}
-
 // 未注入窗口（嵌入方未调 SetPreferExpiring 的第二参）退回旧的固定倍率；0 与负值同理，
 // 且不得算出 <1 的倍率（那会惩罚快过期账号）。
 func TestExpiringUrgencyWithoutWindowFallsBack(t *testing.T) {
@@ -134,8 +102,11 @@ func TestExpiringUrgencyGradientInRealmSlots(t *testing.T) {
 	if count["near"] != int(expiringUrgencyMax) {
 		t.Fatalf("临近到期应出现 %v 次，得到 %d", expiringUrgencyMax, count["near"])
 	}
-	if count["far"] != 2 {
-		t.Fatalf("窗口边缘应出现 2 次，得到 %d", count["far"])
+	// far: D=ceil(100/6)=17，R=17；以 near 的 R=100 为 Rmax，
+	// u1=1.5+18.5*sqrt(17/100)≈9.1，时间维度在窗口边缘≈1.5，最终 round→9。
+	wantFar := int(math.Round(1.5 + 18.5*math.Sqrt(17.0/100.0)))
+	if count["far"] != wantFar {
+		t.Fatalf("窗口边缘实例数应为 %d，得到 %d（near=%d）", wantFar, count["far"], count["near"])
 	}
 }
 

@@ -5,6 +5,7 @@ package pool
 import (
 	"context"
 	"log"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -88,17 +89,26 @@ type Pool struct {
 	// preferExpiring 最早到期优先路由开关（默认 true）。开启且快过期窗口内存在有效
 	// 批次时，选号在成本层内先按最早到期排序；关闭后只使用普通加权路由。
 	preferExpiring bool
-	// expiringFirstEnabled 到期积分优先清仓（硬路由开关，默认 false）。
-	// 开启时在可用候选里硬选「窗口内到期桶最早」的账号，把即将过期的积分先烧掉；
-	// 该窗口桶扣完后切下一个窗口内到期账号，全部烧完后回退既有路由。
-	// 硬路由期间临时忽略保留积分/积分保底等余额保护闸门（允许烧穿），并绕过会话粘性；
-	// 关闭/冷却/模型规则/在途上限/当日预算仍然生效。
+	// expiringFirstEnabled 到期积分优先清仓（第一层硬路由开关，默认 false）。
+	// 开启时在可用候选里硬选窗口内到期积分最紧迫的账号，把即将过期的积分先烧掉；
+	// 目标锁定到窗口内剩余为 0 或目标不可用才换下一个，全部烧完后回退既有路由。
+	// 硬路由期间临时忽略保留积分/积分保底/媒体保留线（允许烧穿），但仍遵守健康、
+	// 冷却/熔断、模型规则、在途上限与当日积分预算。
 	// 不落 state.json：config 是事实源，重启由 main 重新注入。
 	expiringFirstEnabled bool
 	// expiringFirstDays 硬路由到期窗口天数（含今天在内的 CST 自然日，1..MaxExpiringFirstDays，
-	// 默认 1）：1 = 仅今日（与旧版今日清仓完全一致），2 = 今日+明日，7 = 今日起 7 天。
-	// 仅在 expiringFirstEnabled 开启时生效。
+	// 默认 7）。仅第一层使用；第二层的窗口另由 expiringWindow（pool.expiring_soon）控制。
 	expiringFirstDays int
+	// expiringFirstMinTotal 第一层准入的最低窗口到期总额 S（expiring_first_min_total，
+	// 默认 100）。只做入场门槛：选中后即使 S 低于本值也锁定到 S=0（或不可用）。
+	expiringFirstMinTotal float64
+	// expiringFirstBypassSticky 第一层是否连已绑定会话一起切走（expiring_first_bypass_sticky，
+	// 默认 false）：false 时旧会话保持粘性，硬路由只影响新会话/无粘性请求；
+	// true 时 handler 跳过粘性解析，所有请求都走硬路由目标。
+	expiringFirstBypassSticky bool
+	// expiringFirstLocks 第一层当前锁定目标（key = realm + \x1f + 模型）。运行态，
+	// 不落 state.json；锁定到窗口内 S=0 或目标不可用才释放。
+	expiringFirstLocks map[string]string
 	// balanceWindow 窗口用量调度窗口（issue #112，SetBalanceWindow 注入；默认 1h，
 	// 0 = 关闭）。按 (账号, 模型) 在本窗口内累计的 token 反比降权：只靠 credits
 	// 加权时余额掉几分与烧掉百万 token 在权重上几乎无差别，热点号会一路烧到 6004
@@ -177,19 +187,21 @@ type Pool struct {
 // defaultBreaker* 熔断器默认参数（FreeBuff2API 参考口径）。
 func New(stateFp string) *Pool {
 	p := &Pool{
-		byUID:              map[string]*entry{},
-		stateFp:            stateFp,
-		breakerThreshold:   defaultBreakerThreshold,
-		breakerCooldown:    defaultBreakerCooldown,
-		breakerCooldownMax: defaultBreakerCooldownMax,
-		idleWeightPerHour:  defaultIdleWeightPerHour,
-		idleWeightMax:      defaultIdleWeightMax,
-		preferExpiring:     true,
-		expiringFirstDays:  1,
-		balanceWindow:      defaultBalanceWindow,
-		degradeThreshold:   defaultDegradeThreshold,
-		degradeCooldown:    defaultDegradeCooldown,
-		degradeCooldownMax: defaultDegradeCooldownMax,
+		byUID:                 map[string]*entry{},
+		stateFp:               stateFp,
+		breakerThreshold:      defaultBreakerThreshold,
+		breakerCooldown:       defaultBreakerCooldown,
+		breakerCooldownMax:    defaultBreakerCooldownMax,
+		idleWeightPerHour:     defaultIdleWeightPerHour,
+		idleWeightMax:         defaultIdleWeightMax,
+		preferExpiring:        true,
+		expiringFirstDays:     7,
+		expiringFirstMinTotal: 100,
+		expiringFirstLocks:    map[string]string{},
+		balanceWindow:         defaultBalanceWindow,
+		degradeThreshold:      defaultDegradeThreshold,
+		degradeCooldown:       defaultDegradeCooldown,
+		degradeCooldownMax:    defaultDegradeCooldownMax,
 		// 探索缺省 30m：tier 0 垄断下的 tier 1 探索窗口（issue #136）。用户经
 		// config 显式 "0" 关停（SetCostExploreInterval(0)）。
 		costExploreInterval: defaultCostExploreInterval,
@@ -404,9 +416,37 @@ func (p *Pool) SetExpiringFirst(enabled bool, days int) {
 	defer p.mu.Unlock()
 	p.expiringFirstEnabled = enabled
 	p.expiringFirstDays = days
+	// 开关/窗口变化会让旧目标不再对应同一候选集：清空锁定，下一请求按新窗口重选。
+	p.expiringFirstLocks = map[string]string{}
 }
 
-// SetExpiringTodayFirst 兼容旧调用方：只切换开关，窗口天数保持当前值（默认 1 = 仅今日）。
+// SetExpiringFirstPolicy 注入第一层的准入总额 H 与会话粘性绕过开关。
+// H <=0 表示不设最低总额；NaN/Inf 钳 0。热生效：面板保存后下一次选号即按新值。
+func (p *Pool) SetExpiringFirstPolicy(minTotal float64, bypassSticky bool) {
+	if minTotal < 0 || math.IsNaN(minTotal) || math.IsInf(minTotal, 0) {
+		minTotal = 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.expiringFirstMinTotal = minTotal
+	p.expiringFirstBypassSticky = bypassSticky
+}
+
+// ExpiringFirstMinTotal 返回第一层最低到期总额 H（0 = 不设门槛）。
+func (p *Pool) ExpiringFirstMinTotal() float64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.expiringFirstMinTotal
+}
+
+// ExpiringFirstBypassSticky 返回第一层是否绕过会话粘性。
+func (p *Pool) ExpiringFirstBypassSticky() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.expiringFirstBypassSticky
+}
+
+// SetExpiringTodayFirst 兼容旧调用方：只切换开关，窗口天数保持当前值（默认 7 = 含今天 7 天）。
 func (p *Pool) SetExpiringTodayFirst(enabled bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -414,6 +454,7 @@ func (p *Pool) SetExpiringTodayFirst(enabled bool) {
 	if p.expiringFirstDays < 1 {
 		p.expiringFirstDays = 1
 	}
+	p.expiringFirstLocks = map[string]string{}
 }
 
 // ExpiringTodayFirst 报告硬路由开关当前是否开启。
@@ -424,7 +465,7 @@ func (p *Pool) ExpiringTodayFirst() bool {
 }
 
 // ExpiringFirstDays 返回硬路由当前生效的窗口天数：关闭时返回 0；开启时返回 1..7。
-// handler 据此决定是否绕过会话粘性（>0 即绕过），pickCost 据此收集候选。
+// pickCost 据此收集候选；handler 通过 HasExpiringFirstCandidate + Bypass 开关决定粘性。
 func (p *Pool) ExpiringFirstDays() int {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

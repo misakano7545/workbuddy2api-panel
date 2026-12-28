@@ -21,8 +21,8 @@ func TestExpiringTodayFirstConfigDefaultsAndOverrides(t *testing.T) {
 	if c.Pool.ExpiringTodayFirst {
 		t.Fatal("expiring_today_first 默认应为 false")
 	}
-	if c.Pool.ExpiringFirstDays != 1 {
-		t.Fatalf("expiring_first_days 默认应为 1（仅今日），得到 %d", c.Pool.ExpiringFirstDays)
+	if c.Pool.ExpiringFirstDays != 7 {
+		t.Fatalf("expiring_first_days 默认应为 7（含今天 7 天），得到 %d", c.Pool.ExpiringFirstDays)
 	}
 
 	dir := t.TempDir()
@@ -45,7 +45,7 @@ func TestExpiringTodayFirstConfigDefaultsAndOverrides(t *testing.T) {
 	}
 
 	// 旧配置没有这个键：默认 false（与 prefer_expiring 默认 true 的兼容口径不同），
-	// 窗口天数缺键回落 1（等价旧版仅今日）。
+	// 窗口天数缺键回落 7（默认窗口）。
 	legacy := filepath.Join(dir, "legacy.json")
 	if err := os.WriteFile(legacy, []byte(`{"pool":{"prefer_expiring":false}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -57,8 +57,8 @@ func TestExpiringTodayFirstConfigDefaultsAndOverrides(t *testing.T) {
 	if c.Pool.ExpiringTodayFirst {
 		t.Fatal("缺键旧配置的 expiring_today_first 应为 false")
 	}
-	if c.Pool.ExpiringFirstDays != 1 {
-		t.Fatalf("缺键旧配置的 expiring_first_days 应回落 1，得到 %d", c.Pool.ExpiringFirstDays)
+	if c.Pool.ExpiringFirstDays != 7 {
+		t.Fatalf("缺键旧配置的 expiring_first_days 应回落 7，得到 %d", c.Pool.ExpiringFirstDays)
 	}
 
 	t.Setenv("WB2A_EXPIRING_TODAY_FIRST", "true")
@@ -130,8 +130,8 @@ func TestExpiringTodayFirstInConfigExample(t *testing.T) {
 	if c.Pool.ExpiringTodayFirst {
 		t.Fatal("config.example.json 的 expiring_today_first 应为 false")
 	}
-	if c.Pool.ExpiringFirstDays != 1 {
-		t.Fatalf("config.example.json 的 expiring_first_days 应为 1，得到 %d", c.Pool.ExpiringFirstDays)
+	if c.Pool.ExpiringFirstDays != 7 {
+		t.Fatalf("config.example.json 的 expiring_first_days 应为 7，得到 %d", c.Pool.ExpiringFirstDays)
 	}
 }
 
@@ -170,7 +170,7 @@ func TestExpiringTodayFirstHotReload(t *testing.T) {
 		}
 	}
 
-	// 只提交开关（旧表单/旧调用）时窗口保持当前值（此处 3），不会被隐式改回 1。
+	// 只提交开关（旧表单/旧调用）时窗口保持当前值（此处 3），不会被隐式改回 7。
 	if _, err := saveConfig([]byte(`{"pool":{"expiring_today_first":false}}`), path, live, p, up, sch, nil, nil, cfg); err != nil {
 		t.Fatal(err)
 	}
