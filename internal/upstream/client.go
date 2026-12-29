@@ -282,7 +282,7 @@ func SoftRateResetLoc() *time.Location { return softRateResetLoc }
 // ponytail: 两者共用一套模型级判定；TTL 不共用——6004 带额度窗口（有墙钟时对齐，
 // 没有时退避），14003 是瞬时繁忙，由 CooldownModelBusy 给独立短档（60s 起、封顶 3m），
 // 不套 soft_rate 的 600s→2h 阶梯。
-const modelRateLimitCodes = "6004|14003"
+const modelRateLimitCodes = "6004|14003|14024"
 
 // modelBusyCode 「当前模型请求繁忙」的业务 code（modelRateLimitCodes 的子集）。
 const modelBusyCode = "14003"
@@ -792,6 +792,11 @@ func Classify(status int, body string) ErrKind {
 	// 判定；无该 code 的 "credits exhausted" 文案仍保持普通 429 的软限流语义。
 	if status == http.StatusTooManyRequests && hasBusinessCode(body, "14018") {
 		return ErrHardCredit
+	}
+	// 14024 UsageLimitExceededModelPool：该模型到达使用限额，账号与其它模型仍可用。
+	// 不分状态码一律归按模型软限流（配合 IsModelRateLimit 的 14024 → 只冷却 (账号,模型)）。
+	if hasBusinessCode(body, "14024") {
+		return ErrSoftRate
 	}
 	// 6020「queue.waiting.title」/ 6021「queue.full.title」渠道级排队/队列满：上游
 	// 容量信号，不是账号限流。判在 429 兜底之前——按 ErrSoftRate 罚号会与全冷却兜底

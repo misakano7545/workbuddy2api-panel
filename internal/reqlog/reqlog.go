@@ -964,6 +964,13 @@ func (w *archiveWriter) read(limit int, filter Filter) ([]Event, error) {
 		}
 		rows, skipped, err := readFile(file.path, filter)
 		if err != nil {
+			// 列举之后文件消失是正常并发，不是故障：保留期/体积上限的 prune、按天轮转
+			// 都会删改 requests-*.jsonl（生产实案 2026-12-08：panel 读归档恰好撞上
+			// prune 删掉 requests-2026-12-08.4.jsonl，整页 500「no such file or
+			// directory」）。少一个分片只损失那一段旧事件，把整页打成 500 是更糟的选择。
+			if os.IsNotExist(err) {
+				continue
+			}
 			return out, err
 		}
 		out = append(out, rows...)

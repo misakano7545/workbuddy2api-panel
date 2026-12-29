@@ -359,3 +359,23 @@ func TestLoginEndpointHeaderVariants(t *testing.T) {
 		}
 	}
 }
+
+// TestAuthStateDeviceHeadersCNOnly 国内版 5.13.1 起 /auth/state 带设备头；国际版 5.12.4 尚未引入。
+func TestAuthStateDeviceHeadersCNOnly(t *testing.T) {
+	cn := For(SiteCN).HeadersForState("tok")
+	id := cn["X-Device-Id"]
+	if id == "" || cn["X-Channel-Device-Id"] != id {
+		t.Fatalf("CN auth/state 设备头缺失或两 id 不一致: id=%q chan=%q", id, cn["X-Channel-Device-Id"])
+	}
+	v4 := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	if !v4.MatchString(id) {
+		t.Errorf("X-Device-Id 不是小写 UUIDv4 形态: %q", id)
+	}
+	if cn["X-Device-Name"] != "MacBook%20Pro" {
+		t.Errorf("X-Device-Name=%q want MacBook%%20Pro", cn["X-Device-Name"])
+	}
+	gl := For(SiteIntl).HeadersForState("tok")
+	if gl["X-Device-Id"] != "" || gl["X-Channel-Device-Id"] != "" || gl["X-Device-Name"] != "" {
+		t.Errorf("国际版不应发设备头: %q %q %q", gl["X-Device-Id"], gl["X-Channel-Device-Id"], gl["X-Device-Name"])
+	}
+}
