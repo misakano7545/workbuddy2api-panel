@@ -32,6 +32,14 @@ WorkBuddy 5.13.x 桌面端在登录、刷新、对话等第一方请求都带 `X
   路径转成 `Z:\...`；子进程 stdout/stderr 落临时文件（规避 wineserver 管道阻塞）。
 - SDK 目录兼容两种客户端布局：带 `index.cjs` 的垫片目录，或只有
   `build/Release/turing_sdk.node` 的国内客户端目录（社区实测缺 `index.cjs`）。
+- 启动子进程前，SDK 根目录与 `build/Release` 两处的 `turing-sdk-variant.json`
+  若存在都必须有效且为 `domestic`；非国内版、冲突或损坏时直接拒绝加载。
+- 官方 SDK 的异步完成回调挂在宿主 UI 循环上：macOS 需要推动 `CFRunLoop`，
+  Windows 需要推动 Win32 消息队列。供给器会在临时目录按需编译一份极小的
+  N-API 消息泵（macOS 用 `clang`，Windows 用 `cl` / `clang-cl`，Wine 下用
+  `x86_64-w64-mingw32-gcc`）；没有对应编译器时退回直连 SDK。令牌写出后
+  原子落地到临时文件，即使 Wine 子进程析构异常退出也能取回；Windows 原生
+  子进程只继承必需的系统变量，不把面板宿主凭据透传给 SDK。
 - 状态：`GET /panel/api/device_token` 的 `auto` 块给出是否启用、上次尝试/成功时间、
   下次尝试时间与最近错误（不含令牌正文）；此模式下全局状态 `mode/source` 为 `auto`。
 - 内置供给器产生的是**本机单一设备令牌**，优先级同全局推送（低于按号推送和
