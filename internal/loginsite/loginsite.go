@@ -271,8 +271,8 @@ func (s Site) host() string {
 // login/account 只发后三个（它已带 Bearer，唯一缺的是「账号信息还没落库」）。
 func sentinelNo(noAuth bool) map[string]string {
 	out := map[string]string{
-		"X-No-User-Id":        "true",
-		"X-No-Enterprise-Id":  "true",
+		"X-No-User-Id":         "true",
+		"X-No-Enterprise-Id":   "true",
 		"X-No-Department-Info": "true",
 	}
 	if noAuth {
@@ -299,6 +299,16 @@ func (s Site) HeadersForState(deviceToken string) map[string]string {
 	}
 	if deviceToken != "" {
 		h["X-Device-Token"] = deviceToken
+	}
+	// 国内版 5.13.1 起 /v2/plugin/auth/state 附加的设备头（国际版 5.12.4 尚未引入，不发）。
+	// X-Device-Id / X-Channel-Device-Id 官方是持久化的随机 UUID v4；网关没有可持久化的
+	// 设备身份，按请求随机生成一个 v4 形态的小写 UUID 即可（同为合法形态）。
+	if s.Realm == RealmCN {
+		if id := NewLoginSessionID(); id != "" {
+			h["X-Device-Id"] = id
+			h["X-Channel-Device-Id"] = id
+		}
+		h["X-Device-Name"] = "MacBook%20Pro"
 	}
 	return h
 }
@@ -397,8 +407,10 @@ func CodeFatal(code int) bool {
 //
 //	CN : /login?platform=workbuddy&state=…&version=<CN 包版本>&loginSessionId=<uuid>
 //	          &traceparent=00-…&login_owner_id=<uuid>&ww_device_nonce=<nonce>
+//
 // GL : /login/?platform=workbuddy-ai&state=…&version=<GL 包版本>
-//      （2026-11-14 那轮原文是 version=5.9.4，库里装的就是 5.9.4）
+//
+//	（2026-11-14 那轮原文是 version=5.9.4，库里装的就是 5.9.4）
 //
 // traceparent / login_owner_id 是客户端自己的链路与宿主标识，本仓没有等价物，
 // 不伪造（错值比缺值更容易被判异常）。

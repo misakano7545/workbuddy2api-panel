@@ -111,7 +111,9 @@ func (c *Client) agentTool(ctx context.Context, a *auth.Auth, path string, body 
 		Msg  string `json:"msg"`
 	}
 	if err := json.Unmarshal(raw, &env); err == nil && env.Code != 0 {
-		kind := Classify(resp.StatusCode, env.Msg)
+		// 用完整原文分类：信封里的业务码（如 14024 模型池限额）只在 raw 里，
+		// 只拿 env.Msg 会漏掉按 code 精确判定的分支，落到 ErrClient（只换号不罚号）。
+		kind := Classify(resp.StatusCode, string(raw))
 		if kind == ErrNone {
 			kind = ErrClient
 		}

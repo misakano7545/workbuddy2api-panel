@@ -93,3 +93,21 @@ func TestChatKimiRateLimitStillAllowsDeepSeekSameAccount(t *testing.T) {
 	}
 	assertModelCooling(t, p, "u1", "kimi-k3.1-pro", time.Minute)
 }
+
+// TestModelPoolLimit14024CoolsModelOnly 14024（UsageLimitExceededModelPool）只冷却该账号的
+// 这个模型，同账号其他模型照常可选；带重置文案时对齐墙钟。
+func TestModelPoolLimit14024CoolsModelOnly(t *testing.T) {
+	p := testPoolWith(&auth.Auth{UID: "u1"})
+	h := NewHandler(Config{Pool: p, SoftCooldown: time.Minute})
+	h.applyErrorPolicy("u1", upstream.ErrSoftRate, `{"code":14024,"msg":"model pool limit"}`, "claude-sonnet-4.6", nil)
+	assertModelCooling(t, p, "u1", "claude-sonnet-4.6", time.Minute)
+	if p.PickByUIDForModel("u1", "deepseek-v4.1-flash") == nil {
+		t.Fatal("14024 只锁该模型，同账号其他模型必须仍可选")
+	}
+
+	reset := time.Now().Add(20 * time.Minute).In(upstream.SoftRateResetLoc()).Format("2006-01-02 15:04:05")
+	p2 := testPoolWith(&auth.Auth{UID: "u2"})
+	h2 := NewHandler(Config{Pool: p2, SoftCooldown: time.Minute})
+	h2.applyErrorPolicy("u2", upstream.ErrSoftRate, `{"code":14024,"msg":"将在 `+reset+` UTC+8 重置"}`, "claude-sonnet-4.6", nil)
+	assertModelCooling(t, p2, "u2", "claude-sonnet-4.6", 20*time.Minute)
+}

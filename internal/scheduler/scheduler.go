@@ -769,9 +769,10 @@ func (s *Scheduler) runCheckin(ctx context.Context, spread bool) {
 		// credit_floor 判定与面板额度展示的唯一数据源）。
 		if a.SupportsPersonalEndpoints() {
 			done, cerr := s.checkinOne(a, st.UID)
-			if !done && cerr != nil && upstream.IsTransientBilling(cerr) {
-				// 只有「过一会儿再试可能好」的失败才值得排补签。业务拒绝（企业号、
-				// 参数错）重试必然同样失败，排进去只会每天多打几轮无效请求。
+			if !done && checkinRetryable(cerr) {
+				// 只有「过一会儿再试可能好」的失败才值得排补签（含准点齐发撞出来的
+				// 429 软限流，见 checkinRetryable）。业务拒绝（企业号、参数错）重试
+				// 必然同样失败，排进去只会每天多打几轮无效请求。
 				retryUIDs = append(retryUIDs, st.UID)
 			}
 		}
