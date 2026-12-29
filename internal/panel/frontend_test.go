@@ -590,10 +590,11 @@ process.stdout.write(JSON.stringify({ csv: ctx.reqCsvText(rows).replace(/\uFEFF/
 	if err != nil {
 		t.Fatalf("request csv export node test failed: %v\n%s", err, out)
 	}
-	want := "<BOM>time_local,result,model,account,client_ip,user_agent,duration_ms,total_tokens,credit,request_id\r\n" +
-		"2026-09-28 14:05:06,200 成功,glm-5.3,账号(uid8),203.0.113.7,\"claude-cli/2.1.231 (external, cli)\",1250,2300,0.12,req-1\r\n" +
-		",,,\"'=SUM(A1)\",,\"a,\"\"b\"\"\nline\",0,15,,\r\n" +
-		"2026-09-28 14:05:06,499 中断,global:glm-5.3->glm-5.3-sg,\"'+8613800000000\",\"'\t=cmd\",\"'@evil\",15000,0,0,\"'-1\"\r\n"
+	// 费用换算：CSV 增加 cost_cny / cost_peak 两列；老归档行没算过费用时两列留空。
+	want := "<BOM>time_local,result,model,account,client_ip,user_agent,duration_ms,total_tokens,credit,cost_cny,cost_peak,request_id\r\n" +
+		"2026-09-28 14:05:06,200 成功,glm-5.3,账号(uid8),203.0.113.7,\"claude-cli/2.1.231 (external, cli)\",1250,2300,0.12,,,req-1\r\n" +
+		",,,\"'=SUM(A1)\",,\"a,\"\"b\"\"\nline\",0,15,,,,\r\n" +
+		"2026-09-28 14:05:06,499 中断,global:glm-5.3->glm-5.3-sg,\"'+8613800000000\",\"'\t=cmd\",\"'@evil\",15000,0,0,,,\"'-1\"\r\n"
 	if got := `{"csv":` + strconv.Quote(want) + `}`; strings.TrimSpace(string(out)) != got {
 		t.Fatalf("request csv=%s want %s", out, got)
 	}
@@ -3199,7 +3200,8 @@ process.stdout.write(JSON.stringify(out));`
 		t.Fatalf("usage dim column test failed: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
-	const want = `{"account":{"head":11,"row":11,"span":11},"model":{"head":9,"row":9,"span":9},"realm":{"head":8,"row":8,"span":8}}`
+	// 本地费用列 + 上游 DeepSeek 官网成本列：账号 12、模型 10、域 9。
+	const want = `{"account":{"head":12,"row":12,"span":12},"model":{"head":10,"row":10,"span":10},"realm":{"head":9,"row":9,"span":9}}`
 	if got != want {
 		t.Fatalf("usage dim counts=%s want %s", got, want)
 	}

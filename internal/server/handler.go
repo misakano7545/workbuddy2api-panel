@@ -22,6 +22,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/logfmt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pricing"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/ratelimit"
@@ -178,6 +179,10 @@ type Config struct {
 	// RestrictionHold 11140 风控连坐的全池暂停时长（upstream.restriction_hold_seconds，
 	// 默认 1800s；0 = 只保留「命中即停手」）。见 restrict.go。启动时读取。
 	RestrictionHold time.Duration
+
+	// Pricing 官方价目表（费用换算用）；nil = 不换算（事件里不出现 cost_*）。
+	// 管理主密钥（APIKey）不受它的任何影响，本表只影响展示与统计。
+	Pricing *pricing.Table
 }
 
 // loadLive 返回当前运行期快照；Live 为 nil 时用静态字段合成。
@@ -565,7 +570,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if status == 0 {
 				status = http.StatusOK
 			}
-			h.cfg.RequestLog.Record(trace.event(status))
+			ev := trace.event(status)
+			h.applyCost(&ev)
+			h.cfg.RequestLog.Record(ev)
 		}()
 		h.mux.ServeHTTP(obs, r)
 		return
@@ -581,6 +588,49 @@ func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// applyCost 给请求事件补算费用（官方价 × 该请求所在时段折扣）。
+//
+// 跳过条件（保持 CostKnown=false，前端显示「—」而不是「¥0.00」）：
+//   - 未配置价目表 / 该模型没配官方价（未计价模型不参与换算）；
+//   - 三个 token 分量全为零（失败请求、上游没回 usage）。
+//
+// 分量缺失的兜底：上游只回了 prompt 总数而没拆缓存命中/未命中时，整段按**未命中**
+// 计价（贵的那一档）——宁可高估也不把开销算成零，与「没测到 ≠ 没花钱」同口径。
+func (h *Handler) applyCost(e *reqlog.Event) {
+	tbl := h.cfg.Pricing
+	if tbl == nil || e == nil {
+		return
+	}
+	hit, miss, out := e.CacheHitTokens, e.CacheMissTokens, e.CompletionTokens
+	if hit == 0 && miss == 0 && e.PromptTokens > 0 {
+		miss = e.PromptTokens
+	}
+	if hit == 0 && miss == 0 && out == 0 {
+		return
+	}
+	// 降级后的实际模型才是计价的模型（ModelEff 空 = 未降级）。
+	model := e.Model
+	if e.ModelEff != "" {
+		model = e.ModelEff
+	}
+	costHit, costMiss, costOut, priced, official := tbl.CostParts(model, hit, miss, out)
+	if !priced {
+		return
+	}
+	peak := tbl.IsPeak(e.Time)
+	mul := 1.0
+	if !peak {
+		mul = tbl.Ratio()
+	}
+	e.CostHit = costHit * mul
+	e.CostMiss = costMiss * mul
+	e.CostOut = costOut * mul
+	e.CostEst = e.CostHit + e.CostMiss + e.CostOut
+	e.CostPeak = peak
+	e.CostModel = official
+	e.CostKnown = true
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {

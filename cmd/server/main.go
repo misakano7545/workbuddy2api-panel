@@ -524,6 +524,9 @@ func main() {
 		return bare
 	})
 
+	// 费用换算价目表：pricing.disabled=true 时为 nil（事件里不写 cost_*）。
+	priceTable := cfg.PricingTable()
+
 	// 模型限流映射 tracker：面板与网关共用**同一个实例**——面板改完策略，网关下一次判定
 	// 就按新策略走；两边各建一个会出现「面板说已超额、请求照样放行」。
 	// 策略文件与 state.json 同目录（<数据目录>/model_limits.json），随数据目录搬移。
@@ -634,6 +637,8 @@ func main() {
 		Updater:         updateManager,
 		PollIntervalSec: cfg.Panel.PollIntervalSec,
 		Live:            live,
+		// 费用换算价目表：面板「费用换算」卡与网关注入的是同一份只读价目。
+		Pricing: priceTable,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile: stateSibling(cfg.StateFile, "output_probes.json"),
@@ -763,6 +768,8 @@ func main() {
 		// 6020/6021 渠道排队：网关内先等一轮（features.busy_retry / busy_wait_seconds）。
 		BusyRetry:   cfg.Features.BusyRetry,
 		BusyWaitMax: time.Duration(cfg.Features.BusyWaitSeconds) * time.Second,
+		// 费用换算价目表（事件里的 cost_*）。
+		Pricing: priceTable,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

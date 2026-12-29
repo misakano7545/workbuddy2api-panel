@@ -38,6 +38,8 @@ let reqFilter = { q: '', outcome: '' };
 let logTab = 'events';
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
+// usageCostData 与用量同一窗口的费用换算结果（/panel/api/cost）；null = 未启用换算或读取失败。
+let usageCostData = null;
 // usDsRefIdx「100 积分 ≈ 官网价」卡片当前选中的 DeepSeek 参考模型下标
 // （列表由 /panel/api/usage 的 deepseek_ref.models 给；默认第 0 个 = V4 Flash）。
 let usDsRefIdx = 0;
@@ -622,6 +624,9 @@ function go(v) {
   // 又变成全量拉，白白丢掉增量带来的收益。
   if (v === 'logs') { if (logTab === 'sys' && !logRows.length) resetLogWindow(); loadLogs(); }
   if (v === 'usage') loadUsage();
+  // 费用换算是账号池的一张卡：切回账号池就按当前区间重算一次（它是重算量，不跟着
+  // 5s 轮询跑，否则每轮都白扫一遍小时桶）。
+  if (v === 'accounts') loadCost();
   if (v === 'packages') loadPackages();
   if (v === 'balhist') loadBalance();
   if (v === 'quotascan') loadQuotaScan();
@@ -2676,7 +2681,7 @@ function reqModelText(e) {
    不是归档全量；转义与公式注入防护口径同 kiro2cc 的 usage CSV 导出。 */
 /* 列名 time_local：时间按浏览器本地时区输出（与表格、文件名时间戳同口径），
    不是 RFC3339 带 offset 的 UTC 时间；导出后跨机分析需自行换算。 */
-const REQ_CSV_HEADER = ['time_local', 'result', 'model', 'account', 'client_ip', 'user_agent', 'duration_ms', 'total_tokens', 'credit', 'request_id'];
+const REQ_CSV_HEADER = ['time_local', 'result', 'model', 'account', 'client_ip', 'user_agent', 'duration_ms', 'total_tokens', 'credit', 'cost_cny', 'cost_peak', 'request_id'];
 
 /* reqCsvField RFC 4180 字段转义。guardFormula 用于模型 / UA / 账号这类来自客户端或
    上游的文本：以 = + - @ 或制表/回车开头时前置单引号，避免被 Excel / WPS 当公式执行。 */
@@ -2716,6 +2721,8 @@ function reqCsvText(rows) {
       reqCsvField(e && e.duration_ms == null ? '' : e.duration_ms, false),
       reqCsvField(total, false),
       reqCsvField(e && e.credit_known ? e.credit : '', false),
+      reqCsvField(e && e.cost_known ? Number(e.cost_est).toFixed(6) : '', false),
+      reqCsvField(e && e.cost_known ? (e.cost_peak ? 'peak' : 'offpeak') : '', false),
       reqCsvField(e && e.request_id, true),
     ].join(','));
   }
@@ -4383,7 +4390,7 @@ function usPct(part, total) {
 
 /* usRow 生成一行。mid 是插在「名称」之后、请求数之前的额外单元格（如「域」列）。
    withPerf 控制延迟/速率两列；列开关显式传入，避免调用方改动后与表头错列。 */
-function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
+function usRow(name, sub, a, mid, withPerf, nameHtml, tail, cost) {
   return '<tr>' +
     '<td class="mark" aria-hidden="true"></td>' +
     '<td>' + (nameHtml || esc(name)) + (sub ? '<div class="note">' + esc(sub) + '</div>' : '') + '</td>' +
@@ -4395,6 +4402,10 @@ function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
     '<td class="num">' + fmtTok(a.completion_tokens) + '</td>' +
     '<td class="num">' + fmtTok(a.total_tokens) +
       usMixBar(a.prompt_tokens, a.completion_tokens, a.total_tokens) + '</td>' +
+    // 费用：按官方价 × 时段折算（与积分分列）；该行没配价模型时是「—」而不是 ¥0.00。
+    '<td class="num">' + (typeof cost === 'number' && cost > 0
+      ? (typeof costMoney === 'function' ? costMoney(cost) : cost.toFixed(2))
+      : '—') + '</td>' +
     (withPerf
       ? '<td class="num">' + fmtMs(a.avg_latency_ms) + '</td>' +
         '<td class="num">' + fmtRate(a.avg_tokens_per_second) + '</td>'
@@ -4407,9 +4418,9 @@ function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
    账号 / 模型 / 域三张表此前各自占一个 box，页面纵向拉得很长且表头结构几乎一样。
    现在合成一个 box：表头由维度定义生成，行渲染复用 usRow，切换零请求。 */
 const US_DIMS = {
-  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 11 },
-  model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 9 },
-  realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
+  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 12 },
+  model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 10 },
+  realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 9 },
 };
 
 // usSortRows 按当前排序字段降序（默认合计 Token，最大者最相关）。
@@ -4430,6 +4441,7 @@ function usDimHead(dim) {
     (m.withRealm ? '<th>域</th>' : '') +
     '<th class="num">请求</th><th class="num">失败</th>' +
     '<th class="num">Prompt</th><th class="num">缓存命中率</th><th class="num">Completion</th><th class="num">合计</th>' +
+    '<th class="num">费用</th>' +
     (m.withPerf ? '<th class="num">均延迟</th><th class="num">均速率</th>' : '') +
     (dim === 'model' ? '<th class="num" title="按 DeepSeek 官网价折算（峰谷/周末/节假日口径同 dsh）；未命中官价表的模型显示 —">官网等效成本</th>' : '') +
     '</tr>';
@@ -4457,6 +4469,9 @@ function renderUsageDim() {
     realm: (d.by_realm || []).length,
   });
   $('usDimHead').innerHTML = usDimHead(usDim);
+  // 费用按维度查表（后端与快照同一窗口算好）：账号用 uid、模型用裸名、域用 realm。
+  const costMap = usDim === 'account' ? (d.cost_by_account || {})
+    : usDim === 'model' ? (d.cost_by_model || {}) : (d.cost_by_realm || {});
   // 按模型行的官网等效成本（deepseek_ref_by_model，key 与 by_model 同口径）。
   const dsRefRows = {};
   (d.deepseek_ref_by_model || []).forEach(r => { dsRefRows[r.key] = r; });
@@ -4471,7 +4486,8 @@ function renderUsageDim() {
       isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
       m.withPerf,
       isAcct ? remarkNameWithUID(x.key, esc(key)) : '',
-      usDim === 'model' ? usModelCostCell(dsRefRows[x.key]) : '');
+      usDim === 'model' ? usModelCostCell(dsRefRows[x.key]) : '',
+      Number(costMap[x.key] || 0));
   }).join('') || '<tr><td colspan="' + m.span + '" class="empty">暂无数据</td></tr>';
   $('usDimNote').textContent = rows.length + ' 行 · 请求数含失败尝试';
 }
@@ -4490,11 +4506,18 @@ function usModelCostCell(r) {
 function usCreditHead(dim) {
   return dim === 'model'
     ? '<tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th>' +
-      '<th class="num">请求</th><th class="num">扣除积分</th>' +
+      '<th class="num">请求</th><th class="num">扣除积分</th><th class="num">费用</th>' +
       '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>'
     : '<tr><th class="mark" aria-hidden="true"></th><th>账号</th>' +
-      '<th class="num">请求</th><th class="num">扣除积分</th>' +
+      '<th class="num">请求</th><th class="num">扣除积分</th><th class="num">费用</th>' +
       '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>';
+}
+
+/* costCellFor 费用单元格：0/缺省一律「—」——没配价的模型不该显示 ¥0.00。 */
+function costCellFor(v) {
+  const n = Number(v || 0);
+  if (!(n > 0)) return '—';
+  return typeof costMoney === 'function' ? costMoney(n) : n.toFixed(2);
 }
 
 function renderCreditDim() {
@@ -4510,11 +4533,12 @@ function renderCreditDim() {
         '<td>' + esc(fmtModelRate(row.rate)) + '</td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
+        '<td class="num">' + costCellFor((d.cost_by_realm_model || {})[row.key]) + '</td>' +
         '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
         '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
       '</tr>'
-    ).join('') || '<tr><td colspan="8" class="empty">' + empty + '</td></tr>';
+    ).join('') || '<tr><td colspan="9" class="empty">' + empty + '</td></tr>';
   } else {
     const accounts = d.credit_by_account || [];
     $('usCreditBody').innerHTML = accounts.map(row => {
@@ -4525,11 +4549,12 @@ function renderCreditDim() {
         '<td>' + remarkName(uid, esc(account)) + '<div class="note">' + esc(row.realm || '') + ' · ' + esc(uid.slice(0, 8)) + '</div></td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
+        '<td class="num">' + costCellFor((d.cost_by_account || {})[uid]) + '</td>' +
         '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
         '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
         '</tr>';
-    }).join('') || '<tr><td colspan="7" class="empty">' + empty + '</td></tr>';
+    }).join('') || '<tr><td colspan="8" class="empty">' + empty + '</td></tr>';
   }
   $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, {
     account: (d.credit_by_account || []).length,
@@ -4566,6 +4591,13 @@ function renderUsage(d) {
     // 是哪种（issue #375 就是这么问上来的）。
     usKpi(creditSamples ? fmtCredit(t.credits) : '—', '总积分', 'c-accent',
       creditSamples ? creditSamples + ' 条样本' : (reqs ? '有请求·上游未回积分' : '本区间无请求')) +
+    // 费用：官方价 × token 分量 × 时段（与积分严格分列）。未启用换算或该窗口无
+    // 已计价用量时显示「—」，不显示 ¥0.00（「没算」与「算出来是 0」不是一回事）。
+    usKpi(typeof usageCostData !== 'undefined' && usageCostData && typeof costMoney === 'function'
+      ? costMoney(usageCostData.totals.actual) : '—', '总费用', 'c-soft',
+      typeof usageCostData !== 'undefined' && usageCostData && typeof costMoney === 'function'
+        ? '官方价 · 闲时已折 ' + costMoney(usageCostData.totals.saved)
+        : '未启用费用换算') +
     usKpi(cacheRateText(chTok, cmTok), '平均缓存命中率', 'c-accent',
       (chTok + cmTok) ? '命中 ' + fmtTok(chTok) + ' · 未命中 ' + fmtTok(cmTok) : '无缓存观测样本') +
     usKpi(fmtTok(pt), 'prompt（输入）', 'c-soft', '占比 ' + usPct(pt, total)) +
@@ -4649,7 +4681,9 @@ function renderUsage(d) {
   renderCreditDim();
   renderUsageChart(usageData.series || []);
   renderUsageSpeedChart(usageData.series || []);
-  renderUsageHours(usageData.series || []);
+  // 按小时表同时要费用列：与卡片/图表同一窗口的费用换算结果（切片测试里取不到，
+  // 用 typeof 兜底成 null —— 那一列就显示「—」）。
+  renderUsageHours(usageData.series || [], typeof usageCostData !== 'undefined' ? usageCostData : null);
 }
 
 // 维度切换 / 排序控件。
@@ -4691,9 +4725,16 @@ if ($('usSort')) $('usSort').onchange = () => {
    一小时一行、day 点一行代表当天聚合），最新时段排在最上面。此前这张表只有静态
    表头、没有任何渲染代码，用户永远看到一张空表。token/积分 = 合计 Token ÷ 该时段
    实测扣除积分（兑换率），没有积分样本的时段留 —，不拿 0 顶替。 */
-function renderUsageHours(series) {
+function renderUsageHours(series, cost) {
   const body = $('usHourBody');
   if (!body) return;
+  // 费用按「小时起点毫秒」对齐：cost 的 series 是本地小时标签（"2026-12-07T15:00"），
+  // usage 的 t 是截到小时的本地时间。两边都过 Date 解析再取整点键，避免字符串格式差异。
+  const costByHour = new Map();
+  ((cost && cost.series) || []).forEach(c => {
+    const ms = new Date(c.t).getTime();
+    if (!isNaN(ms)) costByHour.set(Math.floor(ms / 3600000), c);
+  });
   const rows = [];
   for (const p of (series || [])) {
     if (parsePointTime(p) !== null) rows.push(p);
@@ -4704,6 +4745,10 @@ function renderUsageHours(series) {
   body.innerHTML = rows.map(p => {
     const tt = Number(p.total_tokens || 0);
     const cr = Number(p.credits || 0);
+    // 日桶（90 天前折叠）按日对齐取费用；小时桶按整点对齐。
+    const hrKey = Math.floor(parsePointTime(p) / 3600000);
+    const c = costByHour.get(hrKey);
+    const costCell = c ? costMoney(c.actual) : '—';
     return '<tr>' +
       '<td class="mark" aria-hidden="true"></td>' +
       '<td>' + esc(usHourLabel(p)) + '</td>' +
@@ -4712,9 +4757,10 @@ function renderUsageHours(series) {
       '<td class="num">' + fmtTok(p.completion_tokens) + '</td>' +
       '<td class="num">' + fmtTok(p.total_tokens) + '</td>' +
       '<td class="num">' + (cr ? fmtCredit(p.credits) : '—') + '</td>' +
+      '<td class="num">' + costCell + '</td>' +
       '<td class="num">' + (cr > 0 && tt > 0 ? fmtTok(tt / cr) : '—') + '</td>' +
       '</tr>';
-  }).join('') || '<tr><td colspan="8" class="empty">暂无数据</td></tr>';
+  }).join('') || '<tr><td colspan="9" class="empty">暂无数据</td></tr>';
 }
 
 /* usHourLabel 时段列的完整标签：小时桶「MM-DD HH:00」（跨天窗口下只有 HH:00 分不清
@@ -5115,11 +5161,18 @@ async function loadUsage() {
     // 备注取自 overview 快照；深链直接进用量页时先补一次，否则备注列全空。
     if (!overviewData) { try { await loadOverview(true); } catch (e) { /* 备注缺失不影响用量数字 */ } }
     await warmUsageModelRates();
-    const d = await api('usage?' + q.toString());
+    // usage 与 cost 同一窗口并行取：费用是按窗口重算的派生量，串行等于把延迟翻倍。
+    // cost 失败（未启用换算 / 501）不影响用量本体，只是费用列显示「—」。
+    const [d, cost] = await Promise.all([
+      api('usage?' + q.toString()),
+      api('cost?' + q.toString()).catch(() => null),
+    ]);
+    usageCostData = cost;
     renderUsage(d);
   } catch (e) {
     // 失败时三块都要清干净：只改图表会留下上一次窗口的数字，看起来像"刷新成功"。
     usageData = null;
+    usageCostData = null;
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
     $('usChartNote').textContent = '—';
     $('usStats').innerHTML = '';
@@ -5133,7 +5186,7 @@ async function loadUsage() {
     $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, null);
     $('usDimBody').innerHTML = '<tr><td colspan="11" class="empty">读取用量失败</td></tr>';
     $('usCreditBody').innerHTML = '<tr><td colspan="7" class="empty">读取用量失败</td></tr>';
-    $('usHourBody').innerHTML = '<tr><td colspan="8" class="empty">读取用量失败</td></tr>';
+    $('usHourBody').innerHTML = '<tr><td colspan="9" class="empty">读取用量失败</td></tr>';
   }
 }
 
@@ -7443,7 +7496,7 @@ async function loadEvents() {
     rawEventsData = [];
     eventRows = [];
     if ($('eventBadge')) $('eventBadge').textContent = '读取失败';
-    if (tb) setHTML(tb, '<tr><td colspan="13" style="text-align:center;padding:20px;color:var(--err);">' +
+    if (tb) setHTML(tb, '<tr><td colspan="14" style="text-align:center;padding:20px;color:var(--err);">' +
       (err.status === 501 ? '请求归档未开启，事件日志不可用' : '读取失败: ' + esc(err.message || String(err))) + '</td></tr>');
   }
 }
@@ -7503,7 +7556,7 @@ function renderEventTable() {
 
   eventRows = filtered;
   if (!filtered.length) {
-    setHTML(tb, '<tr><td colspan="13" style="text-align:center;padding:30px;color:var(--ink-3);">没有符合筛选条件的请求事件</td></tr>');
+    setHTML(tb, '<tr><td colspan="14" style="text-align:center;padding:30px;color:var(--ink-3);">没有符合筛选条件的请求事件</td></tr>');
     return;
   }
   const html = filtered.map((e, i) => {
@@ -7562,6 +7615,14 @@ function renderEventTable() {
         creditTag = '<span class="tok-credit" title="实测积分">' + esc(cStr) + ' 积分</span>';
       }
     }
+    // 扣费列：按官方价折算的钱（与积分严格分列）。cost_known=false 的老归档行
+    // 显示「—」而不是「¥0.00」——「没算过」和「算出来是 0」不是一回事。
+    const money = v => typeof costMoney === 'function' ? costMoney(v) : '¥' + (Number(v) || 0).toFixed(2);
+    const costCell = e && e.cost_known
+      ? '<div class="metric-main">' + money(e.cost_est) + '</div>' +
+        '<div class="metric-sub">' + (e.cost_peak ? '高峰' : '闲时') +
+        (e.cost_model ? ' · ' + esc(e.cost_model) : '') + '</div>'
+      : '<div class="metric-main hint">—</div>';
 
     const cHit = e.cache_hit_tokens || 0;
     const cMiss = e.cache_miss_tokens || 0;
@@ -7583,6 +7644,7 @@ function renderEventTable() {
       '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
       '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
+      '<td class="cost-cell">' + costCell + '</td>' +
       '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
       '<td><code class="ip-mono">' + esc(ip) + '</code></td>' +
       '<td><div class="ua-cell" title="' + esc(ua) + '">' + esc(ua) + '</div></td>' +
@@ -10084,6 +10146,70 @@ async function releaseRestriction() {
 if ($('btnRestrictRelease')) $('btnRestrictRelease').onclick = releaseRestriction;
 if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
 if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
+
+/* ── 费用换算（官方价 × Token 分量 × 时段）───────────────────────────
+   三个口径并排：日常价（全按高峰价）、闲时价（全按半价）、实际（按时段结算）。
+   数据全部来自 /panel/api/cost（小时桶聚合），本块只管渲染与时间筛选。
+   与「当前可用积分」严格分列：积分是上游实扣口径，这里是按官方价折算的钱。 */
+function costMoney(v) {
+  const n = Number(v) || 0;
+  // 单条请求的费用常在 0.001 量级：两位小数会把它们全显示成 ¥0.00，看起来像「没算钱」。
+  // 不足 1 分时给 4 位小数，合计仍是两位（合计不会小到需要 4 位）。
+  if (Math.abs(n) > 0 && Math.abs(n) < 0.01) {
+    return '¥' + n.toFixed(4);
+  }
+  return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function loadCost() {
+  const box = $('costNums');
+  if (!box) return;
+  const q = typeof trangeQuery === 'function' ? trangeQuery('costRange', true) : new URLSearchParams();
+  try {
+    renderCost(await api('cost?' + q.toString()));
+  } catch (err) {
+    setHTML(box, '');
+    if ($('costBody')) setHTML($('costBody'), '<tr><td colspan="9" class="empty">没有读到费用数据</td></tr>');
+  }
+}
+
+/* renderCost 渲染费用卡：四个数（日常/闲时/实际/省下）+ 上游实扣积分 + 模型明细表。 */
+function renderCost(d) {
+  d = d || {};
+  const t = d.totals || {};
+  const tile = (cls, value, label) =>
+    '<div class="cost-num ' + cls + '"><span class="k">' + esc(label) + '</span>' +
+    '<span class="v">' + value + '</span></div>';
+  const savedPct = Number(t.daily) > 0 ? (Number(t.saved) / Number(t.daily) * 100).toFixed(1) + '%' : '—';
+  setHTML($('costNums'),
+    tile('daily', costMoney(t.daily), '日常价 · 全按高峰') +
+    tile('offpeak', costMoney(t.offpeak), '闲时价 · 全按半价') +
+    tile('actual', costMoney(t.actual), '实际 · 按时段结算') +
+    tile('saved', costMoney(t.saved) + '<small>(' + savedPct + ')</small>', '闲时省下') +
+    tile('credits', fmtNum(t.credits) + '<small>积分</small>', '上游实扣积分'));
+
+  const rows = d.by_model || [];
+  const body = $('costBody');
+  if (!body) return;
+  if (!rows.length) {
+    setHTML(body, '<tr><td colspan="9" class="empty">这段时间没有已计价的用量</td></tr>');
+    return;
+  }
+  setHTML(body, rows.map(m => '<tr>' +
+    '<td>' + esc(m.model) + '</td>' +
+    '<td class="hint">' + esc(m.official || '—') + '</td>' +
+    '<td class="num">' + fmtNum(m.requests) + '</td>' +
+    '<td class="num">' + esc(formatEventNum(m.hit_tokens)) + '</td>' +
+    '<td class="num">' + esc(formatEventNum(m.miss_tokens)) + '</td>' +
+    '<td class="num">' + esc(formatEventNum(m.out_tokens)) + '</td>' +
+    '<td class="num">' + costMoney(m.daily) + '</td>' +
+    '<td class="num">' + costMoney(m.offpeak) + '</td>' +
+    '<td class="num"><b>' + costMoney(m.actual) + '</b></td>' +
+    '</tr>').join(''));
+}
+
+if ($('costRange')) trangeBind('costRange', loadCost);
+if ($('btnCostRefresh')) $('btnCostRefresh').onclick = loadCost;
 
 /* ── 客户端接入 ───────────────────────────────────────────────────── */
 /* 只向服务端要「路径 + 片段」，不写盘：面板可能在容器里，碰不到客户端机器。

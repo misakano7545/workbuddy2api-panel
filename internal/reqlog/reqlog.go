@@ -104,8 +104,20 @@ type Event struct {
 	HasCredit          bool    `json:"credit_known"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92 同步）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
-	CacheHitTokens  int64  `json:"cache_hit_tokens,omitempty"`
-	CacheMissTokens int64  `json:"cache_miss_tokens,omitempty"`
+	CacheHitTokens  int64 `json:"cache_hit_tokens,omitempty"`
+	CacheMissTokens int64 `json:"cache_miss_tokens,omitempty"`
+	// 费用换算（元）：token 分量 × 官方价 × 该请求所在时段折扣。与 Credit 严格
+	// 分列——Credit 是上游实扣积分，CostEst 是按官方价折算的钱，两者不可互推。
+	// 写在事件里而不是读时算：官方调价后历史账必须保持当时口径。
+	CostHit   float64 `json:"cost_hit,omitempty"`
+	CostMiss  float64 `json:"cost_miss,omitempty"`
+	CostOut   float64 `json:"cost_out,omitempty"`
+	CostEst   float64 `json:"cost_est,omitempty"`
+	CostPeak  bool    `json:"cost_peak,omitempty"`
+	CostModel string  `json:"cost_model,omitempty"`
+	// CostKnown 显式标记「算过没有」（与 credit_known 同风格，刻意不带 omitempty：
+	// 旧归档行没有这个键 = 不知道，新行恒有）。false 时前端显示「—」而不是「¥0.00」。
+	CostKnown       bool   `json:"cost_known"`
 	ClientIP        string `json:"client_ip,omitempty"`
 	UserAgent       string `json:"user_agent,omitempty"`
 	Mode            string `json:"mode,omitempty"`

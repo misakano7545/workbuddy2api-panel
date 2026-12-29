@@ -33,6 +33,7 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pricing"
 	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/quotascan"
 	"github.com/misakano7545/workbuddy2api-panel/internal/ratelimit"
@@ -102,6 +103,8 @@ type Config struct {
 
 	// Usage 逐请求用量记录器（nil = 用量接口返回 501）。
 	Usage *usage.Recorder
+	// Pricing 官方价目表（nil = 费用换算接口返回 501）。
+	Pricing *pricing.Table
 	// RequestLog 请求指标与归档（nil = 对应接口返回 501）。
 	RequestLog *reqlog.Recorder
 	// CreditHistory 积分变动账本（nil = 积分历史接口返回 501）。只读展示：
@@ -417,6 +420,8 @@ func (p *Panel) routes() {
 	// 有人先动一下，这里不需要。
 	p.mux.HandleFunc("GET /panel/api/tasks/live", p.tasksLive)
 	p.mux.HandleFunc("GET /panel/api/usage", p.usage)
+	// 费用换算（官方价 × 时段）。
+	p.mux.HandleFunc("GET /panel/api/cost", p.cost)
 	p.mux.HandleFunc("POST /panel/api/usage/save", p.usageSave)
 	// 对话级积分归集：一次对话花了多少（只读，扫请求归档，受归档保留期限制）。
 	p.mux.HandleFunc("GET /panel/api/usage/conversations", p.usageConversations)
@@ -1925,7 +1930,58 @@ func (p *Panel) usage(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Upstream != nil {
 		currentRate = p.cfg.Upstream.ModelRate
 	}
-	writeJSON(w, http.StatusOK, p.cfg.Usage.SnapshotWindow(win, nicks, currentRate))
+	snap := p.cfg.Usage.SnapshotWindow(win, nicks, currentRate)
+	// 费用按同一窗口逐桶折算，挂到快照上给前端两张明细表用：
+	//   用量明细（账号 / 模型 / 域）与积分扣除历史（账号 / 域:模型）。
+	// 不塞进 usage 包是为了保持「用量 = 上游观测，费用 = 官方价换算」的边界：
+	// 价目表属于面板侧配置，usage 不该认识它。
+	costs := p.costByDimension(win)
+	writeJSON(w, http.StatusOK, struct {
+		usage.Snapshot
+		CostByAccount    map[string]float64 `json:"cost_by_account"`
+		CostByModel      map[string]float64 `json:"cost_by_model"`
+		CostByRealm      map[string]float64 `json:"cost_by_realm"`
+		CostByRealmModel map[string]float64 `json:"cost_by_realm_model"`
+	}{snap, costs.byAccount, costs.byModel, costs.byRealm, costs.byRealmModel})
+}
+
+// dimCosts 四个维度的费用汇总（元）。键与 /panel/api/usage 的行键一一对应：
+// 账号 = uid、模型 = 裸模型名、域 = realm、域:模型 = credit_by_model 的键。
+type dimCosts struct {
+	byAccount    map[string]float64
+	byModel      map[string]float64
+	byRealm      map[string]float64
+	byRealmModel map[string]float64
+}
+
+// costByDimension 用与 usage 快照同一窗口的原始桶算费用。
+// 未配价的模型整条跳过（不按 0 元摊进合计），口径与费用卡/事件一致。
+func (p *Panel) costByDimension(win usage.Window) dimCosts {
+	out := dimCosts{
+		byAccount:    map[string]float64{},
+		byModel:      map[string]float64{},
+		byRealm:      map[string]float64{},
+		byRealmModel: map[string]float64{},
+	}
+	if p.cfg.Pricing == nil || p.cfg.Usage == nil {
+		return out
+	}
+	ratio := p.cfg.Pricing.Ratio()
+	for _, row := range p.cfg.Usage.Rows(win) {
+		hit, miss, outp, priced, _ := p.cfg.Pricing.CostParts(row.Model, row.CacheHit, row.CacheMis, row.Compl)
+		if !priced {
+			continue
+		}
+		cost := hit + miss + outp
+		if !p.cfg.Pricing.IsPeak(row.Hour) {
+			cost *= ratio
+		}
+		out.byAccount[row.UID] += cost
+		out.byModel[row.Model] += cost
+		out.byRealm[row.Realm] += cost
+		out.byRealmModel[row.Realm+":"+row.Model] += cost
+	}
+	return out
 }
 
 // parseTimeParam 解析时间查询参数：unix 秒（前端默认）或 RFC3339（便于手工调
