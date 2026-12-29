@@ -90,10 +90,17 @@ setTimeout(() => process.exit(134), 300);
 		t.Fatal(err)
 	}
 	fake := helper
+	nodePath := exec.Command("node").Path
 	if runtime.GOOS == "windows" {
 		fake = filepath.Join(work, "fake-node.cmd")
-		bat := "@echo off\r\n\"" + exec.Command("node").Path + "\" \"" + helper + "\"\r\n"
+		bat := "@echo off\r\n\"" + nodePath + "\" \"" + helper + "\"\r\n"
 		if err := os.WriteFile(fake, []byte(bat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fake = filepath.Join(work, "fake-node.sh")
+		sh := "#!/bin/sh\nexec \"" + nodePath + "\" \"" + helper + "\"\n"
+		if err := os.WriteFile(fake, []byte(sh), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
