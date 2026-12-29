@@ -618,6 +618,9 @@ type requestTrace struct {
 	// context 本轮会话上下文（见 archiveContext），由 logging.request_archive_context
 	// 决定是否填充；关掉时保持 nil，事件里不出现该字段。
 	context json.RawMessage
+	// keyID 本次请求命中的下游密钥 id（空 = 主密钥/未启用多 key）。进入 handler 时
+	// 由 ServeHTTP 一次解析后带进来，事件归档靠它回答「这条流量是谁的 key 打的」。
+	keyID string
 }
 
 // captureClientInfo 采集调用来源（客户端 IP + 截断后的 UA）。开关关闭时保持空串：
@@ -802,6 +805,7 @@ func (t *requestTrace) event(status int) reqlog.Event {
 	}
 	e.ClientIP = t.clientIP
 	e.UserAgent = t.userAgent
+	e.KeyID = t.keyID
 	e.Context = t.context
 	e.ExecutorType = deriveExecutorType(t.userAgent)
 	if e.Outcome == "" {

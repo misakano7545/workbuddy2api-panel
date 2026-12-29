@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/misakano7545/workbuddy2api-panel/internal/apikey"
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/balance"
 	"github.com/misakano7545/workbuddy2api-panel/internal/credithist"
@@ -102,6 +103,9 @@ type Config struct {
 
 	// Usage 逐请求用量记录器（nil = 用量接口返回 501）。
 	Usage *usage.Recorder
+	// APIKeys 下游客户端密钥存储（nil = 密钥页与接口返回 501）。主密钥（APIKey）
+	// 不在此表内：它是管理员口径，面板与网关都靠它，不参与配额与限流。
+	APIKeys *apikey.Store
 	// RequestLog 请求指标与归档（nil = 对应接口返回 501）。
 	RequestLog *reqlog.Recorder
 	// CreditHistory 积分变动账本（nil = 积分历史接口返回 501）。只读展示：
@@ -417,6 +421,16 @@ func (p *Panel) routes() {
 	// 有人先动一下，这里不需要。
 	p.mux.HandleFunc("GET /panel/api/tasks/live", p.tasksLive)
 	p.mux.HandleFunc("GET /panel/api/usage", p.usage)
+	// 下游 API 密钥管理。
+	p.mux.HandleFunc("GET /panel/api/apikeys", p.apiKeys)
+	p.mux.HandleFunc("GET /panel/api/apikeys/usage", p.apiKeyUsageAll)
+	p.mux.HandleFunc("POST /panel/api/apikeys/create", p.apiKeyCreate)
+	p.mux.HandleFunc("POST /panel/api/apikeys/{id}/update", p.apiKeyUpdate)
+	p.mux.HandleFunc("POST /panel/api/apikeys/{id}/disable", p.apiKeyStatus(apikey.StatusDisabled))
+	p.mux.HandleFunc("POST /panel/api/apikeys/{id}/enable", p.apiKeyStatus(apikey.StatusActive))
+	p.mux.HandleFunc("POST /panel/api/apikeys/{id}/delete", p.apiKeyDelete)
+	p.mux.HandleFunc("POST /panel/api/apikeys/{id}/rotate", p.apiKeyRotate)
+	p.mux.HandleFunc("POST /panel/api/apikeys/{id}/reset_usage", p.apiKeyReset)
 	p.mux.HandleFunc("POST /panel/api/usage/save", p.usageSave)
 	// 对话级积分归集：一次对话花了多少（只读，扫请求归档，受归档保留期限制）。
 	p.mux.HandleFunc("GET /panel/api/usage/conversations", p.usageConversations)
@@ -904,6 +918,7 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 		Model:     q.Get("model"),
 		ClientIP:  q.Get("client_ip"),
 		UserAgent: q.Get("user_agent"),
+		KeyID:     q.Get("key"),
 		From:      parseTimeParam(q.Get("from")),
 		To:        parseTimeParam(q.Get("to")),
 	})

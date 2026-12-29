@@ -254,5 +254,10 @@
     "_comment": "上游目录改版监控：定期对 /v1/models 结果取指纹，模型新增/下线或能力字段变动时经 alerting.webhook_url 通知。默认关闭——只在想第一时间知道上游改了目录时开。",
     "enabled": false,
     "interval_seconds": 3600
+  },
+  "api_keys": {
+    "_comment": "下游客户端密钥（发给别人用的 key）。默认关闭；启用时仍需为管理主密钥 api_key 设置强随机值，多 key 模式不是对外裸奔的替代品。主密钥不受本段影响，始终是无配额、无限流的管理员口径。",
+    "enabled": false,
+    "file": ""
   }
 }
