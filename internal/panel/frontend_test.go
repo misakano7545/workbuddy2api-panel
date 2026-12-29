@@ -590,11 +590,10 @@ process.stdout.write(JSON.stringify({ csv: ctx.reqCsvText(rows).replace(/\uFEFF/
 	if err != nil {
 		t.Fatalf("request csv export node test failed: %v\n%s", err, out)
 	}
-	// 下游密钥归属：CSV 增加 api_key 列（没有 key_id 的归档行归主密钥 master）。
-	want := "<BOM>time_local,result,model,account,client_ip,user_agent,duration_ms,total_tokens,credit,api_key,request_id\r\n" +
-		"2026-09-28 14:05:06,200 成功,glm-5.3,账号(uid8),203.0.113.7,\"claude-cli/2.1.231 (external, cli)\",1250,2300,0.12,master,req-1\r\n" +
-		",,,\"'=SUM(A1)\",,\"a,\"\"b\"\"\nline\",0,15,,master,\r\n" +
-		"2026-09-28 14:05:06,499 中断,global:glm-5.3->glm-5.3-sg,\"'+8613800000000\",\"'\t=cmd\",\"'@evil\",15000,0,0,master,\"'-1\"\r\n"
+	want := "<BOM>time_local,result,model,account,client_ip,user_agent,duration_ms,total_tokens,credit,request_id\r\n" +
+		"2026-09-28 14:05:06,200 成功,glm-5.3,账号(uid8),203.0.113.7,\"claude-cli/2.1.231 (external, cli)\",1250,2300,0.12,req-1\r\n" +
+		",,,\"'=SUM(A1)\",,\"a,\"\"b\"\"\nline\",0,15,,\r\n" +
+		"2026-09-28 14:05:06,499 中断,global:glm-5.3->glm-5.3-sg,\"'+8613800000000\",\"'\t=cmd\",\"'@evil\",15000,0,0,\"'-1\"\r\n"
 	if got := `{"csv":` + strconv.Quote(want) + `}`; strings.TrimSpace(string(out)) != got {
 		t.Fatalf("request csv=%s want %s", out, got)
 	}

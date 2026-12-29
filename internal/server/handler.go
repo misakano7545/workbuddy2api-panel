@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/misakano7545/workbuddy2api-panel/internal/apikey"
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/httpauth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
@@ -179,10 +178,6 @@ type Config struct {
 	// RestrictionHold 11140 风控连坐的全池暂停时长（upstream.restriction_hold_seconds，
 	// 默认 1800s；0 = 只保留「命中即停手」）。见 restrict.go。启动时读取。
 	RestrictionHold time.Duration
-
-	// APIKeys 下游客户端密钥存储（internal/apikey）；nil = 只认主密钥（老行为）。
-	// 主密钥始终是「管理员/无配额」口径，不进本存储、不受配额与限流约束。
-	APIKeys *apikey.Store
 }
 
 // loadLive 返回当前运行期快照；Live 为 nil 时用静态字段合成。
@@ -556,12 +551,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusForbidden, "ip_blocked", "client IP is blocked by gateway policy")
 		return
 	}
-	// 请求身份一次解析（主密钥 / 下游密钥 / 鉴权失败），随后全程复用：
-	// 请求事件要靠它标记「这条流量是谁的」，鉴权闸门要靠它判配额与限流。
-	ident := h.identify(r)
-	r = r.WithContext(context.WithValue(r.Context(), keyIdentKey{}, ident))
 	if h.cfg.RequestLog != nil && r.Method == http.MethodPost && isChatEntry(r.URL.Path) {
-		trace := &requestTrace{id: reqlog.NewRequestID(), start: time.Now(), path: r.URL.Path, keyID: ident.keyID}
+		trace := &requestTrace{id: reqlog.NewRequestID(), start: time.Now(), path: r.URL.Path}
 		if h.loadLive().RecordClientInfo {
 			trace.captureClientInfo(r)
 		}
@@ -574,11 +565,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if status == 0 {
 				status = http.StatusOK
 			}
-			ev := trace.event(status)
-			if h.cfg.APIKeys != nil && ev.KeyID != "" {
-				h.cfg.APIKeys.Record(ev.KeyID, ev.Credit, ev.TotalTokens)
-			}
-			h.cfg.RequestLog.Record(ev)
+			h.cfg.RequestLog.Record(trace.event(status))
 		}()
 		h.mux.ServeHTTP(obs, r)
 		return
@@ -588,104 +575,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// 主密钥优先：这是管理员/运维口径，也覆盖「服务端没配 api_key = 不鉴权」的老语义
-		// （VerifyBearer 对空 key 恒真）。它不受配额与限流约束，否则运维改不了配置。
-		if httpauth.VerifyBearer(r, h.loadLive().APIKey) {
-			next(w, r)
+		if !httpauth.VerifyBearer(r, h.loadLive().APIKey) {
+			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
 			return
 		}
-		if h.downstreamKeyAllowed(w, r, false) {
-			next(w, r)
-		}
+		next(w, r)
 	}
-}
-
-// downstreamKeyAllowed 放行从上下文识别到的下游密钥并检查配额/限流。
-// 主密钥已由调用方先放行；这里只处理下游密钥（含 x-api-key 路由提升后需重新识别的请求）。
-func (h *Handler) downstreamKeyAllowed(w http.ResponseWriter, r *http.Request, anthropic bool) bool {
-	ident, _ := r.Context().Value(keyIdentKey{}).(keyIdent)
-	if ident.key == nil {
-		// identify 在 ServeHTTP 入口只读 Authorization；Anthropic 路由此后才把
-		// x-api-key 提升到标准头，因此按提升后的头重新识别一次。请求 trace 的
-		// keyID 一并补上，用量/归属才不会丢。
-		ident = h.identify(r)
-		if ident.keyID != "" {
-			if tr, ok := r.Context().Value(requestTraceKey{}).(*requestTrace); ok {
-				tr.keyID = ident.keyID
-			}
-		}
-	}
-	fail := func(status int, code, typ, msg string) {
-		if anthropic {
-			writeAnthropicError(w, status, typ, msg)
-			return
-		}
-		writeOpenAIError(w, status, code, msg)
-	}
-	// 鉴权失败的原因来自 identify（不存在 / 已停用 / 已过期），直接回 401 并带上
-	// 可行动的原因——只说「invalid api key」会让运维分不清「key 写错」和「被停了」。
-	if ident.err != nil {
-		fail(http.StatusUnauthorized, "invalid_api_key", "authentication_error", ident.err.Error())
-		return false
-	}
-	if ident.key == nil {
-		// 既不是主密钥、也没命中下游密钥表（含未启用多密钥的部署）。
-		fail(http.StatusUnauthorized, "invalid_api_key", "authentication_error", "missing or invalid API key")
-		return false
-	}
-	// 下游密钥：配额与每分钟上限。主密钥（ident.key == nil）两条都不查：
-	// 管理用途的 key 被配额卡住就再也进不了面板改配置了。
-	if h.cfg.APIKeys != nil {
-		if h.cfg.APIKeys.QuotaExceeded(ident.key.ID) {
-			fail(http.StatusPaymentRequired, "insufficient_quota", "insufficient_quota", "api key quota exhausted")
-			return false
-		}
-		if !h.cfg.APIKeys.AllowRPM(ident.key.ID) {
-			w.Header().Set("Retry-After", "60")
-			fail(http.StatusTooManyRequests, "rate_limit_exceeded", "rate_limit_error", "api key rate limit exceeded")
-			return false
-		}
-	}
-	return true
-}
-
-// keyIdentKey 请求身份的 context 键（见 identify）。
-type keyIdentKey struct{}
-
-// keyIdent 一次请求的鉴权结论。
-type keyIdent struct {
-	keyID string      // 下游密钥 id；空 = 主密钥或未启用鉴权
-	key   *apikey.Key // 非 nil = 命中的下游密钥（配额/限流要用）
-	err   error       // 非 nil = 鉴权失败原因
-}
-
-// identify 查下游密钥表，给请求事件标身份（key_id）。
-//
-// 只做归属、不做放行判定：放行仍由各路由的 withAuth 决定（主密钥 + 这里查到的
-// key 两条来源），这样 /healthz、/panel/ 这类豁免路径不会被无关的 key 问题牵连
-// ——面板是唯一的在线恢复入口。
-func (h *Handler) identify(r *http.Request) keyIdent {
-	if h.cfg.APIKeys == nil {
-		return keyIdent{}
-	}
-	k, err := h.cfg.APIKeys.Authenticate(bearerToken(r))
-	if err != nil {
-		return keyIdent{err: err}
-	}
-	if k == nil {
-		return keyIdent{err: apikey.ErrNotFound}
-	}
-	return keyIdent{keyID: k.ID, key: k}
-}
-
-// bearerToken 取 Authorization: Bearer 的令牌原文（httpauth 只做比较，不导出解析）。
-func bearerToken(r *http.Request) string {
-	const prefix = "Bearer "
-	h := r.Header.Get("Authorization")
-	if !strings.HasPrefix(h, prefix) {
-		return ""
-	}
-	return h[len(prefix):]
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {

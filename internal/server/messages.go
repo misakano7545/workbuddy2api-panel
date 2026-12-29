@@ -28,7 +28,8 @@ func (h *Handler) withAnthropicAuth(next http.HandlerFunc) http.HandlerFunc {
 				r.Header.Set("Authorization", "Bearer "+k)
 			}
 		}
-		if !httpauth.VerifyBearer(r, h.loadLive().APIKey) && !h.downstreamKeyAllowed(w, r, true) {
+		if !httpauth.VerifyBearer(r, h.loadLive().APIKey) {
+			writeAnthropicError(w, http.StatusUnauthorized, "authentication_error", "missing or invalid API key")
 			return
 		}
 		next(w, r)
@@ -54,9 +55,12 @@ func (h *Handler) withDualAuth(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if !httpauth.VerifyBearer(r, h.loadLive().APIKey) {
-			if !h.downstreamKeyAllowed(w, r, r.Header.Get("x-api-key") != "" || r.Header.Get("anthropic-version") != "") {
+			if r.Header.Get("x-api-key") != "" || r.Header.Get("anthropic-version") != "" {
+				writeAnthropicError(w, http.StatusUnauthorized, "authentication_error", "missing or invalid API key")
 				return
 			}
+			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
+			return
 		}
 		next(w, r)
 	}

@@ -1263,12 +1263,8 @@ func TestFillMissingConfigKeys(t *testing.T) {
 			t.Errorf("补写列表应含 %s，实际 %v", want, added)
 		}
 	}
-	// 精确比对而非子串：api_keys（下游多密钥）区块名里含着 api_key，
-	// 用 strings.Contains 会把合法的 api_keys.* 补写误判成「补了 api_key」。
-	for _, k := range added {
-		if k == "api_key" {
-			t.Errorf("api_key 不该被补（空串只会让人以为配过）：%v", added)
-		}
+	if strings.Contains(joined, "api_key") {
+		t.Errorf("api_key 不该被补（空串只会让人以为配过）：%v", added)
 	}
 
 	raw, err := os.ReadFile(path)
@@ -1361,17 +1357,5 @@ func TestPanelPathNormalize(t *testing.T) {
 		if _, err := ParseConfig([]byte(`{"panel":{"path":"` + bad + `"}}`)); err == nil {
 			t.Fatalf("panel.path %q 应被拒绝", bad)
 		}
-	}
-}
-
-// TestDownstreamAPIKeysDisabledByDefault 下游多密钥必须显式开启：升级不改变
-// 既有鉴权行为，也不自动生成 api-keys.json。
-func TestDownstreamAPIKeysDisabledByDefault(t *testing.T) {
-	c := Default()
-	if c.APIKeys.Enabled {
-		t.Fatal("api_keys.enabled 默认必须为 false")
-	}
-	if c.APIKeys.File != "" {
-		t.Fatalf("api_keys.file 缺省应为空，实际 %q", c.APIKeys.File)
 	}
 }

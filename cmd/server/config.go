@@ -864,16 +864,6 @@ type Config struct {
 	ShutdownTimeoutDur time.Duration `json:"-"`
 	// ReloadIntervalDur 解析后的账号目录轮询间隔（issue #199）；0 = 关闭轮询。
 	ReloadIntervalDur time.Duration `json:"-"`
-
-	// APIKeys 下游客户端密钥（见 internal/apikey）。主密钥 api_key 不受本段影响：
-	// 它始终是「管理员 / 无配额」口径，面板与运维脚本都靠它。
-	APIKeys struct {
-		// Enabled 启用下游多密钥鉴权。默认 false：升级不改变既有鉴权行为，
-		// 也不生成密钥文件；需要时显式打开。
-		Enabled bool `json:"enabled"`
-		// File 密钥文件路径；空 = 与 state_file 同目录的 api-keys.json。
-		File string `json:"file"`
-	} `json:"api_keys"`
 }
 
 const legacyDefaultAuthDir = "./auths"
