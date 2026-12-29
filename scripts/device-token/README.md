@@ -117,6 +117,10 @@ node scripts/device-token/generate-macos-inspector.cjs \
 再推送到 `/panel/api/accounts/<uid>/device_token`；网关在另一台 Linux 机器时直接用
 `--push` 即可。令牌不落盘、不入日志；不要把 9229 暴露到公网，不要提交令牌原文。
 
+注意：`SIGUSR1` 打开的调试端口在脚本退出后**不会自动关闭**（Node 无法从外部撤销），
+9229 在官方客户端重启前一直开着——它只监听回环，但本机任意进程都能借它执行官方客户端
+主进程里的代码（主进程持有账号令牌）。取完令牌建议尽快重启官方 WorkBuddy 关掉端口。
+
 #### Docker / NAS（外部供给器写文件时）
 
 挂载**目录**而不是单文件（宿主机 `mv` 原子替换会让单文件 bind mount 脱钩）：
