@@ -59,6 +59,17 @@ func siteOrDefault(id string) loginSite { return siteResolver(id) }
 // 走 siteResolver 而非直接查表，使单测能把两站点都指到 httptest 服务器。
 func siteForRealm(realm string) loginSite { return siteResolver(loginsite.ForRealm(realm).ID) }
 
+// loginSite 登录链路实际使用的站点身份：upstream.client_platform=linux 时国内站换成
+// Linux 包的版本段（#462：授权页 version 与设备码 UA 必须与运行期同一个身份）。
+// 之后 poll 按 sess.site 重解析也走这里，避免 auth/state 与 token/account 两个身份。
+func (p *Panel) loginSite(id string) loginSite {
+	s := siteResolver(id)
+	if p.cfg.Upstream != nil && p.cfg.Upstream.ClientPlatform == "linux" {
+		return s.AsLinuxClient()
+	}
+	return s
+}
+
 // loginEndpointsFor 按站点返回设备授权三端点（auth/state、token、account）+ Origin。
 func loginEndpointsFor(s loginSite) (state, token, account, origin string) { return s.Endpoints() }
 
@@ -430,7 +441,7 @@ func bindLoginProxy(m *proxypool.Manager, uid, proxyID string, auto bool, region
 // 兼容老前端 {"realm":"global"} → 旧桌面端 workbuddy.ai（零回归）。
 // state 会话记站点，poll 用同一站点取 token/落盘。
 func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
-	site := siteOrDefault("")
+	site := p.loginSite("")
 	proxyChoice := ""
 	if r.Body != nil {
 		var reqBody struct {
@@ -442,9 +453,9 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			proxyChoice = reqBody.Proxy
 			if reqBody.Site != "" {
 				// site 显式优先（官方国际站走 site=intl）。
-				site = siteOrDefault(strings.ToLower(strings.TrimSpace(reqBody.Site)))
+				site = p.loginSite(strings.ToLower(strings.TrimSpace(reqBody.Site)))
 			} else {
-				site = siteForRealm(reqBody.Realm)
+				site = p.loginSite(loginsite.ForRealm(reqBody.Realm).ID)
 			}
 		}
 	}
@@ -542,7 +553,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		}
 		p.loginMu.Unlock()
 	}()
-	pollSite := siteOrDefault(sess.site)
+	pollSite := p.loginSite(sess.site)
 	_, epToken, epAcct, _ := loginEndpointsFor(pollSite)
 	// 与 loginStart 同一条出口：auth/state 在 A 出口签发、token/account 从 B 出口取，
 	// 在上游看来是两次无关的访问（同一 state 换了来源 IP）。

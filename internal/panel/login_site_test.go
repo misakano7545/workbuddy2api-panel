@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/loginsite"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 // withTestSite 把站点解析临时指向 httptest 服务器（避免单测打真实上游），
@@ -37,6 +38,31 @@ func withTestSite(t *testing.T, base string, id string) {
 		return site
 	}
 	t.Cleanup(func() { siteResolver = orig })
+}
+
+// TestLoginSiteFollowsClientPlatform 覆盖 #462 的不一致：client_platform=linux 时
+// 登录链路的授权页 version 与设备码 UA 必须跟运行期同一个版本身份（5.11.8 /
+// CLI 2.176.0），国际版没有 Linux 包保持原样。
+func TestLoginSiteFollowsClientPlatform(t *testing.T) {
+	linux := New(Config{Upstream: &upstream.Client{ClientPlatform: "linux"}})
+	if s := linux.loginSite(loginsite.SiteCN); s.Version != loginsite.ClientVersionLinuxCN ||
+		s.UserAgent != "WorkBuddy/5.11.8 WorkBuddy/5.11.8 CLI/2.176.0" {
+		t.Errorf("linux 下 CN 站点 = {%q %q}，want 5.11.8 / CLI 2.176.0", s.Version, s.UserAgent)
+	}
+	if s := linux.loginSite(loginsite.SiteIntl); s.Version != loginsite.ClientVersionWorkBuddyGL {
+		t.Errorf("linux 下国际版 version=%q，want 保持 %q（无 Linux 包）", s.Version, loginsite.ClientVersionWorkBuddyGL)
+	}
+	// 缺省（非 linux）必须零变化，否则所有 Windows 部署的登录身份都被改。
+	plain := New(Config{})
+	if s := plain.loginSite(loginsite.SiteCN); s.Version != loginsite.ClientVersionWorkBuddyCN {
+		t.Errorf("缺省 CN version=%q，want %q", s.Version, loginsite.ClientVersionWorkBuddyCN)
+	}
+	// 授权链接最终参数：version 跟站点身份走。
+	u := loginsite.DecorateAuthURL("https://www.codebuddy.cn/login?platform=workbuddy&state=x",
+		linux.loginSite(loginsite.SiteCN), "", "")
+	if !strings.Contains(u, "version=5.11.8") {
+		t.Errorf("linux 授权链接 = %q，want version=5.11.8", u)
+	}
 }
 
 // TestLoginStartRecordsSiteAndDecoratesURL 覆盖 login/start：返回的授权链接补

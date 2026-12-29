@@ -54,6 +54,12 @@ const (
 	ClientVersionWorkBuddyGL  = "5.13.4"
 	ClientVersionBuiltinCLICN = "2.185.0"
 	ClientVersionBuiltinCLIGL = "2.185.0"
+	// 官方 Linux 桌面包 5.11.8（内置 CLI 2.176.0）。运行期同一组数字在
+	// internal/upstream/headers.go 的 defaultClientVersionLinux：登录链路必须与
+	// 运行期同一个身份，否则授权页 version 停在 5.13.2（issue #462）。
+	// 证据：2026-12-22 真机抓包（cv-superding/WorkBuddy-Switch2api#18）。
+	ClientVersionLinuxCN         = "5.11.8"
+	ClientVersionBuiltinCLILinux = "2.176.0"
 )
 
 // 站点标识（对外 API 取值）。
@@ -167,6 +173,18 @@ func For(id string) Site {
 
 // Default 缺省站点（国内站）。
 func Default() Site { return siteCN }
+
+// AsLinuxClient 返回版本身份换成官方 Linux 桌面包的副本：授权页 version 与设备码
+// UA 都取 5.11.8 / CLI 2.176.0，UA 形态不变（与 GL 版「形态照抓包、版本段照分发包」
+// 同一规则）。国际版没有 Linux 包，原样返回。
+func (s Site) AsLinuxClient() Site {
+	if s.ID != SiteCN {
+		return s
+	}
+	s.Version = ClientVersionLinuxCN
+	s.UserAgent = "WorkBuddy/" + ClientVersionLinuxCN + " WorkBuddy/" + ClientVersionLinuxCN + " CLI/" + ClientVersionBuiltinCLILinux
+	return s
+}
 
 // ForRealm 按 realm 映射站点：global → 旧桌面端 workbuddy.ai（历史行为，保证
 // 只传 realm 的老调用方语义不变），cn → 国内站。
