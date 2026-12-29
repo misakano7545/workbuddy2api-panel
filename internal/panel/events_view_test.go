@@ -14,7 +14,7 @@ import (
 //  1. 读取失败必须说出来。原来 loadEvents 用 .catch(() => ({entries: []})) 把 501
 //     （归档未开启）和网络错误都变成「共 0 条事件」——和「真的没流量」长得一模一样，
 //     外层 try/catch 因此成了死代码。
-//  2. 表头 13 列与行内 13 个 <td> 必须一致，否则整张表错位。
+//  2. 表头 14 列与行内 14 个 <td> 必须一致，否则整张表错位。
 //  3. 「推理强度」列要区分「客户端要的」与「网关补的/改写的」：只显示生效值时，
 //     客户端请求会被网关默认档淹没（issue #43 同源歧义，见 eventEffortPill）。
 //
@@ -195,8 +195,8 @@ run().catch(e => { console.error(e); process.exit(1); });`
 	if got.Rows != 3 {
 		t.Fatalf("应当渲染 3 行，实际 %d", got.Rows)
 	}
-	if got.Cells != 13 {
-		t.Errorf("行内列数应为 13（与表头一致），实际 %v", got.Cells)
+	if got.Cells != 14 {
+		t.Errorf("行内列数应为 14（与表头一致；密钥列是新增），实际 %v", got.Cells)
 	}
 	if got.HasFakeKey || got.HasUpstreamLie {
 		t.Errorf("伪造列回来了：假 key=%v 假上游模型=%v", got.HasFakeKey, got.HasUpstreamLie)
@@ -248,8 +248,8 @@ func TestEventsTableHeaderColumns(t *testing.T) {
 		seg = seg[:j]
 	}
 	n := len(regexp.MustCompile(`<th[ >]`).FindAllString(seg, -1))
-	if n != 13 {
-		t.Errorf("事件表表头应为 13 列，实际 %d", n)
+	if n != 14 {
+		t.Errorf("事件表表头应为 14 列（新增「密钥」列），实际 %d", n)
 	}
 }
 
