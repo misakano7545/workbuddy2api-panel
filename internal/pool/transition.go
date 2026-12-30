@@ -99,6 +99,8 @@ func (p *Pool) resumeLocked(e *entry) {
 func (p *Pool) reviveCoolingLocked(e *entry, credits, total int64) {
 	e.credits = credits
 	e.creditsTotal = total
+	e.creditSnapshotRemain = float64(credits)
+	e.creditSpentSinceRefresh = 0
 	if e.coolKind == CoolHard {
 		e.until = time.Time{}
 		e.coolKind = 0

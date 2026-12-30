@@ -83,6 +83,10 @@ type Config struct {
 
 	// StickyCount 返回粘性会话绑定数；nil 时报告 0。
 	StickyCount func() int
+	// SavingMode 返回省积分模式是否开启；nil 时报告 false。
+	SavingMode func() bool
+	// SavingOccupied 返回省积分模式当前被会话占用的账号数；nil 时报告 0。
+	SavingOccupied func() int
 	// CacheStats 返回模型缓存时间统计快照（internal/cachestat.Tuner.Snapshot）；
 	// nil 时 /panel/api/cache_stats 返回 501。
 	CacheStats func() any
@@ -445,6 +449,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/agent_config", p.agentConfig)
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)
 	p.mux.HandleFunc("POST /panel/api/realm_join", p.setRealmJoin)
+	p.mux.HandleFunc("POST /panel/api/session_saving", p.setSessionSaving)
 	p.mux.HandleFunc("POST /panel/api/model_effort", p.setModelEffort)
 	p.mux.HandleFunc("GET /panel/api/update", p.updateStatus)
 	p.mux.HandleFunc("POST /panel/api/update/check", p.checkUpdate)
@@ -552,6 +557,14 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.StickyCount != nil {
 		sticky = p.cfg.StickyCount()
 	}
+	savingMode := false
+	if p.cfg.SavingMode != nil {
+		savingMode = p.cfg.SavingMode()
+	}
+	savingOccupied := 0
+	if p.cfg.SavingOccupied != nil {
+		savingOccupied = p.cfg.SavingOccupied()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":           p.cfg.Version,
 		"poll_interval_sec": p.cfg.PollIntervalSec,
@@ -569,6 +582,10 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		"auth_required":   p.apiKey() != "",
 		"redis_mode":      p.cfg.RedisMode,
 		"sticky_sessions": sticky,
+		// 省积分模式（前端契约字段名固定）：开关、已占用账号数、池内非禁用账号总数。
+		"saving_mode":     savingMode,
+		"saving_occupied": savingOccupied,
+		"saving_total":    total - disabled,
 		"total":           total,
 		"healthy":         healthy,
 		"cooling":         cooling,

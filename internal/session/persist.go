@@ -89,6 +89,7 @@ func (r *Router) LoadFromFile() int {
 		r.entries[key] = e
 		loaded++
 	}
+	r.rebuildByUIDLocked()
 	r.mu.Unlock()
 	if loaded > 0 || dropped > 0 {
 		log.Printf("[session] 从本地文件恢复 %d 条粘性会话绑定（丢弃过期/无效 %d 条）: %s", loaded, dropped, path)

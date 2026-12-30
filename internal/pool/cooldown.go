@@ -21,6 +21,8 @@ func (p *Pool) SetCredits(uid string, credits, total int64) {
 		e.credits = credits
 		e.creditsRemainder = 0 // 权威余额整写：亚积分余量作废（同 SetCreditsDetailed）
 		e.creditsTotal = total
+		e.creditSnapshotRemain = float64(credits)
+		e.creditSpentSinceRefresh = 0
 		p.dirty.Store(true)
 	}
 }
@@ -134,6 +136,8 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 	e.credits = credits
 	e.creditsRemainder = 0 // 权威余额整写：亚积分余量作废
 	e.creditsTotal = s.Total
+	e.creditSnapshotRemain = float64(credits)
+	e.creditSpentSinceRefresh = 0
 	e.creditsExpiring = expiring
 	e.creditsEarliestExpiry = earliestAt
 	e.creditsEarliestRemaining = earliestRemaining

@@ -208,6 +208,7 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			credits:                  s.Credits,
 			creditsRemainder:         s.CreditsRemainder,
 			creditsTotal:             s.CreditsTotal,
+			creditSnapshotRemain:     float64(s.Credits) + s.CreditsRemainder,
 			creditsExpiring:          s.CreditsExpiring,
 			creditsEarliestExpiry:    s.CreditsEarliestExpiry,
 			creditsEarliestRemaining: s.CreditsEarliestRemaining,

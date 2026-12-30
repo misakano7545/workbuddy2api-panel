@@ -219,6 +219,7 @@ func main() {
 			// 粘性绑定本地落盘（与 state 同目录）：没配 Upstash 时重启不再清零，
 			// 重启后会话首轮仍落回原号、不丢上游前缀缓存。见 internal/session/persist.go。
 			PersistPath: stateSibling(cfg.StateFile, "session-sticky.json"),
+			Saving:      sessionSavingOf(cfg),
 		})
 		sessRouter.LoadFromStore() // 启动时从 Redis 恢复粘性（读操作仅此处）
 		sessRouter.StartGC()
@@ -695,6 +696,15 @@ func main() {
 		// 错误汇总「确认」状态（服务端持久化，跨浏览器一致）。
 		ErrorAckFile: stateSibling(cfg.StateFile, "panel-error-acks.json"),
 		ConfigPath:   *cfgPath,
+		SavingMode: func() bool {
+			return sessRouter != nil && sessRouter.SavingEnabled()
+		},
+		SavingOccupied: func() int {
+			if sessRouter == nil {
+				return 0
+			}
+			return sessRouter.Occupancy()
+		},
 		LoadConfig: func() (any, error) {
 			return Load(*cfgPath)
 		},
@@ -1397,9 +1407,27 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	if gw != nil {
 		gw.SetBudgetLimit(newCfg.Budget.DailyCreditLimit)
 		gw.SetBudgetGuards(newCfg.Budget.BurstCreditLimit, newCfg.Budget.CacheLowRate)
+		if sr := gw.SessionRouter(); sr != nil {
+			sr.SetSaving(sessionSavingOf(newCfg)) // 省积分模式配置热生效
+		}
 	}
 
 	return restartRequiredFields(baseline, newCfg), nil
+}
+
+// sessionSavingOf 把 session_sticky.saving_* 映射成 session.Router 的省积分模式配置
+// （启动装配与 saveConfig 热更新共用，避免两处字段漂移）。
+func sessionSavingOf(c *Config) session.SavingConfig {
+	if c == nil {
+		return session.SavingConfig{}
+	}
+	return session.SavingConfig{
+		Enabled:     c.SessionSticky.SavingMode,
+		CreditFloor: c.SessionSticky.SavingCreditFloor,
+		BusyPolicy:  c.SessionSticky.SavingBusyPolicy,
+		WaitSeconds: c.SessionSticky.SavingWaitSeconds,
+		OnCooldown:  c.SessionSticky.SavingOnCooldown,
+	}
 }
 
 // sessionTuningOf 把 session_sticky 节的解析结果映射成 livecfg 的会话粘性热配置。
