@@ -289,6 +289,77 @@ func (a *dsRefAcc) finish(credits float64, samples int64) *DeepSeekRef {
 	return r
 }
 
+// dsRefDayCount 「官网价折算 时序」固定展示的近 N 天（含今天）。
+const dsRefDayCount = 30
+
+// dsRefDailyAcc 近 30 天（含今天，本地日历日）的官网价折算聚合，供用量页
+// 「官网价折算 时序」折线图。口径与所选窗口无关（不随 hours/from/to 变化）：
+// 小时桶按各自时刻判峰谷价，日桶按谷价；每个参考模型一条完整 30 天序列，
+// 无数据的日期也保留零点（前端时间轴固定铺满一个月、无样本日断线）。
+type dsRefDailyAcc struct {
+	days   []string // 升序的 30 个本地日期（YYYY-MM-DD），含今天
+	points []map[string]*dsRefSeriesPointAcc
+}
+
+func newDSRefDailyAcc(today time.Time) *dsRefDailyAcc {
+	t := today.In(time.Local)
+	t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local)
+	start := t.AddDate(0, 0, -(dsRefDayCount - 1))
+	days := make([]string, 0, dsRefDayCount)
+	for d := start; !d.After(t); d = d.AddDate(0, 0, 1) {
+		days = append(days, d.Format(dayLayout))
+	}
+	pts := make([]map[string]*dsRefSeriesPointAcc, len(dsPrices))
+	for i := range pts {
+		pts[i] = map[string]*dsRefSeriesPointAcc{}
+	}
+	return &dsRefDailyAcc{days: days, points: pts}
+}
+
+// add 把一个桶计入它的本地日历日；超出近 30 天范围的桶忽略。与窗口过滤无关。
+func (a *dsRefDailyAcc) add(b *bucket, ts time.Time, hour bool) {
+	day := ts.In(time.Local).Format(dayLayout)
+	if len(a.days) == 0 || day < a.days[0] || day > a.days[len(a.days)-1] {
+		return
+	}
+	for i := range dsPrices {
+		pa := a.points[i][day]
+		if pa == nil {
+			pa = &dsRefSeriesPointAcc{}
+			a.points[i][day] = pa
+		}
+		pa.cost += dsCostOf(&dsPrices[i], b, ts, hour)
+		if b.CRN > 0 {
+			pa.credits += b.CR
+			pa.samples += b.CRN
+		}
+	}
+}
+
+// finish 输出每个参考模型的完整 30 天序列（日期升序；无数据的日期为零点，
+// Per100CNY 仅在 credits>0 且有样本时给出，其余省略）。
+func (a *dsRefDailyAcc) finish() []DeepSeekRefSeries {
+	out := make([]DeepSeekRefSeries, 0, len(dsPrices))
+	for i, p := range dsPrices {
+		m := a.points[i]
+		ser := DeepSeekRefSeries{ID: p.ID, Label: p.Label, Points: make([]DeepSeekRefPoint, 0, len(a.days))}
+		for _, day := range a.days {
+			pt := DeepSeekRefPoint{T: day, Scope: "day"}
+			if pa := m[day]; pa != nil {
+				pt.CNY = dsRound(pa.cost, 6)
+				pt.Credits = dsRound(pa.credits, 4)
+				pt.CreditSamples = pa.samples
+				if pa.credits > 0 && pa.samples > 0 {
+					pt.Per100CNY = dsRound(pa.cost*100/pa.credits, 4)
+				}
+			}
+			ser.Points = append(ser.Points, pt)
+		}
+		out = append(out, ser)
+	}
+	return out
+}
+
 // dsModelAcc 按实际模型累计的官网等效费用与积分。
 type dsModelAcc struct {
 	cost    float64
