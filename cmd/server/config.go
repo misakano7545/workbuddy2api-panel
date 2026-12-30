@@ -781,6 +781,16 @@ type Config struct {
 		MinSamples int `json:"min_samples"`
 		// ChangeThresholdPercent 建议值相对当前生效值变化超过该百分比才改动，默认 20。
 		ChangeThresholdPercent int `json:"change_threshold_percent"`
+		// SavingMode 省积分模式开关：每账号同一时刻仅服务一个会话，会话粘到积分耗尽才换号。默认 false。
+		SavingMode bool `json:"saving_mode"`
+		// SavingCreditFloor 省积分模式的积分保底线（remain <= floor 视为耗尽换号），默认 10；<0 视为 0。
+		SavingCreditFloor int64 `json:"saving_credit_floor"`
+		// SavingBusyPolicy 无空闲账号时策略："wait"|"error"|"share"，默认 "wait"；非法值回落 wait。
+		SavingBusyPolicy string `json:"saving_busy_policy"`
+		// SavingWaitSeconds 无空闲账号时等待秒数，默认 60；<=0 用 60。
+		SavingWaitSeconds int `json:"saving_wait_seconds"`
+		// SavingOnCooldown 账号临时不可用（429 软冷却/在途占满）时："wait"|"switch"，默认 "wait"。
+		SavingOnCooldown string `json:"saving_on_cooldown"`
 	} `json:"session_sticky"`
 
 	// Jitter 在 schedule 里。下面几段缺省关闭，旧配置行为不变。
@@ -1183,6 +1193,11 @@ func Default() *Config {
 	c.SessionSticky.SampleWindow = "72h"
 	c.SessionSticky.MinSamples = 20
 	c.SessionSticky.ChangeThresholdPercent = 20
+	c.SessionSticky.SavingMode = false
+	c.SessionSticky.SavingCreditFloor = 10
+	c.SessionSticky.SavingBusyPolicy = "wait"
+	c.SessionSticky.SavingWaitSeconds = 60
+	c.SessionSticky.SavingOnCooldown = "wait"
 	// 每会话保留 3 个候选号（暖号复用）；超长不钉默认关（0）。
 	c.SessionSticky.HistoryDepth = 3
 	// 连接池按凭据隔离默认开启：这是身份隔离的一部分，不是性能调优。
@@ -1999,6 +2014,23 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionSticky.MaxMessages < 0 {
 		c.SessionSticky.MaxMessages = 0
+	}
+	// 省积分模式参数归一化（默认值/非法值兜底）。
+	if c.SessionSticky.SavingCreditFloor < 0 {
+		c.SessionSticky.SavingCreditFloor = 0
+	}
+	switch c.SessionSticky.SavingBusyPolicy {
+	case "wait", "error", "share":
+	default:
+		c.SessionSticky.SavingBusyPolicy = "wait"
+	}
+	if c.SessionSticky.SavingWaitSeconds <= 0 {
+		c.SessionSticky.SavingWaitSeconds = 60
+	}
+	switch c.SessionSticky.SavingOnCooldown {
+	case "wait", "switch":
+	default:
+		c.SessionSticky.SavingOnCooldown = "wait"
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {

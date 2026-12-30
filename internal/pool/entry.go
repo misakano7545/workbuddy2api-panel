@@ -294,6 +294,12 @@ type entry struct {
 	// ∈ [-0.5, 0.5)。没有它时 10 次 0.1 级扣费会被逐次四舍五入吞掉（余额虚高）。
 	creditsRemainder float64
 	creditsTotal     int64 // 积分总额度（UserResource 聚合；0 = 未知）
+	// creditSnapshotRemain / creditSpentSinceRefresh 省积分模式的本地积分估算：
+	// 基准 = 最近一次权威余额快照（SetCreditsSnapshot/SetCredits/Reenable/恢复），
+	// 每请求实扣由 NoteCreditSpent 累加；estRemain = 基准 - spent。运行态不持久化，
+	// 重启后以恢复的 credits 为基准重新起算。
+	creditSnapshotRemain    float64
+	creditSpentSinceRefresh float64
 	// dailySpent / dailyDay 账号当日累计实扣积分（跨模型求和）与该计数所属的上游
 	// 自然日（cst.Day，形如 2026-12-09）。只有 NoteModelCost 写（持 p.mu），读侧
 	// 只比较日期字符串——跨天就当 0，不在这里做清零写操作。持久化

@@ -78,6 +78,10 @@ type Config struct {
 
 	// StickyCount 返回粘性会话绑定数；nil 时报告 0。
 	StickyCount func() int
+	// SavingMode 返回省积分模式是否开启；nil 时报告 false。
+	SavingMode func() bool
+	// SavingOccupied 返回省积分模式当前被会话占用的账号数；nil 时报告 0。
+	SavingOccupied func() int
 	// CacheStats 返回模型缓存时间统计快照（internal/cachestat.Tuner.Snapshot）；
 	// nil 时 /panel/api/cache_stats 返回 501。
 	CacheStats func() any
@@ -435,6 +439,7 @@ func (p *Panel) routes() {
 	// 客户端接入：只生成「路径 + 片段」，不写盘（面板可能在容器里，碰不到客户端机器）。
 	p.mux.HandleFunc("GET /panel/api/agent_config", p.agentConfig)
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)
+	p.mux.HandleFunc("POST /panel/api/session_saving", p.setSessionSaving)
 	p.mux.HandleFunc("POST /panel/api/model_effort", p.setModelEffort)
 	p.mux.HandleFunc("GET /panel/api/update", p.updateStatus)
 	p.mux.HandleFunc("POST /panel/api/update/check", p.checkUpdate)
@@ -542,6 +547,14 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.StickyCount != nil {
 		sticky = p.cfg.StickyCount()
 	}
+	savingMode := false
+	if p.cfg.SavingMode != nil {
+		savingMode = p.cfg.SavingMode()
+	}
+	savingOccupied := 0
+	if p.cfg.SavingOccupied != nil {
+		savingOccupied = p.cfg.SavingOccupied()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":           p.cfg.Version,
 		"poll_interval_sec": p.cfg.PollIntervalSec,
@@ -550,12 +563,16 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		"auth_required":     p.apiKey() != "",
 		"redis_mode":        p.cfg.RedisMode,
 		"sticky_sessions":   sticky,
-		"total":             total,
-		"healthy":           healthy,
-		"cooling":           cooling,
-		"disabled":          disabled,
-		"paused":            paused,
-		"in_flight_full":    inFlightFull,
+		// 省积分模式（前端契约字段名固定）：开关、已占用账号数、池内非禁用账号总数。
+		"saving_mode":     savingMode,
+		"saving_occupied": savingOccupied,
+		"saving_total":    total - disabled,
+		"total":           total,
+		"healthy":         healthy,
+		"cooling":         cooling,
+		"disabled":        disabled,
+		"paused":          paused,
+		"in_flight_full":  inFlightFull,
 		// 模型降级路由表：前端据它标注「⤳ 已路由至 X」（限流的模型若配了等价模型）。
 		"model_fallback": p.modelFallbackSnapshot(),
 		"accounts":       p.cfg.Pool.List(),
