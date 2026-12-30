@@ -18,7 +18,7 @@
 //   - thinking.type 已显式 enabled / disabled → 客户端显式控制，绝不覆盖；disabled 时照抄 case 行为
 //     删 reasoning_effort（snake/camel 双字段）。enabled 但缺 effort → 补默认档（官方 configure 行为）。
 //   - 无 thinking / thinking.type 空 / 已有 reasoning_effort → 注入 {type:"enabled"} + 补默认档。
-//   - 显式 reasoning_effort 一律不覆盖、不降级（降级交给 payload.go normalizeReasoningEffort）。
+//   - 显式 reasoning_effort 一律不覆盖（对不上支持列表时交给 payload.go normalizeReasoningEffortWithPolicy 改用网关档位）。
 //   - 非 deepseek 模型（glm/kimi/qwen 等）→ 零改动。
 package upstream
 
