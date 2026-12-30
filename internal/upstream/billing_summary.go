@@ -104,6 +104,7 @@ type packageDetail struct {
 	PackageCode         string    `json:"PackageCode"`
 	PackageName         string    `json:"PackageName"`
 	DeductionEndTime    int64     `json:"DeductionEndTime"` // epoch 毫秒，真实扣费截止
+	CreateTime          int64     `json:"CreateTime"`       // epoch 毫秒，发放时刻；区分同码同到期的多批
 	ExpiredTime         string    `json:"ExpiredTime"`
 	CycleEndTime        string    `json:"CycleEndTime"`
 	CapacitySize        flexFloat `json:"CapacitySize"`
@@ -198,16 +199,19 @@ func (c *Client) globalUserResource(a *auth.Auth, soon time.Duration) (remain, t
 	// 更坏的是 expiring（7 天内快过期额度）也被整笔算进去，池子会把这号当成
 	// 「积分马上作废」优先消耗——这不只是显示问题。
 	//
-	// 现在：每行明细用它**自己的** end 与**自己的** balanceRemain()，同一 (码, end)
-	// 只留剩余最大的一条（付费/免费两条端点可能给同一批）。
+	// 现在：每行明细用它**自己的** end 与**自己的** balanceRemain()，同一
+	// (码, end, 发放时刻) 只留剩余最大的一条（付费/免费两条端点可能给同一批）。
+	// 键里还要有发放时刻（issue #471）：签到包每天发一批、同码且 DeductionEndTime 同为
+	// 当日 23:59:59，光靠 (码, end) 会把 21 批压成一条（实测 376 分只剩 124）。
 	type pick struct {
 		d        packageDetail
 		end      time.Time
 		estimate bool // end 是按计量周期推算的
 	}
 	type cycleKey struct {
-		code string
-		end  int64 // Unix 秒：同一周期同码的 end 必然相同，用它当周期标识
+		code    string
+		end     int64 // Unix 秒：同一周期同码的 end 必然相同，用它当周期标识
+		created int64 // CreateTime（epoch 毫秒）：同码同到期的不同批次；0 = 上游没给
 	}
 	merged := make(map[cycleKey]pick, len(details))
 	cycleFallback := 0
@@ -224,7 +228,7 @@ func (c *Client) globalUserResource(a *auth.Auth, soon time.Duration) (remain, t
 		if fromCycle {
 			cycleFallback++
 		}
-		k := cycleKey{d.PackageCode, end.Unix()}
+		k := cycleKey{d.PackageCode, end.Unix(), d.CreateTime}
 		if cur, seen := merged[k]; seen {
 			// 已有一条：留剩余更大的（同一批可能同时出现在 paid / free 两条端点）。
 			if d.balanceRemain() > cur.d.balanceRemain() {
@@ -240,17 +244,48 @@ func (c *Client) globalUserResource(a *auth.Auth, soon time.Duration) (remain, t
 		log.Printf("WARN: [billing] %d 个积分类的到期日只能按计量周期（CycleEndTime）推算，非真实扣费截止（acct=%s）",
 			cycleFallback, logfmt.Label(a.UID, a.Nickname))
 	}
-	// 每个码有多少个未来周期：只有一个时，「借用 summary 余额」不会跨周期串味，
-	// 保留给「明细自报 0 而 summary 有数」的套餐型包（历史行为）；多个时一律不借，
-	// 否则又回到把新周期余额挂到所有周期上的老问题。
-	futurePerCode := make(map[string]int, len(merged))
-	for k := range merged {
-		futurePerCode[k.code]++
+	// merged 的粒度是**批次**（键里带发放时刻），而借用兜底与「有几个未来周期」
+	// 都是**周期**口径，所以先把同一 (码, end) 的批次合回一条：
+	// 剩余相加，end 取最早，任一批是推算的整个周期就算推算。
+	// 不合的话，同周期多批时借用会按批次各借一次 summary 余额，重复计入。
+	type codeCycle struct {
+		code string
+		end  int64 // Unix 秒，与 cycleKey.end 同口径
+	}
+	type cyclePick struct {
+		remain   float64 // 该周期各批次自报剩余之和
+		end      time.Time
+		estimate bool
+	}
+	cycles := make(map[codeCycle]*cyclePick, len(merged))
+	for k, p := range merged {
+		cc := codeCycle{k.code, k.end}
+		cur, seen := cycles[cc]
+		if !seen {
+			cur = &cyclePick{end: p.end}
+			cycles[cc] = cur
+		}
+		cur.remain += p.d.balanceRemain()
+		if p.end.Before(cur.end) {
+			cur.end = p.end
+		}
+		if p.estimate {
+			cur.estimate = true
+		}
+	}
+	// 每个码有多少个未来**周期**（按 (码, end) 去重，不是 merged 的批次条数）：
+	// 只有一个周期时，「借用 summary 余额」不会跨周期串味，保留给「明细自报 0 而
+	// summary 有数」的套餐型包（历史行为）；多个时一律不借，否则又回到把新周期
+	// 余额挂到所有周期上的老问题。
+	// 必须按周期数算：签到包一天发多批（issue #471）时单周期码的批次数 > 1，
+	// 按批次数算会把它的兜底误关掉，桶直接变空。
+	futurePerCode := make(map[string]int, len(cycles))
+	for cc := range cycles {
+		futurePerCode[cc.code]++
 	}
 	byDate := make(map[string]*ExpiryBucket)
-	for k, p := range merged {
-		d := p.d
-		r := int64(d.balanceRemain())
+	for k, p := range cycles {
+		r := int64(p.remain)
 		if r <= 0 && futurePerCode[k.code] == 1 {
 			if sr, ok := remainByCode[k.code]; ok {
 				r = sr
