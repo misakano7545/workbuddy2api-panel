@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/session"
 )
 
 func sessionSavingCall(t *testing.T, pn *Panel, body string) *httptest.ResponseRecorder {
@@ -118,5 +120,54 @@ func TestOverviewExposesSavingFields(t *testing.T) {
 	}
 	if resp["saving_total"] != float64(1) {
 		t.Errorf("saving_total=%v want 1（total 2 - disabled 1）", resp["saving_total"])
+	}
+}
+
+func sessionSavingResetCall(t *testing.T, pn *Panel) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/panel/api/session_saving_reset", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	pn.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSessionSavingResetEndpoint(t *testing.T) {
+	sr := session.New(session.Config{
+		TTL:       time.Hour,
+		Available: func() []string { return []string{"u1"} },
+		Saving: session.SavingConfig{
+			Enabled: true, BusyPolicy: session.SavingBusyError, IdleRelease: time.Hour,
+		},
+	})
+	sr.BindForModel("old-session", "u1", "")
+	if _, ok, busy := sr.ResolveForModelCtx(t.Context(), "new-session", "m"); ok || !busy {
+		t.Fatalf("reset 前新会话应 busy，got ok=%v busy=%v", ok, busy)
+	}
+	pn := New(Config{Version: "test", APIKey: "k", SavingReset: sr.ClearAllBindings})
+	rec := sessionSavingResetCall(t, pn)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["ok"] != true || resp["cleared"] != float64(1) {
+		t.Fatalf("resp=%v want ok=true cleared=1", resp)
+	}
+	if sr.Occupancy() != 0 {
+		t.Fatalf("reset 后 Occupancy=%d want 0", sr.Occupancy())
+	}
+	if uid, ok, busy := sr.ResolveForModelCtx(t.Context(), "new-session", "m"); !ok || busy || uid != "u1" {
+		t.Fatalf("reset 后 worker 不应再 busy，got (%q,%v,%v)", uid, ok, busy)
+	}
+}
+
+func TestSessionSavingResetMissingCallback(t *testing.T) {
+	pn := New(Config{Version: "test", APIKey: "k"})
+	rec := sessionSavingResetCall(t, pn)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("code=%d want 501 body=%s", rec.Code, rec.Body.String())
 	}
 }

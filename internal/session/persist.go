@@ -79,7 +79,7 @@ func (r *Router) LoadFromFile() int {
 			continue
 		}
 		e := entry{uids: r.clampDepth(uids), lastActive: pe.LastActive, model: pe.Model}
-		if pe.LastActive.IsZero() || expired(e, now, r.ttlForModel(e.model)) {
+		if pe.LastActive.IsZero() || expired(e, now, r.effectiveTTL(e.model)) {
 			dropped++
 			continue
 		}

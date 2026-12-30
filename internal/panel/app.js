@@ -1326,21 +1326,25 @@ let overviewSig = '';
 // 数据来自 overview（saving_mode / saving_occupied / saving_total），缺失时按关闭显示。
 function savingChipTitle(on) {
   return on
-    ? '省积分模式：已开启（每账号同一时刻仅服务一个会话，保缓存命中）· 点击关闭（保存即生效）'
+    ? '省积分模式：已开启（每账号同一时刻仅服务一个会话；会话静置超时自动释放占用，也可在设置页「清空会话占用」立即释放）· 点击关闭（保存即生效）'
     : '省积分模式：已关闭（账号可被多个会话共享）· 点击开启（每账号同一时刻仅服务一个会话，保缓存命中，保存即生效）';
 }
 function renderSavingChip(d) {
   const el = $('btnSavingMode');
   if (!el) return;
   const on = !!(d && d.saving_mode);
+  const occ = Number(d && d.saving_occupied) || 0;
+  const tot = Number(d && d.saving_total) || 0;
+  const full = on && tot > 0 && occ >= tot;
   if (on) {
-    const occ = Number(d.saving_occupied) || 0;
-    const tot = Number(d.saving_total) || 0;
-    el.textContent = '省积分模式 · ' + occ + '/' + tot;
+    el.textContent = '省积分模式 · ' + occ + '/' + tot + (full ? '（满）' : '');
   } else {
     el.textContent = '省积分模式 · 关';
   }
-  if (el.classList && typeof el.classList.toggle === 'function') el.classList.toggle('on', on);
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    el.classList.toggle('on', on);
+    el.classList.toggle('full', full);
+  }
   el.title = savingChipTitle(on);
 }
 async function toggleSavingMode() {
@@ -1366,6 +1370,26 @@ async function toggleSavingMode() {
   }
 }
 if ($('btnSavingMode')) $('btnSavingMode').onclick = toggleSavingMode;
+
+// 手动清空省积分模式占用的全部会话绑定（POST /panel/api/session_saving_reset）。
+async function resetSavingOccupancy() {
+  const btn = $('btnSavingReset');
+  if (!btn || btn.disabled) return;
+  if (typeof confirm === 'function' &&
+      !confirm('确定清空全部会话占用？\n会解绑所有会话，下次请求将重新分配账号，可能丢失上游前缀缓存。')) return;
+  btn.disabled = true;
+  try {
+    const r = await api('session_saving_reset', { method: 'POST', body: '{}' });
+    const cleared = Number(r && r.cleared) || 0;
+    toast('已清空会话占用（' + cleared + ' 条）', 'ok');
+    await loadOverview(true);
+  } catch (e) {
+    toast('清空会话占用失败：' + (e && e.message ? e.message : String(e)), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+if ($('btnSavingReset')) $('btnSavingReset').onclick = resetSavingOccupancy;
 
 async function loadOverview(quiet) {
   try {
@@ -3297,6 +3321,7 @@ const CFG_MAP = {
   session_saving_busy_policy: ['session_sticky', 'saving_busy_policy'],
   session_saving_wait_seconds: ['session_sticky', 'saving_wait_seconds'],
   session_saving_on_cooldown: ['session_sticky', 'saving_on_cooldown'],
+  session_saving_idle_minutes: ['session_sticky', 'saving_idle_minutes'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
   // 设备令牌（X-Device-Token）供给与 #441 长度上限：均在 upstream 段，保存即热生效。

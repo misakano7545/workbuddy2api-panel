@@ -105,8 +105,18 @@ func TestSavingModeBusyReturns429(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("busy 应回 429，got %d body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "saving_busy") {
-		t.Fatalf("429 body 应含 code=saving_busy: %s", rec.Body.String())
+	body := rec.Body.String()
+	if !strings.Contains(body, "saving_busy") {
+		t.Fatalf("429 body 应含 code=saving_busy: %s", body)
+	}
+	if !strings.Contains(body, "1/1") || !strings.Contains(body, "最早约") || !strings.Contains(body, "分钟") {
+		t.Fatalf("429 body 应含占用/总数/最早释放: %s", body)
+	}
+	if !strings.Contains(body, "顶栏关闭省积分模式") {
+		t.Fatalf("429 body 应提示可在顶栏关闭省积分模式: %s", body)
+	}
+	if ra := rec.Header().Get("Retry-After"); ra == "" {
+		t.Fatal("saving_busy 应设置 Retry-After 响应头")
 	}
 	if calls := up.snapshot(); len(calls) != 0 {
 		t.Fatalf("busy 拒绝不应打上游，got %+v", calls)

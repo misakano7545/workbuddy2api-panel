@@ -229,7 +229,8 @@
     "saving_credit_floor": 10,
     "saving_busy_policy": "wait",
     "saving_wait_seconds": 60,
-    "saving_on_cooldown": "wait"
+    "saving_on_cooldown": "wait",
+    "saving_idle_minutes": 30
   },
   "admin": {
     "enabled": false,

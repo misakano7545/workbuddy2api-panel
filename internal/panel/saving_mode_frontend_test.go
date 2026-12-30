@@ -1,8 +1,9 @@
 package panel
 
-// 省积分模式前端（顶栏 chip + 配置表单字段）测试：
-// 1) chip 关闭/开启文案与 on 类；点击 POST session_saving、成功 toast、overview 刷新跟随；
-// 2) 失败 toast + 恢复按钮；3) 配置表单 5 个字段映射/收集；4) index.html 控件与提示文案。
+// 省积分模式前端（顶栏 chip + 配置表单字段 + 清空占用）测试：
+// 1) chip 关闭/开启/满占用文案与 on/full 类；点击 POST session_saving、成功 toast、overview 刷新跟随；
+// 2) 失败 toast + 恢复按钮；3) 清空占用按钮 confirm/POST/成功与失败；
+// 4) 配置表单 6 个字段映射/收集；5) index.html 控件与提示文案。
 
 import (
 	"os"
@@ -34,6 +35,9 @@ function mkClassList() {
   };
 }
 const chip = { textContent: '', title: '', disabled: false, classList: mkClassList(), onclick: null };
+const resetBtn = { disabled: false, onclick: null };
+let confirmResult = true;
+const confirmMsgs = [];
 const inert = new Proxy(function () {}, {
   get(t, k) { if (k === Symbol.toPrimitive) return () => ''; return inert; },
   set() { return true; }, apply() { return inert; }, construct() { return inert; }, has() { return true; },
@@ -47,13 +51,20 @@ const baseOverview = {
 };
 let currentOverview = Object.assign({}, baseOverview);
 let failToggle = false;
+let failReset = false;
 const ctx = {
   Math, Object, Array, JSON, Number, String, Console: console, console,
   overviewData: null, weightMap: {}, proxyData: null, view: 'accounts',
-  $: id => id === 'btnSavingMode' ? chip : inert,
+  $: id => id === 'btnSavingMode' ? chip : (id === 'btnSavingReset' ? resetBtn : inert),
+  confirm: msg => { confirmMsgs.push(msg); return confirmResult; },
   api: async (path, opts) => {
-    calls.api.push({ path, body: (opts && opts.body) || '' });
+    calls.api.push({ path, method: (opts && opts.method) || 'GET', body: (opts && opts.body) || '' });
     if (path === 'overview') return JSON.parse(JSON.stringify(currentOverview));
+    if (path === 'session_saving_reset') {
+      if (failReset) throw new Error('reset failed');
+      currentOverview = Object.assign({}, currentOverview, { saving_occupied: 0 });
+      return { ok: true, cleared: 4 };
+    }
     if (path === 'session_saving') {
       if (failToggle) throw new Error('denied');
       const enabled = JSON.parse(opts.body).enabled;
@@ -89,11 +100,19 @@ vm.runInContext("'use strict';\nlet overviewData = null, weightMap = {}, proxyDa
   currentOverview = Object.assign({}, currentOverview, { saving_mode: true, saving_occupied: 1, saving_total: 3 });
   await ctx.loadOverview(true);
   const onOk = chip.textContent === '省积分模式 · 1/3' && chip.classList.contains('on') &&
-    chip.title.includes('已开启') && chip.title.includes('每账号同一时刻仅服务一个会话');
-  // overview 再变（占用 2/5）→ chip 跟随。
+    !chip.classList.contains('full') &&
+    chip.title.includes('已开启') && chip.title.includes('每账号同一时刻仅服务一个会话') &&
+    chip.title.includes('自动释放') && chip.title.includes('清空会话占用');
+  // 满占用（3/3）→ 「（满）」+ full 类。
+  currentOverview = Object.assign({}, currentOverview, { saving_occupied: 3, saving_total: 3 });
+  await ctx.loadOverview(true);
+  const fullOk = chip.textContent === '省积分模式 · 3/3（满）' && chip.classList.contains('on') &&
+    chip.classList.contains('full');
+  // overview 再变（占用 2/5，非满）→ chip 跟随且移除 full。
   currentOverview = Object.assign({}, currentOverview, { saving_occupied: 2, saving_total: 5 });
   await ctx.loadOverview(true);
-  const followOk = chip.textContent === '省积分模式 · 2/5' && chip.classList.contains('on');
+  const followOk = chip.textContent === '省积分模式 · 2/5' && chip.classList.contains('on') &&
+    !chip.classList.contains('full');
 
   // ③ 点击关闭：POST {"enabled":false}，成功 toast、chip 回关闭。
   calls.api.length = 0; calls.toast.length = 0;
@@ -124,9 +143,40 @@ vm.runInContext("'use strict';\nlet overviewData = null, weightMap = {}, proxyDa
   const failOk = calls.toast.length > 0 && calls.toast[calls.toast.length - 1].cls === 'err' &&
     calls.toast[calls.toast.length - 1].msg.includes('切换省积分模式失败') &&
     calls.toast[calls.toast.length - 1].msg.includes('denied') &&
-    chip.disabled === false && chip.textContent === '省积分模式 · 1/3' && chip.classList.contains('on');
+    chip.disabled === false && chip.textContent === '省积分模式 · 1/3' && chip.classList.contains('on') &&
+    !chip.classList.contains('full');
 
-  process.stdout.write(JSON.stringify({ offOk, onOk, followOk, closeOk, openOk, failOk }));
+  // 清空会话占用：取消 confirm 不发请求。
+  assert.strictEqual(typeof resetBtn.onclick, 'function', 'reset onclick 未绑定');
+  confirmResult = false; calls.api.length = 0; calls.toast.length = 0;
+  await resetBtn.onclick();
+  const resetCancelOk = calls.api.length === 0 && calls.toast.length === 0 &&
+    resetBtn.disabled === false && confirmMsgs.length === 1 &&
+    confirmMsgs[0].includes('清空') && confirmMsgs[0].includes('前缀缓存');
+  // 失败：toast err，按钮恢复。
+  confirmResult = true; failReset = true; calls.api.length = 0; calls.toast.length = 0;
+  await resetBtn.onclick();
+  const resetCallFail = calls.api.find(x => x.path === 'session_saving_reset');
+  const resetFailOk = !!resetCallFail && resetCallFail.method === 'POST' &&
+    resetCallFail.body === '{}' && resetBtn.disabled === false &&
+    calls.toast.length > 0 && calls.toast[calls.toast.length - 1].cls === 'err' &&
+    calls.toast[calls.toast.length - 1].msg.includes('清空会话占用失败') &&
+    calls.toast[calls.toast.length - 1].msg.includes('reset failed');
+  // 成功：toast 含 cleared 数字、调用 loadOverview 刷新、按钮恢复、chip 跟随占用归零。
+  currentOverview = Object.assign({}, currentOverview, { saving_mode: true, saving_occupied: 3, saving_total: 3 });
+  await ctx.loadOverview(true);
+  failReset = false; confirmResult = true; calls.api.length = 0; calls.toast.length = 0;
+  await resetBtn.onclick();
+  const resetCallOk = calls.api.find(x => x.path === 'session_saving_reset');
+  const resetOk = !!resetCallOk && resetCallOk.method === 'POST' && resetCallOk.body === '{}' &&
+    calls.api.some(x => x.path === 'overview') &&
+    calls.toast.length > 0 && calls.toast[0].cls === 'ok' &&
+    calls.toast[0].msg.includes('已清空会话占用（4 条）') &&
+    resetBtn.disabled === false && chip.textContent === '省积分模式 · 0/3' &&
+    !chip.classList.contains('full');
+
+  process.stdout.write(JSON.stringify({ offOk, onOk, fullOk, followOk, closeOk, openOk, failOk,
+    resetCancelOk, resetFailOk, resetOk }));
 })().catch(e => { console.error(e); process.exit(1); });`
 	f, err := os.CreateTemp(t.TempDir(), "saving-chip-*.cjs")
 	if err != nil {
@@ -140,7 +190,7 @@ vm.runInContext("'use strict';\nlet overviewData = null, weightMap = {}, proxyDa
 	if err != nil {
 		t.Fatalf("saving chip node test failed: %v\n%s", err, out)
 	}
-	const want = `{"offOk":true,"onOk":true,"followOk":true,"closeOk":true,"openOk":true,"failOk":true}`
+	const want = `{"offOk":true,"onOk":true,"fullOk":true,"followOk":true,"closeOk":true,"openOk":true,"failOk":true,"resetCancelOk":true,"resetFailOk":true,"resetOk":true}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("saving chip=%s\nwant %s", strings.TrimSpace(string(out)), want)
 	}
@@ -163,6 +213,7 @@ const elements = {
   session_saving_busy_policy: { type: 'select-one', value: 'error' },
   session_saving_wait_seconds: { type: 'number', value: '5' },
   session_saving_on_cooldown: { type: 'select-one', value: 'switch' },
+  session_saving_idle_minutes: { type: 'number', value: '45' },
 };
 const form = { elements, querySelector: () => null };
 const ctx = { $: id => id === 'cfgForm' ? form : null, String, Number, Object, Array, JSON };
@@ -176,12 +227,13 @@ const wantMap = {
   session_saving_busy_policy: 'saving_busy_policy',
   session_saving_wait_seconds: 'saving_wait_seconds',
   session_saving_on_cooldown: 'saving_on_cooldown',
+  session_saving_idle_minutes: 'saving_idle_minutes',
 };
 const mapOk = Object.keys(wantMap).every(k => Array.isArray(ctx.CFG_MAP[k]) &&
   ctx.CFG_MAP[k][0] === 'session_sticky' && ctx.CFG_MAP[k][1] === wantMap[k]);
 const collectOk = ss.saving_mode === true && ss.saving_credit_floor === 7 &&
   ss.saving_busy_policy === 'error' && ss.saving_wait_seconds === 5 &&
-  ss.saving_on_cooldown === 'switch';
+  ss.saving_on_cooldown === 'switch' && ss.saving_idle_minutes === 45;
 process.stdout.write(JSON.stringify({ mapOk, collectOk, ss }));`
 	f, err := os.CreateTemp(t.TempDir(), "saving-cfg-*.cjs")
 	if err != nil {
@@ -212,7 +264,9 @@ func TestSavingModeHTMLAndMapping(t *testing.T) {
 		`name="session_saving_wait_seconds"`,
 		`name="session_saving_on_cooldown"`,
 		`name="session_saving_credit_floor"`,
+		`name="session_saving_idle_minutes"`,
 		`id="btnSavingMode"`,
+		`id="btnSavingReset"`,
 	} {
 		if !strings.Contains(html, name) {
 			t.Errorf("index.html 缺少 %s", name)
@@ -227,6 +281,10 @@ func TestSavingModeHTMLAndMapping(t *testing.T) {
 		"退化为共享号",
 		"等待原号（推荐）",
 		"立刻换号",
+		"会话空闲释放（分钟）",
+		"静置超过该分钟数即释放账号占用",
+		"不影响关闭省积分模式时的缓存粘性 TTL",
+		"清空会话占用",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index.html 省积分模式说明/选项缺少 %q", want)
@@ -250,6 +308,7 @@ func TestSavingModeHTMLAndMapping(t *testing.T) {
 		`session_saving_busy_policy: ['session_sticky', 'saving_busy_policy']`,
 		`session_saving_wait_seconds: ['session_sticky', 'saving_wait_seconds']`,
 		`session_saving_on_cooldown: ['session_sticky', 'saving_on_cooldown']`,
+		`session_saving_idle_minutes: ['session_sticky', 'saving_idle_minutes']`,
 	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js CFG_MAP 缺少 %s", want)
@@ -258,5 +317,8 @@ func TestSavingModeHTMLAndMapping(t *testing.T) {
 	// 防止 onclick 绑定被误删：chip 点击必须接到 toggleSavingMode。
 	if !strings.Contains(app, "$('btnSavingMode').onclick = toggleSavingMode") {
 		t.Error("app.js 未把 #btnSavingMode 的 onclick 绑定到 toggleSavingMode")
+	}
+	if !strings.Contains(app, "$('btnSavingReset').onclick = resetSavingOccupancy") {
+		t.Error("app.js 未把 #btnSavingReset 的 onclick 绑定到 resetSavingOccupancy")
 	}
 }

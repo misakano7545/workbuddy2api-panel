@@ -87,6 +87,8 @@ type Config struct {
 	SavingMode func() bool
 	// SavingOccupied 返回省积分模式当前被会话占用的账号数；nil 时报告 0。
 	SavingOccupied func() int
+	// SavingReset 手动清空省积分模式的所有会话占用（返回清除条数）；nil 时接口返回 501。
+	SavingReset func() int
 	// CacheStats 返回模型缓存时间统计快照（internal/cachestat.Tuner.Snapshot）；
 	// nil 时 /panel/api/cache_stats 返回 501。
 	CacheStats func() any
@@ -450,6 +452,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)
 	p.mux.HandleFunc("POST /panel/api/realm_join", p.setRealmJoin)
 	p.mux.HandleFunc("POST /panel/api/session_saving", p.setSessionSaving)
+	p.mux.HandleFunc("POST /panel/api/session_saving_reset", p.resetSessionSaving)
 	p.mux.HandleFunc("POST /panel/api/model_effort", p.setModelEffort)
 	p.mux.HandleFunc("GET /panel/api/update", p.updateStatus)
 	p.mux.HandleFunc("POST /panel/api/update/check", p.checkUpdate)

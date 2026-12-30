@@ -638,6 +638,10 @@ func main() {
 
 	updateManager := updater.New(appVersion, appRepository, *cfgPath, updateSettingsFrom(cfg))
 	var pn *panel.Panel
+	var savingReset func() int
+	if sessRouter != nil {
+		savingReset = sessRouter.ClearAllBindings
+	}
 	pn = panel.New(panel.Config{
 		Pool:       p,
 		ProxyPool:  proxies,
@@ -705,6 +709,7 @@ func main() {
 			}
 			return sessRouter.Occupancy()
 		},
+		SavingReset: savingReset,
 		LoadConfig: func() (any, error) {
 			return Load(*cfgPath)
 		},
@@ -1427,6 +1432,7 @@ func sessionSavingOf(c *Config) session.SavingConfig {
 		BusyPolicy:  c.SessionSticky.SavingBusyPolicy,
 		WaitSeconds: c.SessionSticky.SavingWaitSeconds,
 		OnCooldown:  c.SessionSticky.SavingOnCooldown,
+		IdleRelease: time.Duration(c.SessionSticky.SavingIdleMinutes) * time.Minute,
 	}
 }
 
