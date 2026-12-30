@@ -829,6 +829,10 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .uschart-body .speedgap { stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 3 3; opacity: .4; }
   .uschart-body .ttftline { fill: none; stroke: var(--bh-3); stroke-width: 1.8; opacity: .9; }
   .uschart-body .ttftdot { fill: var(--bh-3); opacity: .85; }
+  /* 官网价折算折线（「100 积分 ≈ 官网价」时序）：主色实线 + 小圆点，口吻与吐字速率图一致。 */
+  .uschart-hd .sw-dsref { background: var(--accent); }
+  .uschart-body .dsrefline { fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: .9; }
+  .uschart-body .dsrefdot { fill: var(--accent); opacity: .85; }
   .uschart-body { padding: 8px 10px 4px; }
   .uschart-body svg { display: block; width: 100%; height: auto; }
   .uschart-body .ax { stroke: var(--line); stroke-width: 1; }
@@ -2083,6 +2087,17 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <span class="legend"><i class="sw sw-ttft"></i>首 token 等待 (TTFT)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
             </div>
             <div id="usTtftChart" class="uschart-body"></div>
+          </div>
+        </div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">官网价折算 时序</span>
+              <span class="note" id="usDsRefNote">—</span>
+              <span class="grow"></span>
+              <span class="legend"><i class="sw sw-dsref"></i>100 积分 ≈ 官网价 (¥)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
+            </div>
+            <div id="usDsRefChart" class="uschart-body"></div>
           </div>
         </div>
         <div class="pad">

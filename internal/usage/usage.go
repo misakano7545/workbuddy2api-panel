@@ -579,9 +579,12 @@ type Snapshot struct {
 	DeepSeekRef *DeepSeekRef `json:"deepseek_ref,omitempty"`
 	// DeepSeekRefByModel 按实际模型（ByModel 同 key）的官网价折算，见 deepseek_ref.go。
 	DeepSeekRefByModel []DeepSeekRefRow `json:"deepseek_ref_by_model,omitempty"`
-	Buckets            int              `json:"buckets"`
-	FileBytes          int64            `json:"file_bytes"`
-	Since              string           `json:"since,omitempty"`
+	// DeepSeekRefSeries 各参考模型的「100 积分 ≈ 官网价」时序（折线图用，见
+	// deepseek_ref.go）：与 DeepSeekRef.Models 同序，只含有官网价或有积分样本的桶。
+	DeepSeekRefSeries []DeepSeekRefSeries `json:"deepseek_ref_series,omitempty"`
+	Buckets           int                 `json:"buckets"`
+	FileBytes         int64               `json:"file_bytes"`
+	Since             string              `json:"since,omitempty"`
 	// 「用量文件已 N 轮没写成功」）；零值省略，健康时不出现。
 	LastError     string `json:"last_error,omitempty"`
 	FailedFlushes int    `json:"failed_flushes,omitempty"`
@@ -693,6 +696,7 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	since := ""
 	matched := 0
 	dsRef := newDSRefAcc()
+	dsRefSeries := newDSRefSeriesAcc()
 	dsModelAgg := map[string]*dsModelAcc{}
 	for i := range bs {
 		b := &bs[i]
@@ -717,7 +721,9 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		total.add(b)
 		if btOK {
 			// 官网价参考：小时桶按桶起点判峰谷；日桶无小时信息按谷价（下界）。
-			dsRef.add(b, bts, strings.HasPrefix(b.Scope, "h:"))
+			hour := strings.HasPrefix(b.Scope, "h:")
+			dsRef.add(b, bts, hour)
+			dsRefSeries.add(b, bts, hour)
 		}
 
 		if realmAgg[b.Realm] == nil {
@@ -831,6 +837,7 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	}
 	snap.DeepSeekRef = dsRef.finish(snap.Totals.Credits, snap.Totals.CreditSamples)
 	snap.DeepSeekRefByModel = dsModelRows(dsModelAgg)
+	snap.DeepSeekRefSeries = dsRefSeries.finish()
 	for i := range snap.ByAccount {
 		snap.ByAccount[i].Realm = acctRealm[snap.ByAccount[i].Key]
 	}
