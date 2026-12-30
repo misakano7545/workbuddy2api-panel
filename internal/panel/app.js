@@ -5176,10 +5176,11 @@ function usCalTarget(el, host) {
   return null;
 }
 
-/* renderUsageCalendar 画使用日历网格。
+/* renderUsageCalendar 画使用日历网格（GitHub contribution 紧凑小格）。
    - 行=周一..周日（左侧一/三/五），列=周（周一为列首），顶部按月标 N月；
    - 范围 = 响应 from..to，首尾补隐形 .us-cal-pad 对齐整周；
-   - 格宽自适应：clamp(14..26, floor((可用宽-左标签)/周数)-gap)，宽屏放大铺满；
+   - 固定 12px×12px 小格、gap 3px、月份标签行高 14px；不按容器宽度拉伸/铺满，
+     容器 width:max-content，窄屏继续由 .us-cal-scroll 横向滚动；
    - 颜色档位 data-level 0..4：0=无数据空槽，1..4=当日总 tokens 的 sqrt 归一档；
    - 悬停/点击出 .chart-tooltip.us-cal-tip，点击钉住（host._usCalPin 跨重渲染保留）。 */
 function renderUsageCalendar(data) {
@@ -5242,18 +5243,13 @@ function renderUsageCalendar(data) {
     }
   }
 
-  const LABEL_W = 22, GAP = 3;
-  // 列宽铺满容器：够宽（>=12px/列）时用 1fr 拉伸、宽度 100%，不再卡 26px 上限把
-  // 整张卡片只用到左半边（用户反馈「怎么不利用满」）；极窄屏退回固定 12px 列 +
-  // 横向滚动。行高跟随列宽但封顶 36px——宽屏下方格不会拉成巨块、卡片也不会太高。
-  const naturalCol = Math.floor((measureWidth(host) - LABEL_W - nWeeks * GAP) / nWeeks);
-  const stretch = Number.isFinite(naturalCol) && naturalCol >= 12;
-  const rowH = stretch ? Math.max(14, Math.min(36, naturalCol)) : 14;
-  const colTrack = stretch ? 'minmax(0,1fr)' : '12px';
+  // GitHub contribution 风格：固定 12px 小格 + 3px gap + max-content 宽度；不再按
+  // 容器宽度拉伸铺满（之前 1fr / 36px 行高又高又大），窄屏交给 .us-cal-scroll 横滑。
+  const LABEL_W = 22, GAP = 3, CELL = 12;
   let out = '<div class="us-cal-scroll"><div class="us-cal" role="grid" aria-rowcount="7" aria-colcount="' +
     nWeeks + '" data-weeks="' + nWeeks + '" style="grid-template-columns:' + LABEL_W +
-    'px repeat(' + nWeeks + ',' + colTrack + ');grid-template-rows:14px repeat(7,' + rowH +
-    'px);gap:' + GAP + 'px;' + (stretch ? 'width:100%' : 'width:max-content') + '">';
+    'px repeat(' + nWeeks + ',' + CELL + 'px);grid-template-rows:14px repeat(7,' + CELL +
+    'px);gap:' + GAP + 'px;width:max-content">';
   Object.keys(monthLabels).forEach(wk => {
     out += '<div class="us-cal-month" style="grid-row:1;grid-column:' + (Number(wk) + 2) + '">' +
       esc(monthLabels[wk]) + '</div>';
