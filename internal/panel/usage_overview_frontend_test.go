@@ -30,7 +30,8 @@ const ctx = { Date, Number, String, Math, RegExp, isNaN, parseFloat, parseInt, J
 vm.createContext(ctx);
 // 切片外的依赖以桩代之：模块级状态、时区/备注/图表与两个缓存格式化函数。
 vm.runInContext(
-  'let usDim="account", usCreditDim="account", usSort="total", usageData=null;let usDsRefIdx=0;' +
+  'let usDim="account", usCreditDim="account", usSort="total", usageData=null;let usDsRefIdx=0;let usDsRefDays=30;' +
+  'function usDsRefRangeSeries(){ return []; }' +
   'var tokenUnitStyle="english";' +
   'function trangeLabel(){ return "近7天"; }' +
   'function remarkName(u, h){ return h; }' +

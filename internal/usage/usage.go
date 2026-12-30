@@ -583,12 +583,15 @@ type Snapshot struct {
 	// deepseek_ref.go）：与 DeepSeekRef.Models 同序，只含有官网价或有积分样本的桶。
 	DeepSeekRefSeries []DeepSeekRefSeries `json:"deepseek_ref_series,omitempty"`
 	// DeepSeekRefDaily 近 30 天（含今天）按本地日历日聚合的官网价折算（用量页
-	// 「官网价折算 时序」固定口径）：不随窗口参数变化，每个参考模型 30 个日点，
-	// 无数据的日期补零点（见 deepseek_ref.go dsRefDailyAcc）。
+	// 「官网价折算 时序」近 30 天口径）：不随窗口参数变化，每个参考模型 30 个日点，
+	// 无数据的日期补零点（见 deepseek_ref.go dsRefDaysAcc）。
 	DeepSeekRefDaily []DeepSeekRefSeries `json:"deepseek_ref_daily,omitempty"`
-	Buckets          int                 `json:"buckets"`
-	FileBytes        int64               `json:"file_bytes"`
-	Since            string              `json:"since,omitempty"`
+	// DeepSeekRefYear 近一年（含今天，today-364d ~ today）按本地日历日的官网价折算：
+	// 口径与 DeepSeekRefDaily 相同，每个参考模型 365 个日点，不随窗口参数变化。
+	DeepSeekRefYear []DeepSeekRefSeries `json:"deepseek_ref_year,omitempty"`
+	Buckets         int                 `json:"buckets"`
+	FileBytes       int64               `json:"file_bytes"`
+	Since           string              `json:"since,omitempty"`
 	// LastError/FailedFlushes 落盘健康观测：失败计数与最近一次错误（面板可显示
 	// 「用量文件已 N 轮没写成功」）；零值省略，健康时不出现。
 	LastError     string `json:"last_error,omitempty"`
@@ -702,7 +705,7 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	matched := 0
 	dsRef := newDSRefAcc()
 	dsRefSeries := newDSRefSeriesAcc()
-	dsRefDaily := newDSRefDailyAcc(time.Now())
+	dsRefDays := newDSRefDaysAcc(time.Now()) // 近 30 天 / 近一年共用一次桶扫描
 	dsModelAgg := map[string]*dsModelAcc{}
 	for i := range bs {
 		b := &bs[i]
@@ -711,10 +714,10 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		}
 		// 一次解析，窗口过滤与官网价折算共用同一个时刻（"d:" 日桶 = 当日 00:00）。
 		bts, btOK := bucketTime(b.Scope)
-		// 近 30 天按天聚合独立于所选窗口：窗口外的桶也要计入（小时桶按各自时刻
-		// 判峰谷，日桶按谷价）。
+		// 近 30 天 / 近一年按天聚合独立于所选窗口：窗口外的桶也要计入（小时桶按
+		// 各自时刻判峰谷，日桶按谷价）；一次扫描同时供两份序列产出。
 		if btOK {
-			dsRefDaily.add(b, bts, strings.HasPrefix(b.Scope, "h:"))
+			dsRefDays.add(b, bts, strings.HasPrefix(b.Scope, "h:"))
 		}
 		if windowed {
 			// 解析失败的脏桶不进窗口聚合（也不该出现在任何口径里）。
@@ -849,7 +852,8 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	snap.DeepSeekRef = dsRef.finish(snap.Totals.Credits, snap.Totals.CreditSamples)
 	snap.DeepSeekRefByModel = dsModelRows(dsModelAgg)
 	snap.DeepSeekRefSeries = dsRefSeries.finish()
-	snap.DeepSeekRefDaily = dsRefDaily.finish()
+	snap.DeepSeekRefDaily = dsRefDays.finish(dsRefDays30)
+	snap.DeepSeekRefYear = dsRefDays.finish(dsRefDays365)
 	for i := range snap.ByAccount {
 		snap.ByAccount[i].Realm = acctRealm[snap.ByAccount[i].Key]
 	}
