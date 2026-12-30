@@ -2701,8 +2701,8 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
                 <input name="session_saving_credit_floor" type="number" min="0" placeholder="10">
                 <span class="hint">剩余积分 ≤ 该阈值视为耗尽并换号（默认 10）</span></label>
               <label class="fld"><span class="lb">会话空闲释放（分钟）</span>
-                <input name="session_saving_idle_minutes" type="number" min="1" placeholder="30">
-                <span class="hint">省积分模式下会话静置超过该分钟数即释放账号占用（默认 30；不影响关闭省积分模式时的缓存粘性 TTL）</span></label>
+                <input name="session_saving_idle_minutes" type="number" min="1" placeholder="5">
+                <span class="hint">省积分模式下会话静置超过该分钟数即释放账号占用（默认 5；不影响关闭省积分模式时的缓存粘性 TTL）</span></label>
             </div>
             <div style="margin:8px 0 4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <button type="button" class="xs ghost" id="btnSavingReset">清空会话占用</button>

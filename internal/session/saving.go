@@ -24,7 +24,7 @@ const (
 	SavingCooldownSwitch = "switch"
 
 	defaultSavingWaitSeconds = 60
-	defaultSavingIdleRelease = 30 * time.Minute
+	defaultSavingIdleRelease = 5 * time.Minute
 )
 
 // SavingConfig 省积分模式运行配置（由 config session_sticky.saving_* 映射，SetSaving 热更新）。
@@ -35,7 +35,7 @@ type SavingConfig struct {
 	WaitSeconds int
 	OnCooldown  string
 	// IdleRelease 省积分模式的空闲释放窗口：entry.lastActive 超过它即视为空闲释放，
-	// 不再占用账号（有效 TTL = min(模型 TTL, IdleRelease)）。<=0 归一为 30m。
+	// 不再占用账号（有效 TTL = min(模型 TTL, IdleRelease)）。<=0 归一为 5m。
 	IdleRelease time.Duration
 }
 

@@ -792,7 +792,7 @@ type Config struct {
 		// SavingOnCooldown 账号临时不可用（429 软冷却/在途占满）时："wait"|"switch"，默认 "wait"。
 		SavingOnCooldown string `json:"saving_on_cooldown"`
 		// SavingIdleMinutes 省积分模式的空闲释放窗口（分钟）：会话静置超过它即释放账号占用，
-		// 不再沿用可能被 smart_ttl 拉到 27h 的模型 TTL。默认 30；<=0 归一为 30。
+		// 不再沿用可能被 smart_ttl 拉到 27h 的模型 TTL。默认 5；<=0 归一为 5。
 		SavingIdleMinutes int `json:"saving_idle_minutes"`
 	} `json:"session_sticky"`
 
@@ -1201,7 +1201,7 @@ func Default() *Config {
 	c.SessionSticky.SavingBusyPolicy = "wait"
 	c.SessionSticky.SavingWaitSeconds = 60
 	c.SessionSticky.SavingOnCooldown = "wait"
-	c.SessionSticky.SavingIdleMinutes = 30
+	c.SessionSticky.SavingIdleMinutes = 5
 	// 每会话保留 3 个候选号（暖号复用）；超长不钉默认关（0）。
 	c.SessionSticky.HistoryDepth = 3
 	// 连接池按凭据隔离默认开启：这是身份隔离的一部分，不是性能调优。
@@ -2037,7 +2037,7 @@ func (c *Config) normalize() error {
 		c.SessionSticky.SavingOnCooldown = "wait"
 	}
 	if c.SessionSticky.SavingIdleMinutes <= 0 {
-		c.SessionSticky.SavingIdleMinutes = 30
+		c.SessionSticky.SavingIdleMinutes = 5
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {
