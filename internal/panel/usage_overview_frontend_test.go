@@ -39,6 +39,7 @@ vm.runInContext(
   'function renderUsageChart(){ }' +
   'function renderUsageSpeedChart(){ }' +
   'function renderUsageTtftChart(){ }' +
+  'function renderUsageDeepSeekRefChart(){ }' +
   // renderUsage 末尾还会填按小时表，那个函数在切片之外（切片止于 renderUsageChart 注释）。
   'function renderUsageHours(){ }' +
   'function fmtHit(){ return "—"; }' +

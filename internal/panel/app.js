@@ -4989,6 +4989,7 @@ function renderUsage(d) {
   renderUsageChart(usageData.series || []);
   renderUsageSpeedChart(usageData.series || []);
   renderUsageTtftChart(usageData.series || []);
+  renderUsageDeepSeekRefChart(usageData.deepseek_ref_series || [], drefCur);
   renderUsageHours(usageData.series || []);
 }
 
@@ -6115,6 +6116,146 @@ function renderUsageTtftChart(series) {
       return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
         chartTipRow('var(--bh-3)', 'TTFT', p.ms === null ? '—' : fmtMs(p.ms)) +
         chartTipRow('var(--ink-3)', '请求数', p.req + ' 次');
+    }
+  });
+}
+
+/* renderUsageDeepSeekRefChart 官网价折算时序折线图（「100 积分 ≈ 官网价」的时序版）。
+ *
+ * 数据：usageData.deepseek_ref_series 里与当前选中参考模型（上方卡片的点选状态
+ * usDsRefIdx / drefCur）ID 相同的那条 series 的 points；y = per_100_cny（元/100 积分）
+ * = 该桶 token 按官价折算的人民币 × 100 / 该桶实测积分。峰谷价由后端按桶时刻算好，
+ * 前端只画；无积分样本的桶没有 per_100_cny → 断线（不画成 0 元）。 */
+function renderUsageDeepSeekRefChart(series, model) {
+  const host = $('usDsRefChart');
+  if (!host) return;
+  const note = $('usDsRefNote');
+  const list = Array.isArray(series) ? series : [];
+  const wantId = model && model.id ? String(model.id) : '';
+  const sm = wantId ? list.find(s => s && String(s.id) === wantId) : null;
+  const srcPts = sm && Array.isArray(sm.points) ? sm.points : [];
+  const pts = [];
+  for (const p of srcPts) {
+    if (!p) continue;
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const v = Number(p.per_100_cny || 0);
+    pts.push({
+      t: t, scope: p.scope, raw: p.t,
+      v: v > 0 ? v : null,
+      cny: Number(p.cny || 0),
+      credits: Number(p.credits || 0),
+      samples: Number(p.credit_samples || 0),
+    });
+  }
+  const label = (model && model.label) ? String(model.label) : (sm && sm.label ? String(sm.label) : '');
+  if (!pts.length) {
+    chartHoverClear(host);
+    host.innerHTML = '<div class="us-empty">暂无积分样本（本窗口尚无官网价折算时序）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+  const valid = pts.filter(p => p.v !== null);
+  if (!valid.length) {
+    chartHoverClear(host);
+    host.innerHTML = '<div class="us-empty">暂无积分样本（该参考模型本窗口没有可折算的积分记录）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+
+  const W = 1200, H = 160, PL = 64, PR = 14, PT = 16, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+
+  let hi = valid[0];
+  let sum = 0;
+  for (const p of valid) {
+    sum += p.v;
+    if (p.v > hi.v) hi = p;
+  }
+  const avg = sum / valid.length;
+  const max = hi.v * 1.12;
+  // 金额刻度：常规值 2 位小数，小面额自动加位（避免整条轴都是 0.00）。
+  const tickFmt = (v) => v.toFixed(max >= 1 ? 2 : (max >= 0.1 ? 3 : 4));
+  const trimNum = (v) => {
+    const s = Number(v || 0).toFixed(4);
+    return s.indexOf('.') >= 0 ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
+  };
+  if (note) {
+    note.textContent = (label ? label + ' 官价 · ' : '') + valid.length + ' 个样本点 · 最高 ¥' +
+      hi.v.toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) + ' · 均值 ¥' + avg.toFixed(2);
+  }
+
+  const xOf = t => PL + (t - t0) / span * iw;
+  const yOf = v => PT + ih - ih * (v / max);
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - (ih * i / 4);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+           '" text-anchor="end">¥' + tickFmt(max * i / 4) + '</text>';
+  }
+  // 均值虚线（与 Token / TTFT 图同语言：虚线 = 参考线）
+  if (avg > 0 && avg < max) {
+    const y = yOf(avg);
+    out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
+           '" text-anchor="start">均值 ¥' + avg.toFixed(2) + '</text>';
+  }
+
+  // 折线：无样本处断线；每点小圆点带 <title>
+  let seg = [];
+  const flush = () => {
+    if (seg.length > 1) out += '<path class="dsrefline" d="' + smoothPath(seg) + '"/>';
+    seg = [];
+  };
+  for (const p of pts) {
+    if (p.v === null) { flush(); continue; }
+    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.v).toFixed(1));
+    seg.push({ x: x, y: y });
+    out += '<circle class="dsrefdot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+           '" r="1.8"><title>' + esc(p.raw) + '  ¥' + p.v.toFixed(2) + '</title></circle>';
+  }
+  flush();
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
+  // x 轴刻度：与上面几张图相同口径（6 个位置取最近的实际点）
+  const TICKS = Math.min(6, pts.length);
+  const usedLabel = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const d = Math.abs(pts[i].t - target);
+      if (d < best) { best = d; bi = i; }
+    }
+    if (usedLabel.has(bi)) continue;
+    usedLabel.add(bi);
+    const p = pts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+           '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
+  }
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
+  out += '</svg>';
+  host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: pts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => pts[i].v === null ? PT + ih : yOf(pts[i].v),
+    tipHtml: i => {
+      const p = pts[i];
+      return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
+        chartTipRow('var(--accent)', '100 积分 ≈', p.v === null ? '—' : '¥' + p.v.toFixed(2)) +
+        chartTipRow('var(--ink-3)', '该桶官网价', '¥' + p.cny.toFixed(2)) +
+        chartTipRow('var(--ink-3)', '该桶积分', trimNum(p.credits) + '（' + p.samples + ' 条样本）');
     }
   });
 }

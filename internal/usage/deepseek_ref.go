@@ -142,6 +142,108 @@ type DeepSeekRef struct {
 	Models        []DeepSeekRefPrice `json:"models"`
 }
 
+// DeepSeekRefSeries 单个参考模型的「100 积分 ≈ 官网价」时序（用量页折线图用）。
+// 每个 dsPrices 模型一条，顺序与 DeepSeekRef.Models 相同。
+type DeepSeekRefSeries struct {
+	ID     string             `json:"id"`
+	Label  string             `json:"label"`
+	Points []DeepSeekRefPoint `json:"points"`
+}
+
+// DeepSeekRefPoint 某参考模型在某个时间桶的官网价折算与实测积分。
+type DeepSeekRefPoint struct {
+	T             string  `json:"t"`       // 与 Snapshot.Series 的 Point.T 同格式
+	Scope         string  `json:"scope"`   // "hour" | "day"
+	CNY           float64 `json:"cny"`     // 该桶 token 按该参考模型官价折算的人民币（元）
+	Credits       float64 `json:"credits"` // 该桶实测积分（b.CR，仅 b.CRN>0 时累计）
+	CreditSamples int64   `json:"credit_samples"`
+	Per100CNY     float64 `json:"per_100_cny,omitempty"` // CNY*100/Credits；仅 Credits>0 且有样本时有值
+}
+
+// dsRefSeriesAcc 按 (参考模型, 时间桶) 累计官网价与实测积分，口径与 dsRefAcc 一致：
+// 小时桶按桶起点判峰谷价，日桶无小时信息按谷价（下界）。
+type dsRefSeriesAcc struct {
+	// points[模型下标][桶 scope 原串（"d:YYYY-MM-DD" / "h:YYYY-MM-DDTHH"）]
+	points []map[string]*dsRefSeriesPointAcc
+}
+
+type dsRefSeriesPointAcc struct {
+	cost    float64
+	credits float64
+	samples int64
+}
+
+func newDSRefSeriesAcc() dsRefSeriesAcc {
+	pts := make([]map[string]*dsRefSeriesPointAcc, len(dsPrices))
+	for i := range pts {
+		pts[i] = map[string]*dsRefSeriesPointAcc{}
+	}
+	return dsRefSeriesAcc{points: pts}
+}
+
+// add 把一个桶计进每个参考模型；无官网价也无积分样本的桶不建点。
+func (a *dsRefSeriesAcc) add(b *bucket, ts time.Time, hour bool) {
+	for i := range dsPrices {
+		cost := dsCostOf(&dsPrices[i], b, ts, hour)
+		var credits float64
+		var samples int64
+		if b.CRN > 0 {
+			credits, samples = b.CR, b.CRN
+		}
+		if cost <= 0 && samples == 0 {
+			continue
+		}
+		pa := a.points[i][b.Scope]
+		if pa == nil {
+			pa = &dsRefSeriesPointAcc{}
+			a.points[i][b.Scope] = pa
+		}
+		pa.cost += cost
+		pa.credits += credits
+		pa.samples += samples
+	}
+}
+
+// finish 输出每个参考模型的时序：日桶在前、小时桶在后，各按时间升序
+// （与 Snapshot.Series 同序，scope 字典序 "d:" < "h:" 且同前缀内即时间序）。
+// 只保留 (CNY>0 || CreditSamples>0) 的桶；数值统一 dsRound 精度。
+func (a *dsRefSeriesAcc) finish() []DeepSeekRefSeries {
+	out := make([]DeepSeekRefSeries, 0, len(dsPrices))
+	for i, p := range dsPrices {
+		m := a.points[i]
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		ser := DeepSeekRefSeries{ID: p.ID, Label: p.Label, Points: make([]DeepSeekRefPoint, 0, len(keys))}
+		for _, k := range keys {
+			pa := m[k]
+			pt := DeepSeekRefPoint{
+				Scope:         "hour",
+				T:             strings.TrimPrefix(k, "h:"),
+				CNY:           dsRound(pa.cost, 6),
+				Credits:       dsRound(pa.credits, 4),
+				CreditSamples: pa.samples,
+			}
+			if strings.HasPrefix(k, "d:") {
+				pt.Scope = "day"
+				pt.T = strings.TrimPrefix(k, "d:")
+			}
+			if pt.CNY <= 0 && pt.CreditSamples == 0 {
+				continue
+			}
+			// 与 dsRefAcc.finish 同口径：用未取整的累计费用算 100 积分等价官价。
+			if pa.credits > 0 && pa.samples > 0 {
+				pt.Per100CNY = dsRound(pa.cost*100/pa.credits, 4)
+			}
+			ser.Points = append(ser.Points, pt)
+		}
+		out = append(out, ser)
+	}
+	return out
+}
+
 // DeepSeekRefRow 按实际模型（与 Snapshot.ByModel 的 key 同口径）的官网价折算。
 type DeepSeekRefRow struct {
 	Key           string  `json:"key"`
