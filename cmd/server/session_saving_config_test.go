@@ -21,7 +21,7 @@ func TestSessionSavingDefaultsAndNormalize(t *testing.T) {
 		t.Fatalf("ParseConfig: %v", err)
 	}
 	ss := c.SessionSticky
-	if ss.SavingMode || ss.SavingCreditFloor != 10 || ss.SavingBusyPolicy != "wait" || ss.SavingWaitSeconds != 60 || ss.SavingOnCooldown != "wait" || ss.SavingIdleMinutes != 30 {
+	if ss.SavingMode || ss.SavingCreditFloor != 10 || ss.SavingBusyPolicy != "wait" || ss.SavingWaitSeconds != 60 || ss.SavingOnCooldown != "wait" || ss.SavingIdleMinutes != 5 {
 		t.Fatalf("saving defaults = %+v", ss)
 	}
 	c, err = ParseConfig([]byte(`{"session_sticky":{"saving_mode":true,"saving_credit_floor":-3,"saving_busy_policy":"bogus","saving_wait_seconds":0,"saving_on_cooldown":"bogus","saving_idle_minutes":0}}`))
@@ -29,7 +29,7 @@ func TestSessionSavingDefaultsAndNormalize(t *testing.T) {
 		t.Fatalf("ParseConfig normalize: %v", err)
 	}
 	ss = c.SessionSticky
-	if !ss.SavingMode || ss.SavingCreditFloor != 0 || ss.SavingBusyPolicy != "wait" || ss.SavingWaitSeconds != 60 || ss.SavingOnCooldown != "wait" || ss.SavingIdleMinutes != 30 {
+	if !ss.SavingMode || ss.SavingCreditFloor != 0 || ss.SavingBusyPolicy != "wait" || ss.SavingWaitSeconds != 60 || ss.SavingOnCooldown != "wait" || ss.SavingIdleMinutes != 5 {
 		t.Fatalf("normalized saving = %+v", ss)
 	}
 	c, err = ParseConfig([]byte(`{"session_sticky":{"saving_mode":true,"saving_credit_floor":7,"saving_busy_policy":"share","saving_wait_seconds":5,"saving_on_cooldown":"switch","saving_idle_minutes":45}}`))

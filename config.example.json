@@ -230,7 +230,7 @@
     "saving_busy_policy": "wait",
     "saving_wait_seconds": 60,
     "saving_on_cooldown": "wait",
-    "saving_idle_minutes": 30
+    "saving_idle_minutes": 5
   },
   "admin": {
     "enabled": false,
