@@ -993,3 +993,96 @@ func TestPrepareBodyDropsClientOnlyFields(t *testing.T) {
 		t.Fatalf("其余字段被误伤: %v", obj)
 	}
 }
+
+// TestPrepareBodyOptEffortPolicyClientFirst 验证网关档位策略启用后的「客户端优先」对齐：
+// 客户端档位在模型支持列表内 → 原样保留；对不上（不在 supported，含未知档位）→ 改用网关
+// 为该模型解析出的目标档（model_defaults 精确键 > 裸模型键 > default_effort），不再就近降级；
+// 策略关闭时保持旧的最近档行为。
+func TestPrepareBodyOptEffortPolicyClientFirst(t *testing.T) {
+	efforts := map[string][]string{
+		"deepseek-v4.1-flash": {"low", "high", "max"}, // CN 真实形状：无 medium
+		"glm-5.3":             {"low", "high", "max"},
+		"tie-default-low":     {"low", "high"}, // medium 与 low/high 同距，模型默认档 low
+	}
+	defaults := map[string]string{
+		"deepseek-v4.1-flash": "high",
+		"glm-5.3":             "high",
+		"tie-default-low":     "low",
+	}
+	clientFirst := &EffortPolicy{Enabled: true, ClientPriority: true, DefaultEffort: "high", OverrideScope: OverrideScopeLevel}
+	clientFirstMax := &EffortPolicy{Enabled: true, ClientPriority: true, DefaultEffort: "high", OverrideScope: OverrideScopeLevel,
+		ModelDefaults: map[string]string{"cn:deepseek-v4.1-flash": "max"}}
+	clientFirstOff := &EffortPolicy{Enabled: true, ClientPriority: true, DefaultEffort: "high", OverrideScope: OverrideScopeLevel,
+		ModelDefaults: map[string]string{"cn:deepseek-v4.1-flash": "off"}}
+	gatewayFirst := &EffortPolicy{Enabled: true, ClientPriority: false, DefaultEffort: "high", OverrideScope: OverrideScopeLevel}
+	disabled := &EffortPolicy{Enabled: false, ClientPriority: true, DefaultEffort: "high", OverrideScope: OverrideScopeLevel}
+
+	cases := []struct {
+		name       string
+		body       string
+		policy     *EffortPolicy
+		wantEffort string // 期望出站档位字段的值；"" 表示档位字段不应存在
+		wantThink  string // 期望 thinking.type；"" 不检查
+	}{
+		{"客户端档位受支持 → 保留客户端 max，不因网关默认 high 改写",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"max"}`, clientFirst, "max", ""},
+		{"客户端档位受支持（low）→ 保留客户端 low",
+			`{"model":"glm-5.3","reasoning_effort":"low"}`, clientFirst, "low", ""},
+		{"客户端 medium 对不上 → 改用网关默认档 high",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"medium"}`, clientFirst, "high", ""},
+		{"客户端 minimal 对不上 → 改用网关默认档 high",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"minimal"}`, clientFirst, "high", ""},
+		{"客户端未知档位 ultra 对不上 → 改用网关默认档 high",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"ultra"}`, clientFirst, "high", ""},
+		{"客户端 medium 对不上 → 改用按模型覆盖的网关档位 max（而非 default_effort high）",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"medium"}`, clientFirstMax, "max", ""},
+		{"tie-default-low：客户端 medium 对不上 → 用网关档位 high（旧最近档逻辑会选 low）",
+			`{"model":"tie-default-low","reasoning_effort":"medium"}`, clientFirst, "high", ""},
+		{"camelCase 字段对不上 → 保留原字段名并改用网关档位",
+			`{"model":"glm-5.3","reasoningEffort":"medium"}`, clientFirst, "high", ""},
+		{"客户端未发档位 → 补网关默认档 high",
+			`{"model":"deepseek-v4.1-flash"}`, clientFirst, "high", ""},
+		{"客户端发 off → 尊重客户端关闭思考（thinking.type=disabled，档位字段删除）",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"off"}`, clientFirst, "", "disabled"},
+		{"网关目标档 off + 客户端档位对不上 → 关闭思考",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"medium"}`, clientFirstOff, "", "disabled"},
+		{"网关优先（client_priority=false）→ 客户端受支持档位仍被改写为网关档位 high",
+			`{"model":"deepseek-v4.1-flash","reasoning_effort":"max"}`, gatewayFirst, "high", ""},
+		{"策略关闭 → 保持旧最近档行为：tie-default-low 的 medium 就近选模型默认档 low",
+			`{"model":"tie-default-low","reasoning_effort":"medium"}`, disabled, "low", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, eff := PrepareBodyOptWithEffortPolicy([]byte(c.body), false, efforts, defaults, nil, "cn", c.policy)
+			var m map[string]any
+			if err := json.Unmarshal(out, &m); err != nil {
+				t.Fatalf("unmarshal: %v (body=%s)", err, out)
+			}
+			var got string
+			present := false
+			if v, ok := m["reasoning_effort"].(string); ok {
+				got, present = v, true
+			} else if v, ok := m["reasoningEffort"].(string); ok {
+				got, present = v, true
+			}
+			if c.wantEffort == "" {
+				if present {
+					t.Errorf("档位字段应不存在，实际 %q", got)
+				}
+				if c.wantThink == "" && eff != "" {
+					t.Errorf("effective=%q want empty", eff)
+				}
+			} else if !present || got != c.wantEffort {
+				t.Errorf("出站档位=%q (present=%v) want %q", got, present, c.wantEffort)
+			} else if eff != c.wantEffort {
+				t.Errorf("effective=%q want %q", eff, c.wantEffort)
+			}
+			if c.wantThink != "" {
+				th, _ := m["thinking"].(map[string]any)
+				if th == nil || th["type"] != c.wantThink {
+					t.Errorf("thinking=%v want type %q", m["thinking"], c.wantThink)
+				}
+			}
+		})
+	}
+}
