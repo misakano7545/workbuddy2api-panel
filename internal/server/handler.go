@@ -1926,10 +1926,41 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return h.cfg.Session.SavingCreditFloor()
 	}
 	savingBusyReply := func() {
-		log.Printf("saving_busy: session=%s model=%s（省积分模式无空闲账号）", savingKeyTag, curModel)
-		msg := "省积分模式：所有账号都在服务其他会话，请稍后重试"
-		writeOpenAIErrorHint(w, http.StatusTooManyRequests, "saving_busy", msg,
-			"saving mode: all accounts are occupied by other sessions; retry shortly")
+		occupied, earliest := 0, time.Duration(0)
+		if h.cfg.Session != nil {
+			occupied, earliest = h.cfg.Session.BusyInfo()
+		}
+		total := 0
+		if h.cfg.Pool != nil {
+			t, _, _, disabled, _, _ := h.cfg.Pool.CountsDetailedWithPaused()
+			total = t - disabled
+			if total < 0 {
+				total = 0
+			}
+		}
+		freeIn := ""
+		if earliest > 0 {
+			freeIn = "（最早约 " + savingDurationText(earliest) + " 后空闲）"
+		}
+		msg := fmt.Sprintf("省积分模式：%d/%d 个账号都在服务其它会话%s。可稍后重试，或在顶栏关闭省积分模式", occupied, total, freeIn)
+		hint := fmt.Sprintf("saving mode: %d/%d accounts are serving other sessions; retry later or turn off saving mode in the panel top bar", occupied, total)
+		retry := 30
+		if earliest > 0 {
+			secs := int((earliest + time.Second - 1) / time.Second)
+			if secs < 1 {
+				secs = 1
+			}
+			retry = secs
+			if retry > 30 {
+				retry = 30
+			}
+			if retry < 5 {
+				retry = 5
+			}
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		log.Printf("saving_busy: session=%s model=%s occupied=%d/%d earliest_free=%s", savingKeyTag, curModel, occupied, total, earliest.Round(time.Second))
+		writeOpenAIErrorHint(w, http.StatusTooManyRequests, "saving_busy", msg, hint)
 		st.status = http.StatusTooManyRequests
 		st.outcome = reqlog.OutcomeHTTPError
 	}
@@ -4729,6 +4760,19 @@ const wafCooldownBase = 60 * time.Second
 //
 // extra 可选（最多一个）：长时间额度窗口的 retryable/reset_at 这类结构化字段。
 // 用变参而不是再造一个函数，是为了不惊动 30 个既有调用点。
+// savingDurationText 把剩余等待时长转成人话：<60s 用「N 秒」，否则「N 分钟」（向上取整）。
+func savingDurationText(d time.Duration) string {
+	secs := int((d + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	if secs < 60 {
+		return fmt.Sprintf("%d 秒", secs)
+	}
+	mins := (secs + 59) / 60
+	return fmt.Sprintf("%d 分钟", mins)
+}
+
 // sessionKeyPrefix 日志里只展示会话键前 8 个字符（避免把完整会话标识/派生哈希打进日志）。
 func sessionKeyPrefix(key string) string {
 	if key == "" {

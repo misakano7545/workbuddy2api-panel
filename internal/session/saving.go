@@ -24,6 +24,7 @@ const (
 	SavingCooldownSwitch = "switch"
 
 	defaultSavingWaitSeconds = 60
+	defaultSavingIdleRelease = 30 * time.Minute
 )
 
 // SavingConfig 省积分模式运行配置（由 config session_sticky.saving_* 映射，SetSaving 热更新）。
@@ -33,6 +34,9 @@ type SavingConfig struct {
 	BusyPolicy  string
 	WaitSeconds int
 	OnCooldown  string
+	// IdleRelease 省积分模式的空闲释放窗口：entry.lastActive 超过它即视为空闲释放，
+	// 不再占用账号（有效 TTL = min(模型 TTL, IdleRelease)）。<=0 归一为 30m。
+	IdleRelease time.Duration
 }
 
 // savingWaitTick 等待空闲号时的轮询间隔（Unbind/GC 还会通过 notify 立即唤醒）。
@@ -55,6 +59,9 @@ func normalizeSavingConfig(c SavingConfig) SavingConfig {
 	}
 	if c.CreditFloor < 0 {
 		c.CreditFloor = 0
+	}
+	if c.IdleRelease <= 0 {
+		c.IdleRelease = defaultSavingIdleRelease
 	}
 	return c
 }
@@ -117,36 +124,139 @@ func (r *Router) SavingCreditFloor() int64 {
 	return r.saving.CreditFloor
 }
 
-// Occupancy 返回当前活跃 entry 的 lead 去重数（供面板 overview 展示）。
-func (r *Router) Occupancy() int {
-	now := time.Now()
+// SavingIdleRelease 返回省积分模式的空闲释放窗口。
+func (r *Router) SavingIdleRelease() time.Duration {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.saving.IdleRelease
+}
+
+// effectiveTTL 返回 entry 的有效 TTL：saving 模式下取 min(模型 TTL, IdleRelease)，
+// 正常模式完全沿用模型 TTL（非 saving 行为不受 IdleRelease 影响）。
+// 调用方必须持有 r.mu（读锁或写锁）。
+func (r *Router) effectiveTTL(model string) time.Duration {
+	ttl := r.ttlForModel(model)
+	if r.saving.Enabled && r.saving.IdleRelease > 0 && r.saving.IdleRelease < ttl {
+		return r.saving.IdleRelease
+	}
+	return ttl
+}
+
+// occupancyAndEarliestLocked 统计当前有效占用（saving 模式下按 min(模型 TTL, IdleRelease)
+// 判定过期，旧会话空闲释放后不再占用）。调用方必须持有 r.mu（读锁或写锁）。
+func (r *Router) occupancyAndEarliestLocked(now time.Time) (occupied int, earliestFree time.Duration) {
 	seen := make(map[string]bool, len(r.entries))
+	var earliest time.Time
 	for _, e := range r.entries {
 		lead := e.lead()
 		if lead == "" {
 			continue
 		}
-		if expired(e, now, r.ttlForModel(e.model)) {
+		ttl := r.effectiveTTL(e.model)
+		if expired(e, now, ttl) {
 			continue
 		}
 		seen[lead] = true
+		until := e.lastActive.Add(ttl)
+		if earliest.IsZero() || until.Before(earliest) {
+			earliest = until
+		}
 	}
-	return len(seen)
+	occupied = len(seen)
+	if earliest.IsZero() {
+		return occupied, 0
+	}
+	d := earliest.Sub(now)
+	if d < 0 {
+		d = 0
+	}
+	return occupied, d
+}
+
+// Occupancy 返回当前活跃 entry 的 lead 去重数（供面板 overview 展示）。
+func (r *Router) Occupancy() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	n, _ := r.occupancyAndEarliestLocked(time.Now())
+	return n
+}
+
+// BusyInfo 返回当前有效占用账号数与最早释放倒计时（基于有效 TTL 到期时刻；
+// 无占用时 earliestFree=0）。供 handler 生成友好的 saving_busy 文案/Retry-After。
+func (r *Router) BusyInfo() (occupied int, earliestFree time.Duration) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.occupancyAndEarliestLocked(time.Now())
+}
+
+// ClearAllBindings 清空所有会话绑定（含 byUID 反向索引与持久化/Redis 镜像），
+// 唤醒等待空闲号的请求，返回清除条数。供面板「手动清空占用」使用。
+func (r *Router) ClearAllBindings() int {
+	r.mu.Lock()
+	keys := make([]string, 0, len(r.entries))
+	for key := range r.entries {
+		keys = append(keys, key)
+	}
+	r.entries = map[string]entry{}
+	r.byUID = map[string]string{}
+	r.broadcastLocked()
+	r.mu.Unlock()
+	for _, key := range keys {
+		r.cfg.Store.DelBind(key)
+	}
+	if len(keys) > 0 {
+	}
+	return len(keys)
 }
 
 // rebuildByUIDLocked 从 entries 重建 lead→key 反向索引。调用方须持有 r.mu 写锁。
 func (r *Router) rebuildByUIDLocked() {
+	now := time.Now()
 	m := make(map[string]string, len(r.entries))
 	for key, e := range r.entries {
-		if lead := e.lead(); lead != "" {
-			if _, exists := m[lead]; !exists {
-				m[lead] = key
-			}
+		lead := e.lead()
+		if lead == "" || expired(e, now, r.effectiveTTL(e.model)) {
+			continue
+		}
+		if _, exists := m[lead]; !exists {
+			m[lead] = key
 		}
 	}
 	r.byUID = m
+}
+
+// evictStaleLeadLocked 删除所有 lead==uid 且已空闲释放（过期）的旧 entry，返回被删 key
+// （调用方解锁后对这些 key 做 Store.DelBind）。保证新 key 接管 uid 时不会留下两个
+// key 同 lead，旧会话回来时按正常重新分配处理。调用方必须持有 r.mu 写锁。
+func (r *Router) evictStaleLeadLocked(uid string, now time.Time) []string {
+	var stale []string
+	for key, e := range r.entries {
+		if e.lead() != uid {
+			continue
+		}
+		if !expired(e, now, r.effectiveTTL(e.model)) {
+			continue
+		}
+		delete(r.entries, key)
+		stale = append(stale, key)
+		r.broadcastLocked()
+	}
+	if len(stale) > 0 {
+		if _, ok := r.byUID[uid]; ok {
+			if _, exists := r.entries[r.byUID[uid]]; !exists {
+				delete(r.byUID, uid)
+			}
+		}
+		if _, ok := r.byUID[uid]; !ok {
+			for key, e := range r.entries {
+				if e.lead() == uid {
+					r.byUID[uid] = key
+					break
+				}
+			}
+		}
+	}
+	return stale
 }
 
 // broadcastLocked 唤醒所有等待空闲号的请求。调用方须持有 r.mu 写锁。
@@ -221,7 +331,7 @@ func (r *Router) isOccupiedLocked(uid, excludeKey string, now time.Time) bool {
 	if !exists || e.lead() != uid {
 		return false
 	}
-	return !expired(e, now, r.ttlForModel(e.model))
+	return !expired(e, now, r.effectiveTTL(e.model))
 }
 
 // ResolveForModelCtx 省积分模式粘性解析：
@@ -296,7 +406,7 @@ func (r *Router) resolveSavingOnce(key, model string, exclude map[string]bool) (
 	// ── Fast path: RLock 快查（已有活跃绑定且 lead 可用 → touch 返回） ──
 	r.mu.RLock()
 	e, found := r.entries[key]
-	ttl := r.ttlForModel(model)
+	ttl := r.effectiveTTL(model)
 	r.mu.RUnlock()
 	if found && !expired(e, now, ttl) {
 		lead := e.lead()
@@ -308,7 +418,7 @@ func (r *Router) resolveSavingOnce(key, model string, exclude map[string]bool) (
 
 	// ── Slow path: 写锁 re-check 后分配 ──
 	r.mu.Lock()
-	ttl = r.ttlForModel(model)
+	ttl = r.effectiveTTL(model)
 	now = time.Now()
 	avail = r.availableSlice(model)
 	availSet = make(map[string]bool, len(avail))
@@ -356,9 +466,13 @@ func (r *Router) resolveSavingOnce(key, model string, exclude map[string]bool) (
 	}
 	if len(idle) > 0 {
 		uid = idle[hashIndex(key, len(idle))]
+		staleKeys := r.evictStaleLeadLocked(uid, now)
 		r.putEntryLocked(key, entry{uids: []string{uid}, lastActive: now, model: model})
 		r.cfg.Store.SetBind(key, uid, ttl)
 		r.mu.Unlock()
+		for _, k := range staleKeys {
+			r.cfg.Store.DelBind(k)
+		}
 		return uid, true, false
 	}
 	policy := r.saving.BusyPolicy
@@ -375,9 +489,13 @@ func (r *Router) resolveSavingOnce(key, model string, exclude map[string]bool) (
 	}
 	if policy == SavingBusyShare {
 		uid = filtered[hashIndex(key, len(filtered))]
+		staleKeys := r.evictStaleLeadLocked(uid, now)
 		r.putEntryLocked(key, entry{uids: []string{uid}, lastActive: now, model: model})
 		r.cfg.Store.SetBind(key, uid, ttl)
 		r.mu.Unlock()
+		for _, k := range staleKeys {
+			r.cfg.Store.DelBind(k)
+		}
 		return uid, true, false
 	}
 	r.mu.Unlock()

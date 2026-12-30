@@ -41,3 +41,19 @@ func (p *Panel) setSessionSaving(w http.ResponseWriter, r *http.Request) {
 		"saving_mode": req.Enabled,
 	})
 }
+
+// resetSessionSaving 手动清空省积分模式的所有会话占用（不修改配置）。
+//
+// 请求：POST /panel/api/session_saving_reset（body 可空）
+// 响应：{"ok":true,"cleared":N}
+func (p *Panel) resetSessionSaving(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.SavingReset == nil {
+		writeErr(w, http.StatusNotImplemented, "session saving reset not available")
+		return
+	}
+	cleared := p.cfg.SavingReset()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"cleared": cleared,
+	})
+}

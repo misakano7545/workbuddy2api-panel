@@ -410,7 +410,7 @@ func (r *Router) touch(key, uid string, now time.Time, model string) {
 		e.uids = e.uids[:1]
 	}
 	r.putEntryLocked(key, e)
-	ttl := r.ttlForModel(model)
+	ttl := r.effectiveTTL(model)
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, ttl)
 }
@@ -432,7 +432,7 @@ func (r *Router) BindForModel(key, uid, model string) {
 	}
 	now := time.Now()
 	r.mu.Lock()
-	ttl := r.ttlForModel(model)
+	ttl := r.effectiveTTL(model)
 	prev, found := r.entries[key]
 	if found && prev.lead() == uid {
 		// 已经是 lead：只滚动时间戳，跳过切片分配 + promote（每请求都会走到这里）。
@@ -455,9 +455,17 @@ func (r *Router) BindForModel(key, uid, model string) {
 	} else {
 		uids = []string{uid}
 	}
+	// saving 模式下若该 uid 的旧占用已空闲释放（stale），先删掉旧 key，避免两个 key 同 lead。
+	var staleKeys []string
+	if r.saving.Enabled {
+		staleKeys = r.evictStaleLeadLocked(uid, now)
+	}
 	r.putEntryLocked(key, entry{uids: uids, lastActive: now, model: model})
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, ttl)
+	for _, k := range staleKeys {
+		r.cfg.Store.DelBind(k)
+	}
 }
 
 // Demote 把 uid 从会话的 MRU 首位降级（后移），但**保留在候选列表里**。
@@ -558,7 +566,7 @@ func (r *Router) gcOnce(now time.Time) int {
 	r.mu.Lock()
 	var expiredKeys []string
 	for key, e := range r.entries {
-		if now.Sub(e.lastActive) > r.ttlForModel(e.model) {
+		if now.Sub(e.lastActive) > r.effectiveTTL(e.model) {
 			expiredKeys = append(expiredKeys, key)
 		}
 	}

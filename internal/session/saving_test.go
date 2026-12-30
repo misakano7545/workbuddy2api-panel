@@ -226,3 +226,182 @@ func TestSavingConfigNormalizeAndSetters(t *testing.T) {
 		t.Fatalf("non-saving 应允许多会话共享，got (%q,%v,%v)", u2, ok, busy)
 	}
 }
+
+func TestSavingIdleReleaseWindow(t *testing.T) {
+	r := newSavingRouter([]string{"a1"}, SavingConfig{
+		Enabled: true, BusyPolicy: SavingBusyError, IdleRelease: 100 * time.Millisecond,
+	})
+	u1, ok, _ := r.ResolveForModelCtx(context.Background(), "k1", "m")
+	if !ok || u1 != "a1" {
+		t.Fatalf("k1 resolve = (%q,%v)", u1, ok)
+	}
+	if _, ok, busy := r.ResolveForModelCtx(context.Background(), "k2", "m"); ok || !busy {
+		t.Fatalf("活跃占用时 k2 应 busy，got ok=%v busy=%v", ok, busy)
+	}
+	// 超过空闲释放窗口后旧 entry 不再占账号。
+	r.mu.Lock()
+	e := r.entries["k1"]
+	e.lastActive = time.Now().Add(-2 * time.Second)
+	r.entries["k1"] = e
+	r.mu.Unlock()
+	if n := r.Occupancy(); n != 0 {
+		t.Fatalf("空闲释放后 Occupancy=%d want 0", n)
+	}
+	if occ, earliest := r.BusyInfo(); occ != 0 || earliest != 0 {
+		t.Fatalf("空闲释放后 BusyInfo=(%d,%v) want (0,0)", occ, earliest)
+	}
+	// 新 key 能拿到该号，且旧 stale key 被删掉（不出现两个 key 同 lead）。
+	u2, ok, busy := r.ResolveForModelCtx(context.Background(), "k2", "m")
+	if !ok || busy || u2 != "a1" {
+		t.Fatalf("k2 应拿到释放的 a1，got (%q,%v,%v)", u2, ok, busy)
+	}
+	r.mu.RLock()
+	_, oldExists := r.entries["k1"]
+	_, newExists := r.entries["k2"]
+	by := r.byUID["a1"]
+	leadCount := 0
+	for _, en := range r.entries {
+		if en.lead() == "a1" {
+			leadCount++
+		}
+	}
+	r.mu.RUnlock()
+	if oldExists || !newExists || by != "k2" || leadCount != 1 {
+		t.Fatalf("旧 stale key 应被删除: old=%v new=%v byUID=%q leadCount=%d", oldExists, newExists, by, leadCount)
+	}
+	// 旧会话回来时不能抢走新 key 正在占用的号（独占 busy）。
+	if _, ok, busy := r.ResolveForModelCtx(context.Background(), "k1", "m"); ok || !busy {
+		t.Fatalf("旧 key 回来应正常重新分配/busy，不能双占: ok=%v busy=%v", ok, busy)
+	}
+	// 新 key 释放后旧 key 可重新拿到该号。
+	r.Unbind("k2")
+	if u, ok, _ := r.ResolveForModelCtx(context.Background(), "k1", "m"); !ok || u != "a1" {
+		t.Fatalf("释放后旧 key 应重新拿到 a1，got (%q,%v)", u, ok)
+	}
+}
+
+func TestSavingActiveEntryStaysExclusiveAndTouchRefreshes(t *testing.T) {
+	r := newSavingRouter([]string{"a1"}, SavingConfig{
+		Enabled: true, BusyPolicy: SavingBusyError, IdleRelease: time.Hour,
+	})
+	if _, ok, _ := r.ResolveForModelCtx(context.Background(), "k1", "m"); !ok {
+		t.Fatal("k1 resolve failed")
+	}
+	// 让 lastActive 变旧但仍在 1h 窗口内；同一会话再次解析会 touch 刷新。
+	r.mu.Lock()
+	e := r.entries["k1"]
+	e.lastActive = time.Now().Add(-30 * time.Minute)
+	r.entries["k1"] = e
+	r.mu.Unlock()
+	if n := r.Occupancy(); n != 1 {
+		t.Fatalf("窗口内仍应占用，Occupancy=%d", n)
+	}
+	if _, ok, _ := r.ResolveForModelCtx(context.Background(), "k1", "m"); !ok {
+		t.Fatal("同会话解析失败")
+	}
+	r.mu.RLock()
+	fresh := time.Since(r.entries["k1"].lastActive) < time.Minute
+	r.mu.RUnlock()
+	if !fresh {
+		t.Fatal("同会话活跃应 touch 刷新 lastActive")
+	}
+	if _, ok, busy := r.ResolveForModelCtx(context.Background(), "k2", "m"); ok || !busy {
+		t.Fatalf("活跃 entry 仍应独占: ok=%v busy=%v", ok, busy)
+	}
+}
+
+func TestSavingIdleReleaseIgnoredInNormalModeAndHotUpdate(t *testing.T) {
+	// 非 saving 模式：IdleRelease 不影响模型 TTL。
+	r := newSavingRouter([]string{"a1"}, SavingConfig{Enabled: false, IdleRelease: 50 * time.Millisecond})
+	r.BindForModel("k1", "a1", "m")
+	r.mu.Lock()
+	e := r.entries["k1"]
+	e.lastActive = time.Now().Add(-10 * time.Second)
+	r.entries["k1"] = e
+	r.mu.Unlock()
+	if n := r.Occupancy(); n != 1 {
+		t.Fatalf("非 saving 模式不应受 IdleRelease 影响，Occupancy=%d want 1", n)
+	}
+	if !r.HasBindingForModel("k1", "m") {
+		t.Fatal("非 saving 模式 10s 旧绑定仍在模型 TTL 内")
+	}
+
+	// saving 模式热更新 IdleRelease 生效：缩小窗口后旧 entry 立即不再占用。
+	r2 := newSavingRouter([]string{"a1"}, SavingConfig{Enabled: true, BusyPolicy: SavingBusyError, IdleRelease: time.Hour})
+	r2.BindForModel("k1", "a1", "m")
+	r2.mu.Lock()
+	e2 := r2.entries["k1"]
+	e2.lastActive = time.Now().Add(-10 * time.Minute)
+	r2.entries["k1"] = e2
+	r2.mu.Unlock()
+	if n := r2.Occupancy(); n != 1 {
+		t.Fatalf("10m 前活跃、窗口 1h 应仍占用: %d", n)
+	}
+	r2.SetSaving(SavingConfig{Enabled: true, BusyPolicy: SavingBusyError, IdleRelease: 5 * time.Minute})
+	if n := r2.Occupancy(); n != 0 {
+		t.Fatalf("热更新 IdleRelease=5m 后 10m 旧 entry 应释放: Occupancy=%d", n)
+	}
+	if r2.SavingIdleRelease() != 5*time.Minute {
+		t.Fatalf("SavingIdleRelease=%v want 5m", r2.SavingIdleRelease())
+	}
+}
+
+func TestSavingBusyInfo(t *testing.T) {
+	r := newSavingRouter([]string{"a1", "a2"}, SavingConfig{
+		Enabled: true, BusyPolicy: SavingBusyError, IdleRelease: 30 * time.Minute,
+	})
+	r.mu.Lock()
+	r.entries["k1"] = entry{uids: []string{"a1"}, lastActive: time.Now().Add(-20 * time.Minute), model: "m"}
+	r.entries["k2"] = entry{uids: []string{"a2"}, lastActive: time.Now().Add(-25 * time.Minute), model: "m"}
+	r.rebuildByUIDLocked()
+	r.mu.Unlock()
+	occ, earliest := r.BusyInfo()
+	if occ != 2 {
+		t.Fatalf("BusyInfo occupied=%d want 2", occ)
+	}
+	if earliest < 4*time.Minute || earliest > 6*time.Minute {
+		t.Fatalf("BusyInfo earliest=%v want ~5m（a2 最早释放）", earliest)
+	}
+	if r.ClearAllBindings() != 2 {
+		t.Fatal("ClearAllBindings 应返回 2")
+	}
+	if occ, earliest := r.BusyInfo(); occ != 0 || earliest != 0 {
+		t.Fatalf("清空后 BusyInfo=(%d,%v)", occ, earliest)
+	}
+}
+
+func TestSavingClearAllBindingsWakesWaiter(t *testing.T) {
+	r := newSavingRouter([]string{"a1", "a2"}, SavingConfig{
+		Enabled: true, BusyPolicy: SavingBusyWait, WaitSeconds: 2, IdleRelease: time.Hour,
+	})
+	r.BindForModel("k1", "a1", "m")
+	r.BindForModel("k2", "a2", "m")
+	oldTick := savingWaitTick
+	savingWaitTick = 10 * time.Millisecond
+	defer func() { savingWaitTick = oldTick }()
+	type res struct {
+		uid  string
+		ok   bool
+		busy bool
+	}
+	ch := make(chan res, 1)
+	go func() {
+		u, ok, busy := r.ResolveForModelCtx(context.Background(), "k3", "m")
+		ch <- res{u, ok, busy}
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if n := r.ClearAllBindings(); n != 2 {
+		t.Fatalf("ClearAllBindings=%d want 2", n)
+	}
+	select {
+	case got := <-ch:
+		if !got.ok || got.busy || (got.uid != "a1" && got.uid != "a2") {
+			t.Fatalf("清空后等待者应拿到空闲号，got %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ClearAllBindings 未唤醒等待者")
+	}
+	if n := r.Occupancy(); n != 1 {
+		t.Fatalf("等待者拿到号后 Occupancy=%d want 1", n)
+	}
+}
