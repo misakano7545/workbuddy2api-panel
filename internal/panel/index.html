@@ -1437,14 +1437,14 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   .chart-tooltip .tt-label { color: var(--ink-2); max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
   .chart-tooltip .tt-val { margin-left: auto; font-weight: 700; font-family: var(--mono); color: var(--ink); }
 
-  /* 用量页「使用日历」：GitHub contribution 风格（自适应格宽 + 5 档绿阶 + 悬停明细）。 */
+  /* 用量页「使用日历」：GitHub contribution 紧凑 12px 固定小格 + 5 档绿阶 + 悬停明细。 */
   .us-cal-scroll { overflow-x: auto; padding-bottom: 2px; }
   .us-cal { display: grid; width: max-content; align-items: center; }
   .us-cal-month { font: 10px var(--mono); color: var(--ink-3); white-space: nowrap;
     overflow: visible; align-self: end; justify-self: start; line-height: 1; }
   .us-cal-dow { display: flex; align-items: center; justify-content: flex-end; padding-right: 4px;
     font: 10px var(--mono); color: var(--ink-3); box-sizing: border-box; line-height: 1; }
-  .us-cal-cell { position: relative; width: 100%; height: 100%; padding: 0; margin: 0;
+  .us-cal-cell { position: relative; width: 12px; height: 12px; padding: 0; margin: 0;
     border: 0; border-radius: 3px; box-sizing: border-box; cursor: pointer;
     appearance: none; -webkit-appearance: none; background: transparent;
     transition: box-shadow .08s, opacity .12s; }

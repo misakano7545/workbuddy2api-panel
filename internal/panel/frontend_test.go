@@ -4053,7 +4053,11 @@ const cells = [...html.matchAll(/<button type="button" class="([^"]*)" data-usca
 const byDay = {};
 cells.forEach(c => { byDay[c.day] = c; });
 const beforeEmpty = {
-  weeks: html.includes('data-weeks="2"') && html.includes('repeat(2,minmax(0,1fr))') && html.includes('width:100%') && html.includes('repeat(7,36px)'),
+  weeks: html.includes('data-weeks="2"') &&
+    html.includes('grid-template-columns:22px repeat(2,12px)') &&
+    html.includes('grid-template-rows:14px repeat(7,12px)') &&
+    html.includes('width:max-content') &&
+    !html.includes('minmax(0,1fr)') && !html.includes('width:100%'),
   cells: cells.length,
   pads: (html.match(/class="us-cal-pad"/g) || []).length,
   months: html.includes('>1月<') && html.includes('>2月<'),
@@ -4083,7 +4087,7 @@ function fakeCell(day) {
   return {
     classList: mkClassList(),
     getAttribute: k => k === 'data-uscal-day' ? day : null,
-    getBoundingClientRect: () => ({ left: 100, top: 50, width: 26, height: 26 }),
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 12, height: 12 }),
   };
 }
 const fc25 = fakeCell('2024-01-25');
@@ -4092,7 +4096,7 @@ const hoverOk = tip.classList.contains('show') &&
   tip.innerHTML.includes('01-25 周四') && tip.innerHTML.includes('请求 1,234') &&
   tip.innerHTML.includes('总 tokens 1.00M') && tip.innerHTML.includes('缓存命中 90%') &&
   tip.innerHTML.includes('积分 123.46') && fc25.classList.contains('is-hover') &&
-  tip.style.left === '113px' && tip.style.top === '50px';
+  tip.style.left === '106px' && tip.style.top === '50px';
 host.onmouseleave();
 const leaveHiddenOk = !tip.classList.contains('show') && !fc25.classList.contains('is-hover');
 host.onclick({ target: fc25 });
