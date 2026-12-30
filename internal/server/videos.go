@@ -484,18 +484,52 @@ func (h *Handler) videos(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Upstream != nil {
 		modelRate = h.cfg.Upstream.ModelRate(realm, bare)
 	}
+	// 11140 连坐暂停期内不再拿号去提交（restrict.go，同 chat / 出图）。
+	if h.restrictionHeld(w, realm) {
+		st.status, st.outcome = http.StatusServiceUnavailable, "http_error"
+		return
+	}
+
 	tried := map[string]bool{}
 	var lastErr error
+	// 在途租约：提交是一次账号级调用，占名额；出片后的轮询能跑几分钟，不占。
+	// 函数出口（含 panic）统一释放，与 chat / 出图同一模式。
+	var heldUID string
+	defer func() {
+		if heldUID != "" {
+			h.cfg.Pool.Release(heldUID)
+		}
+	}()
+	slotWaited, slotBusy := false, false
 	for attempt := 0; attempt < videoAttempts; attempt++ {
 		a := h.cfg.Pool.PickExcludingForRealmCost(tried, bare, realm, videoCostEstimate(req))
 		if a == nil {
+			// 号都在途占满时先等一个名额再重选（issue #117 口径，同出图）。
+			if !slotWaited && h.cfg.Pool.SlotWaitForRealm(bare, realm) {
+				slotWaited = true
+				log.Printf("videos slot-wait: model=%s realm=%s 本域健康号都在途占满，最多等 %s 后重选一次（issue #117）",
+					bare, realm, busyWaitCap)
+				if !waitForSlot(r.Context(), h.cfg.Pool, bare, realm) {
+					break // 客户端已断连
+				}
+				attempt--
+				continue
+			}
+			slotBusy = onlyInFlightFull(h.cfg.Pool.NoPickForRealm(bare, realm, tried))
 			break
 		}
 		tried[a.UID] = true
 		st.uid, st.nick = a.UID, a.Nickname
 		st.attempts = attempt + 1
 
+		// Pick 已跳过满额账号，Acquire 只是并发抢名额的 CAS 兜底（同 chat）。
+		if !h.cfg.Pool.Acquire(a.UID) {
+			continue
+		}
+		heldUID = a.UID
 		data, err := h.cfg.Upstream.VideoGenerations(a, json.RawMessage(out))
+		h.cfg.Pool.Release(a.UID)
+		heldUID = ""
 		if err != nil {
 			lastErr = err
 			if proxypool.IsError(err) {
@@ -513,6 +547,9 @@ func (h *Handler) videos(w http.ResponseWriter, r *http.Request) {
 					ue.Status != http.StatusTooManyRequests
 				if !rejected {
 					h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, bare, ue)
+					if h.noteRestriction(a, ue.Kind, ue.Msg) {
+						break
+					}
 				}
 				if rejected || requestLevelFailFastKind(ue.Kind) {
 					if ue.Kind == upstream.ErrModelMissing && h.cfg.Upstream != nil {
@@ -591,7 +628,13 @@ func (h *Handler) videos(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case proxypool.IsError(lastErr):
 		status, code = http.StatusServiceUnavailable, "proxy_unavailable"
-	case len(tried) == 0:
+	case lastErr == nil && slotBusy:
+		// 号都是好的，只是在途名额全占着（等过一轮仍没腾出来）：429 + Retry-After
+		// 与 chat 同码同状态（issue #316），别报成「没有可用账号」。
+		status, code = http.StatusTooManyRequests, "pool_busy"
+		w.Header().Set("Retry-After", strconv.Itoa(poolBusyRetryAfterSec))
+		lastErr = errors.New("all accounts are busy with in-flight requests; retry after a short wait")
+	case lastErr == nil:
 		status, code = http.StatusServiceUnavailable, "no_account"
 		lastErr = fmt.Errorf("没有可用的 %s 账号（视频只在 %s 域出片）", realm, realm)
 	case errors.As(lastErr, &ue) && ue.Status >= 400:
