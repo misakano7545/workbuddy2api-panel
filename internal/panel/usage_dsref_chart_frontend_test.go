@@ -1,8 +1,8 @@
 package panel
 
-// 「官网价折算 时序」折线图的前端切片测试（node + vm，仿 usage_speed_gap_frontend_test.go）。
-// 钉住：SVG/折线/点/均值线/tooltip 绑定、无样本点断线、按选中模型取对应 series、空态文案，
-// 以及 index.html 中卡片位置（TTFT 之后、使用日历之前）与 renderUsage 的联动调用。
+// 「官网价折算 时序（近 30 天）」折线图的前端切片测试（node + vm，仿 usage_speed_gap_frontend_test.go）。
+// 钉住：30 个日点铺满时间轴、MM-DD 日标签、无样本日断线、正常/空日 tooltip 字段、
+// 切换模型跟随对应 series、旧字段（deepseek_ref_series）兜底、卡片标题与位置。
 
 import (
 	"encoding/json"
@@ -26,18 +26,18 @@ vm.runInContext(
   'function esc(s){ return String(s == null ? "" : s); }' +
   'function smoothPath(seg){ return "M" + seg.map(function(p){ return p.x + "," + p.y; }).join(" L"); }' +
   src.slice(start, end) + '\nthis.renderUsageDeepSeekRefChart=renderUsageDeepSeekRefChart;', ctx);
-const pt = (t, cny, per, cr, n) => ({ t: t, scope: 'hour', cny: cny, credits: cr, credit_samples: n, per_100_cny: per });
+const dayStr = k => {
+  const d = new Date(2026, 11, 1 + k); // 2026-12-01 起连续 30 天
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+};
+const pt = (k, cny, per, cr, n) => ({ t: dayStr(k), scope: 'day', cny: cny, credits: cr, credit_samples: n, per_100_cny: per });
+const zero = k => pt(k, 0, 0, 0, 0);
+const make = (vals) => vals.map((v, k) => v ? pt(k, v[0], v[1], v[2], v[3]) : zero(k));
+const flashVals = { 0: [10.04, 40, 5, 1], 1: [10.04, 40, 5, 1], 3: [5.02, 80, 5, 1], 4: [5.02, 80, 5, 1], 29: [5.02, 40, 5, 1] };
+const proVals = { 0: [36.3, 145.2, 5, 1], 1: [36.3, 145.2, 5, 1] };
 const series = [
-  { id: 'deepseek-v4-flash', label: 'V4 Flash', points: [
-    pt('2026-12-22T10', 10.04, 40, 5, 1),
-    pt('2026-12-22T11', 5.02, 0, 0, 0),
-    pt('2026-12-22T12', 5.02, 40, 5, 1),
-    pt('2026-12-22T13', 5.02, 80, 5, 1),
-  ] },
-  { id: 'deepseek-v4-pro', label: 'V4 Pro', points: [
-    pt('2026-12-22T10', 36.3, 145.2, 5, 1),
-    pt('2026-12-22T12', 18.15, 72.6, 5, 1),
-  ] },
+  { id: 'deepseek-v4-flash', label: 'V4 Flash', points: make(Array.from({ length: 30 }, (_, k) => flashVals[k])) },
+  { id: 'deepseek-v4-pro', label: 'V4 Pro', points: make(Array.from({ length: 30 }, (_, k) => proVals[k])) },
 ];
 const flash = { id: 'deepseek-v4-flash', label: 'V4 Flash' };
 const pro = { id: 'deepseek-v4-pro', label: 'V4 Pro' };
@@ -60,16 +60,16 @@ const run = (fs, model) => {
     bound: !!host.onmousemove && !!host.onmouseleave && !!meta,
     xs: meta ? meta.xs.length : 0,
     tip0: meta ? String(meta.tipHtml(0)) : '',
-    tip1: meta ? String(meta.tipHtml(1)) : '',
+    tip2: meta ? String(meta.tipHtml(2)) : '',
   };
 };
 const f = run(series, flash);
 const p = run(series, pro);
-const noSample = run([{ id: 'deepseek-v4-flash', label: 'V4 Flash', points: [pt('2026-12-22T10', 5.02, 0, 0, 0)] }], flash);
+const noSample = run([{ id: 'deepseek-v4-flash', label: 'V4 Flash', points: make(Array.from({ length: 30 }, (_, k) => null)) }], flash);
 const empty = run([], flash);
 const unknown = run(series, null);
 console.log(JSON.stringify({
-  flash: { svg: f.svg, paths: f.paths, dots: f.dots, avg: f.avg, hoverline: f.hoverline, bound: f.bound, xs: f.xs, note: f.note, tip0: f.tip0, tip1: f.tip1 },
+  flash: { svg: f.svg, paths: f.paths, dots: f.dots, avg: f.avg, hoverline: f.hoverline, bound: f.bound, xs: f.xs, note: f.note, tip0: f.tip0, tip2: f.tip2, html: f.html },
   pro: { svg: p.svg, paths: p.paths, dots: p.dots, bound: p.bound, xs: p.xs, note: p.note, tip0: p.tip0 },
   noSample: noSample.html,
   noSampleNote: noSample.note,
@@ -106,7 +106,8 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 			Xs        int    `json:"xs"`
 			Note      string `json:"note"`
 			Tip0      string `json:"tip0"`
-			Tip1      string `json:"tip1"`
+			Tip2      string `json:"tip2"`
+			Html      string `json:"html"`
 		} `json:"flash"`
 		Pro struct {
 			Svg   bool   `json:"svg"`
@@ -125,26 +126,32 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("解析 node 输出失败: %v\n%s", err, raw)
 	}
-	// Flash：4 个桶里第 2 个无样本 → 断线（前 1 点不成段，后 2 点 1 段），3 个实测点。
+	// Flash：30 个日点；有效点 0,1 / 3,4 各成一段（2 段折线），29 单独成点；无样本日断线。
 	fl := out.Flash
-	if !fl.Svg || fl.Paths != 1 || fl.Dots != 3 || !fl.Avg || !fl.Hoverline || !fl.Bound || fl.Xs != 4 {
-		t.Fatalf("flash chart structure wrong: %+v", fl)
+	if !fl.Svg || fl.Paths != 2 || fl.Dots != 5 || !fl.Avg || !fl.Hoverline || !fl.Bound || fl.Xs != 30 {
+		t.Fatalf("flash 30 天 chart structure wrong: paths=%d dots=%d xs=%d svg=%v bound=%v",
+			fl.Paths, fl.Dots, fl.Xs, fl.Svg, fl.Bound)
 	}
-	if !strings.Contains(fl.Note, "V4 Flash") || !strings.Contains(fl.Note, "均值 ¥") {
-		t.Fatalf("flash note 应带模型名与均值: %q", fl.Note)
+	if !strings.Contains(fl.Html, ">12-01<") || !strings.Contains(fl.Html, ">12-30<") {
+		t.Fatalf("x 轴应使用 MM-DD 日标签（12-01 / 12-30）")
 	}
-	if !strings.Contains(fl.Tip0, "2026-12-22T10") || !strings.Contains(fl.Tip0, "¥40.00") ||
+	if !strings.Contains(fl.Note, "近 30 天 · 按天 · V4 Flash 官价") ||
+		!strings.Contains(fl.Note, "5 个样本点") || !strings.Contains(fl.Note, "均值 ¥56.00") {
+		t.Fatalf("flash note 前缀/统计不对: %q", fl.Note)
+	}
+	if !strings.Contains(fl.Tip0, "2026-12-01") || !strings.Contains(fl.Tip0, "¥40.00") ||
 		!strings.Contains(fl.Tip0, "¥10.04") || !strings.Contains(fl.Tip0, "5（1 条样本）") {
 		t.Fatalf("flash tooltip[0] 缺字段: %s", fl.Tip0)
 	}
-	if !strings.Contains(fl.Tip1, "2026-12-22T11") || !strings.Contains(fl.Tip1, "—") ||
-		!strings.Contains(fl.Tip1, "0（0 条样本）") {
-		t.Fatalf("flash tooltip[1]（无样本桶）应显示占位: %s", fl.Tip1)
+	// 空样本日：100 积分与官网价都显示占位 —，积分 0 / 0 条样本。
+	if !strings.Contains(fl.Tip2, "2026-12-03") || strings.Count(fl.Tip2, "—") != 2 ||
+		!strings.Contains(fl.Tip2, "0（0 条样本）") || strings.Contains(fl.Tip2, "¥0.00") {
+		t.Fatalf("flash tooltip[2]（空样本日）应双占位 —: %s", fl.Tip2)
 	}
-	// 切到 Pro：取 pro 那条 series（值不同 → note/ tooltip 跟着换）。
+	// 切到 Pro：取 pro 那条 daily series（值不同 → note/tooltip 跟着换）。
 	pr := out.Pro
-	if !pr.Svg || pr.Paths != 1 || pr.Dots != 2 || !pr.Bound || pr.Xs != 2 {
-		t.Fatalf("pro chart structure wrong: %+v", pr)
+	if !pr.Svg || pr.Paths != 1 || pr.Dots != 2 || !pr.Bound || pr.Xs != 30 {
+		t.Fatalf("pro 30 天 chart structure wrong: %+v", pr)
 	}
 	if !strings.Contains(pr.Note, "V4 Pro") {
 		t.Fatalf("pro note 应带模型名: %q", pr.Note)
@@ -165,7 +172,8 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 	}
 }
 
-// 静态检查：卡片在 TTFT 之后、使用日历之前；renderUsage 传当前选中模型（drefCur）给新图。
+// 静态检查：卡片标题含「近 30 天」并位于 TTFT 之后、使用日历之前；
+// renderUsage 优先取 deepseek_ref_daily 并以 deepseek_ref_series 兜底，传当前选中模型 drefCur。
 func TestUsageDeepSeekRefChartWiring(t *testing.T) {
 	htmlRaw, err := os.ReadFile("index.html")
 	if err != nil {
@@ -184,12 +192,15 @@ func TestUsageDeepSeekRefChartWiring(t *testing.T) {
 	if !strings.Contains(html, `id="usDsRefNote"`) {
 		t.Fatal("缺少 #usDsRefNote")
 	}
+	if !strings.Contains(html, "官网价折算 时序（近 30 天）") {
+		t.Fatal("卡片标题应含「官网价折算 时序（近 30 天）」")
+	}
 	jsRaw, err := os.ReadFile("app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	js := string(jsRaw)
-	if !strings.Contains(js, "renderUsageDeepSeekRefChart(usageData.deepseek_ref_series || [], drefCur)") {
-		t.Fatal("renderUsage 应以当前选中模型 drefCur 调用 renderUsageDeepSeekRefChart")
+	if !strings.Contains(js, "renderUsageDeepSeekRefChart(usageData.deepseek_ref_daily || usageData.deepseek_ref_series || [], drefCur)") {
+		t.Fatal("renderUsage 应优先取 deepseek_ref_daily、旧字段 deepseek_ref_series 兜底，并传 drefCur")
 	}
 }

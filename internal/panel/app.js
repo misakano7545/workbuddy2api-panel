@@ -4666,7 +4666,8 @@ function renderUsage(d) {
   renderUsageChart(usageData.series || []);
   renderUsageSpeedChart(usageData.series || []);
   renderUsageTtftChart(usageData.series || []);
-  renderUsageDeepSeekRefChart(usageData.deepseek_ref_series || [], drefCur);
+  // 近 30 天按天口径（deepseek_ref_daily）；旧后端无该字段时退回窗口口径 series。
+  renderUsageDeepSeekRefChart(usageData.deepseek_ref_daily || usageData.deepseek_ref_series || [], drefCur);
   renderUsageHours(usageData.series || []);
 }
 
@@ -5860,8 +5861,9 @@ function renderUsageDeepSeekRefChart(series, model) {
     return s.indexOf('.') >= 0 ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
   };
   if (note) {
-    note.textContent = (label ? label + ' 官价 · ' : '') + valid.length + ' 个样本点 · 最高 ¥' +
-      hi.v.toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) + ' · 均值 ¥' + avg.toFixed(2);
+    note.textContent = '近 30 天 · 按天 · ' + (label ? label + ' 官价 · ' : '') + valid.length +
+      ' 个样本点 · 最高 ¥' + hi.v.toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) +
+      ' · 均值 ¥' + avg.toFixed(2);
   }
 
   const xOf = t => PL + (t - t0) / span * iw;
@@ -5931,7 +5933,8 @@ function renderUsageDeepSeekRefChart(series, model) {
       const p = pts[i];
       return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
         chartTipRow('var(--accent)', '100 积分 ≈', p.v === null ? '—' : '¥' + p.v.toFixed(2)) +
-        chartTipRow('var(--ink-3)', '该桶官网价', '¥' + p.cny.toFixed(2)) +
+        chartTipRow('var(--ink-3)', '该桶官网价',
+          (p.v === null && p.samples === 0 && p.cny === 0) ? '—' : '¥' + p.cny.toFixed(2)) +
         chartTipRow('var(--ink-3)', '该桶积分', trimNum(p.credits) + '（' + p.samples + ' 条样本）');
     }
   });

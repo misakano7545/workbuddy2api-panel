@@ -582,9 +582,13 @@ type Snapshot struct {
 	// DeepSeekRefSeries 各参考模型的「100 积分 ≈ 官网价」时序（折线图用，见
 	// deepseek_ref.go）：与 DeepSeekRef.Models 同序，只含有官网价或有积分样本的桶。
 	DeepSeekRefSeries []DeepSeekRefSeries `json:"deepseek_ref_series,omitempty"`
-	Buckets           int                 `json:"buckets"`
-	FileBytes         int64               `json:"file_bytes"`
-	Since             string              `json:"since,omitempty"`
+	// DeepSeekRefDaily 近 30 天（含今天）按本地日历日聚合的官网价折算（用量页
+	// 「官网价折算 时序」固定口径）：不随窗口参数变化，每个参考模型 30 个日点，
+	// 无数据的日期补零点（见 deepseek_ref.go dsRefDailyAcc）。
+	DeepSeekRefDaily []DeepSeekRefSeries `json:"deepseek_ref_daily,omitempty"`
+	Buckets          int                 `json:"buckets"`
+	FileBytes        int64               `json:"file_bytes"`
+	Since            string              `json:"since,omitempty"`
 	// 「用量文件已 N 轮没写成功」）；零值省略，健康时不出现。
 	LastError     string `json:"last_error,omitempty"`
 	FailedFlushes int    `json:"failed_flushes,omitempty"`
@@ -697,6 +701,7 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	matched := 0
 	dsRef := newDSRefAcc()
 	dsRefSeries := newDSRefSeriesAcc()
+	dsRefDaily := newDSRefDailyAcc(time.Now())
 	dsModelAgg := map[string]*dsModelAcc{}
 	for i := range bs {
 		b := &bs[i]
@@ -705,6 +710,11 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		}
 		// 一次解析，窗口过滤与官网价折算共用同一个时刻（"d:" 日桶 = 当日 00:00）。
 		bts, btOK := bucketTime(b.Scope)
+		// 近 30 天按天聚合独立于所选窗口：窗口外的桶也要计入（小时桶按各自时刻
+		// 判峰谷，日桶按谷价）。
+		if btOK {
+			dsRefDaily.add(b, bts, strings.HasPrefix(b.Scope, "h:"))
+		}
 		if windowed {
 			// 解析失败的脏桶不进窗口聚合（也不该出现在任何口径里）。
 			if !btOK {
@@ -838,6 +848,7 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	snap.DeepSeekRef = dsRef.finish(snap.Totals.Credits, snap.Totals.CreditSamples)
 	snap.DeepSeekRefByModel = dsModelRows(dsModelAgg)
 	snap.DeepSeekRefSeries = dsRefSeries.finish()
+	snap.DeepSeekRefDaily = dsRefDaily.finish()
 	for i := range snap.ByAccount {
 		snap.ByAccount[i].Realm = acctRealm[snap.ByAccount[i].Key]
 	}
