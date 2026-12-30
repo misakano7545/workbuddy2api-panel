@@ -42,8 +42,10 @@ let usageData = null;
 // （列表由 /panel/api/usage 的 deepseek_ref.models 给；默认第 0 个 = V4 Flash）。
 let usDsRefIdx = 0;
 // usDsRefDays「官网价折算 时序」当前范围（天）：30 = 近 30 天 / 365 = 近一年。
-// 与窗口选择（usRange）、参考模型选择（usDsRefIdx）互相独立。
+// usDsRefCredits「官网价折算 时序」展示额度（积分）：100 / 4000（同一份 per_100_cny ×40）。
+// 两者与窗口选择（usRange）、参考模型选择（usDsRefIdx）互相独立。
 let usDsRefDays = 30;
+let usDsRefCredits = 100;
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 
 const $ = id => document.getElementById(id);
@@ -5098,6 +5100,12 @@ if ($('usDsRefRange')) $('usDsRefRange').addEventListener('click', ev => {
   if (!b) return;
   usDsRefApplyRange(Number(b.dataset.days));
 });
+// 「官网价折算 时序」展示额度切换：100 积分 / 4000 积分（同一份数据 ×40 展示，与范围/模型独立）。
+if ($('usDsRefUnit')) $('usDsRefUnit').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-credits]');
+  if (!b) return;
+  usDsRefApplyCredits(Number(b.dataset.credits));
+});
 
 /* ── 用量页「使用日历」（GitHub contribution 风格）──────────────────
    固定看近 98 天（~14 周）每天的用量：每格=一天，颜色=当日总 tokens（5 档绿阶），
@@ -6238,6 +6246,11 @@ function renderUsageDeepSeekRefChart(series, model, days) {
   }
   const label = (model && model.label) ? String(model.label) : (sm && sm.label ? String(sm.label) : '');
   const rangeTxt = Number(days) === 365 ? '近一年' : '近 30 天';
+  // 展示额度：100 / 4000 积分（同一份 per_100_cny 数据，4000 积分 = ×40 展示）。
+  const credits = Number(usDsRefCredits) === 4000 ? 4000 : 100;
+  const mult = credits / 100;
+  const lb = $('usDsRefLegendLb');
+  if (lb) lb.textContent = credits + ' 积分 ≈ 官网价';
   if (!pts.length) {
     chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无积分样本（本窗口尚无官网价折算时序）。</div>';
@@ -6264,7 +6277,7 @@ function renderUsageDeepSeekRefChart(series, model, days) {
     if (p.v > hi.v) hi = p;
   }
   const avg = sum / valid.length;
-  const max = hi.v * 1.12;
+  const max = hi.v * mult * 1.12;
   // 金额刻度：常规值 2 位小数，小面额自动加位（避免整条轴都是 0.00）。
   const tickFmt = (v) => v.toFixed(max >= 1 ? 2 : (max >= 0.1 ? 3 : 4));
   const trimNum = (v) => {
@@ -6272,15 +6285,17 @@ function renderUsageDeepSeekRefChart(series, model, days) {
     return s.indexOf('.') >= 0 ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
   };
   if (note) {
-    note.textContent = rangeTxt + ' · 按天 · ' + (label ? label + ' 官价 · ' : '') + valid.length +
-      ' 个样本点 · 最高 ¥' + hi.v.toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) +
-      ' · 均值 ¥' + avg.toFixed(2);
+    note.textContent = rangeTxt + ' · 按天 · ' + credits + ' 积分 ≈ 官网价 · ' +
+      (label ? label + ' 官价 · ' : '') + valid.length +
+      ' 个样本点 · 最高 ¥' + (hi.v * mult).toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) +
+      ' · 均值 ¥' + (avg * mult).toFixed(2);
   }
 
   const xOf = t => PL + (t - t0) / span * iw;
-  const yOf = v => PT + ih - ih * (v / max);
+  const yOf = v => PT + ih - ih * (v * mult / max);
 
-  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + credits +
+            ' 积分 ≈ 官网价 (¥)" preserveAspectRatio="xMidYMid meet">';
   for (let i = 0; i <= 4; i++) {
     const y = PT + ih - (ih * i / 4);
     out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
@@ -6289,12 +6304,12 @@ function renderUsageDeepSeekRefChart(series, model, days) {
            '" text-anchor="end">¥' + tickFmt(max * i / 4) + '</text>';
   }
   // 均值虚线（与 Token / TTFT 图同语言：虚线 = 参考线）
-  if (avg > 0 && avg < max) {
+  if (avg > 0 && avg * mult < max) {
     const y = yOf(avg);
     out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
            '" y2="' + y.toFixed(1) + '"/>';
     out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
-           '" text-anchor="start">均值 ¥' + avg.toFixed(2) + '</text>';
+           '" text-anchor="start">均值 ¥' + (avg * mult).toFixed(2) + '</text>';
   }
 
   // 折线：无样本处断线；每点小圆点带 <title>
@@ -6309,7 +6324,8 @@ function renderUsageDeepSeekRefChart(series, model, days) {
     seg.push({ x: x, y: y });
     // 365 点比 30 点密一个量级：点半径收小，避免糊成一条粗线。
     out += '<circle class="dsrefdot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
-           '" r="' + (pts.length > 120 ? 1 : 1.8) + '"><title>' + esc(p.raw) + '  ¥' + p.v.toFixed(2) + '</title></circle>';
+           '" r="' + (pts.length > 120 ? 1 : 1.8) + '"><title>' + esc(p.raw) + '  ¥' +
+           (p.v * mult).toFixed(2) + '</title></circle>';
   }
   flush();
 
@@ -6344,7 +6360,8 @@ function renderUsageDeepSeekRefChart(series, model, days) {
     tipHtml: i => {
       const p = pts[i];
       return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
-        chartTipRow('var(--accent)', '100 积分 ≈', p.v === null ? '—' : '¥' + p.v.toFixed(2)) +
+        chartTipRow('var(--accent)', credits + ' 积分 ≈',
+          p.v === null ? '—' : '¥' + (p.v * mult).toFixed(2)) +
         chartTipRow('var(--ink-3)', '该桶官网价',
           (p.v === null && p.samples === 0 && p.cny === 0) ? '—' : '¥' + p.cny.toFixed(2)) +
         chartTipRow('var(--ink-3)', '该桶积分', trimNum(p.credits) + '（' + p.samples + ' 条样本）');
@@ -6375,6 +6392,24 @@ function usDsRefApplyRange(days) {
       if (el.classList) el.classList.toggle('on', Number(el.dataset.days) === usDsRefDays);
     }
   }
+  if (changed && usageData) renderUsage(usageData);
+}
+
+/* usDsRefApplyCredits 切「官网价折算 时序」展示额度（100 / 4000 积分）：同步
+   usDsRefCredits、按钮 on 态与 legend 文案，并用缓存 usageData 重画（不发网络请求；
+   范围 usDsRefDays 与模型 usDsRefIdx 保持不变）。 */
+function usDsRefApplyCredits(credits) {
+  const next = Number(credits) === 4000 ? 4000 : 100;
+  const changed = next !== usDsRefCredits;
+  usDsRefCredits = next;
+  const tabs = $('usDsRefUnit');
+  if (tabs && tabs.querySelectorAll) {
+    for (const el of tabs.querySelectorAll('button[data-credits]')) {
+      if (el.classList) el.classList.toggle('on', Number(el.dataset.credits) === usDsRefCredits);
+    }
+  }
+  const lb = $('usDsRefLegendLb');
+  if (lb) lb.textContent = usDsRefCredits + ' 积分 ≈ 官网价';
   if (changed && usageData) renderUsage(usageData);
 }
 
