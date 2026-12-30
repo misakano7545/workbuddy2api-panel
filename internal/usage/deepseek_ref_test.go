@@ -113,11 +113,11 @@ func TestDeepSeekRefDaily(t *testing.T) {
 		if daily[i].ID != p.ID || daily[i].Label != p.Label {
 			t.Errorf("daily[%d]=%s/%s want %s/%s", i, daily[i].ID, daily[i].Label, p.ID, p.Label)
 		}
-		if len(daily[i].Points) != dsRefDayCount {
-			t.Fatalf("daily[%d] points=%d want %d", i, len(daily[i].Points), dsRefDayCount)
+		if len(daily[i].Points) != dsRefDays30 {
+			t.Fatalf("daily[%d] points=%d want %d", i, len(daily[i].Points), dsRefDays30)
 		}
 		for k, pt := range daily[i].Points {
-			wantDay := today.AddDate(0, 0, -(dsRefDayCount - 1 - k)).Format(dayLayout)
+			wantDay := today.AddDate(0, 0, -(dsRefDays30 - 1 - k)).Format(dayLayout)
 			if pt.T != wantDay || pt.Scope != "day" {
 				t.Fatalf("daily[%d].Points[%d]=%s/%s want %s/day", i, k, pt.T, pt.Scope, wantDay)
 			}
@@ -180,6 +180,123 @@ func TestDeepSeekRefDaily(t *testing.T) {
 	ptPro10 := find(pr, 10)
 	if ptPro10.CNY != 0 || ptPro10.CreditSamples != 0 || ptPro10.Per100CNY != 0 {
 		t.Errorf("10d-ago pro 应补零点: %+v", ptPro10)
+	}
+}
+
+// TestDeepSeekRefYear 钉住「官网价折算 时序」近一年口径：365 个日点、边界
+// today-364d 计入 / today-365d 不计入、无数据日零值、最近一天含数据、与 daily
+// 同一天数值一致、两个模型，且不随窗口参数变化。
+func TestDeepSeekRefYear(t *testing.T) {
+	oldLocal := time.Local
+	time.Local = dsCST
+	defer func() { time.Local = oldLocal }()
+
+	now := time.Now().In(dsCST)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, dsCST)
+	at := func(daysAgo, hour int) time.Time {
+		return today.AddDate(0, 0, -daysAgo).Add(time.Duration(hour) * time.Hour)
+	}
+	rec := New("")
+	toks := Delta{
+		PromptTokens: 2_000_000, HasPromptTokens: true,
+		CompletionTokens: 1_000_000, HasCompletion: true,
+		TotalTokens: 3_000_000, HasTotal: true,
+		CacheHitTokens: 1_000_000, CacheMissTokens: 1_000_000, HasCache: true,
+	}
+	todayD := toks
+	todayD.Credit, todayD.HasCredit = 4, true
+	rec.Add(at(0, 10), "cn", "u1", "deepseek-v4.1-flash", todayD, true) // 今天：有 token + 1 条积分
+	rec.Add(at(10, 10), "cn", "u1", "deepseek-v4.1-flash", toks, true)  // 10 天前：仅 token
+	rec.Add(at(364, 10), "cn", "u1", "deepseek-v4.1-flash", toks, true) // 边界：计入
+	edge := toks
+	edge.Credit, edge.HasCredit = 9, true
+	rec.Add(at(365, 10), "cn", "u1", "deepseek-v4.1-flash", edge, true) // 边界外：不计入
+
+	// 窗口故意收窄到 1 小时：近一年序列不随窗口变化。
+	snap := rec.SnapshotWindow(Window{Hours: 1}, nil, nil)
+	year := snap.DeepSeekRefYear
+	if len(year) != 2 {
+		t.Fatalf("year models=%d want 2", len(year))
+	}
+	for i, p := range dsPrices {
+		if year[i].ID != p.ID || year[i].Label != p.Label {
+			t.Errorf("year[%d]=%s/%s want %s/%s", i, year[i].ID, year[i].Label, p.ID, p.Label)
+		}
+		if len(year[i].Points) != dsRefDays365 {
+			t.Fatalf("year[%d] points=%d want %d", i, len(year[i].Points), dsRefDays365)
+		}
+		if year[i].Points[0].T != at(364, 0).Format(dayLayout) ||
+			year[i].Points[dsRefDays365-1].T != today.Format(dayLayout) {
+			t.Fatalf("year[%d] 首尾=%s..%s want %s..%s", i, year[i].Points[0].T,
+				year[i].Points[dsRefDays365-1].T, at(364, 0).Format(dayLayout), today.Format(dayLayout))
+		}
+		for k, pt := range year[i].Points {
+			wantDay := today.AddDate(0, 0, -(dsRefDays365 - 1 - k)).Format(dayLayout)
+			if pt.T != wantDay || pt.Scope != "day" {
+				t.Fatalf("year[%d].Points[%d]=%s/%s want %s/day", i, k, pt.T, pt.Scope, wantDay)
+			}
+		}
+	}
+
+	find := func(s DeepSeekRefSeries, daysAgo int) DeepSeekRefPoint {
+		key := at(daysAgo, 0).Format(dayLayout)
+		for _, pt := range s.Points {
+			if pt.T == key {
+				return pt
+			}
+		}
+		t.Fatalf("year %s 缺少 %s", s.ID, key)
+		return DeepSeekRefPoint{}
+	}
+	b := &bucket{PT: 2_000_000, CT: 1_000_000, TT: 3_000_000, CH: 1_000_000, CM: 1_000_000}
+	wantTodayFlash := dsCostOf(&dsPrices[0], b, at(0, 10), true)
+	fl := year[0]
+	// 今天有数据，且与 daily 口径同一天数值一致。
+	ptToday := find(fl, 0)
+	if math.Abs(ptToday.CNY-wantTodayFlash) > 1e-6 || ptToday.Credits != 4 ||
+		ptToday.CreditSamples != 1 || math.Abs(ptToday.Per100CNY-dsRound(wantTodayFlash*100/4, 4)) > 1e-6 {
+		t.Errorf("year today flash=%+v want CNY=%v credits=4 samples=1", ptToday, wantTodayFlash)
+	}
+	if len(snap.DeepSeekRefDaily) != 2 || len(snap.DeepSeekRefDaily[0].Points) != dsRefDays30 {
+		t.Fatalf("daily 应保持 30 天不变: %+v", snap.DeepSeekRefDaily)
+	}
+	var dailyToday DeepSeekRefPoint
+	for _, pt := range snap.DeepSeekRefDaily[0].Points {
+		if pt.T == today.Format(dayLayout) {
+			dailyToday = pt
+		}
+	}
+	if dailyToday != ptToday {
+		t.Errorf("daily today=%+v want 与 year today=%+v 一致", dailyToday, ptToday)
+	}
+	// 无数据日（200 天前）补零且无 per_100_cny。
+	ptEmpty := find(fl, 200)
+	if ptEmpty.CNY != 0 || ptEmpty.Credits != 0 || ptEmpty.CreditSamples != 0 || ptEmpty.Per100CNY != 0 {
+		t.Errorf("200d-ago 应补零点: %+v", ptEmpty)
+	}
+	// 边界 today-364d 计入（首点），today-365d 不计入（不在列表，且合计不漂移）。
+	ptEdge := find(fl, 364)
+	wantEdge := dsCostOf(&dsPrices[0], b, at(364, 10), true)
+	if math.Abs(ptEdge.CNY-wantEdge) > 1e-6 || ptEdge.CreditSamples != 0 {
+		t.Errorf("today-364d=%+v want CNY=%v（边界计入）", ptEdge, wantEdge)
+	}
+	sum := 0.0
+	for _, pt := range fl.Points {
+		sum += pt.CNY
+	}
+	wantSum := wantTodayFlash + dsCostOf(&dsPrices[0], b, at(10, 10), true) + wantEdge
+	if math.Abs(sum-wantSum) > 1e-5 {
+		t.Errorf("year flash CNY 合计=%v want %v（today-365d 不应计入）", sum, wantSum)
+	}
+	// Pro 模型同口径。
+	pr := year[1]
+	ptProToday := find(pr, 0)
+	wantProToday := dsCostOf(&dsPrices[1], b, at(0, 10), true)
+	if math.Abs(ptProToday.CNY-wantProToday) > 1e-6 || ptProToday.Credits != 4 || ptProToday.CreditSamples != 1 {
+		t.Errorf("year pro today=%+v want CNY=%v credits=4", ptProToday, wantProToday)
+	}
+	if ptProEmpty := find(pr, 200); ptProEmpty.CNY != 0 || ptProEmpty.Per100CNY != 0 {
+		t.Errorf("year pro 200d-ago 应补零点: %+v", ptProEmpty)
 	}
 }
 

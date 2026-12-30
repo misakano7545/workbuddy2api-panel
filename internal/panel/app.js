@@ -41,6 +41,9 @@ let usageData = null;
 // usDsRefIdx「100 积分 ≈ 官网价」卡片当前选中的 DeepSeek 参考模型下标
 // （列表由 /panel/api/usage 的 deepseek_ref.models 给；默认第 0 个 = V4 Flash）。
 let usDsRefIdx = 0;
+// usDsRefDays「官网价折算 时序」当前范围（天）：30 = 近 30 天 / 365 = 近一年。
+// 与窗口选择（usRange）、参考模型选择（usDsRefIdx）互相独立。
+let usDsRefDays = 30;
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 
 const $ = id => document.getElementById(id);
@@ -4666,8 +4669,9 @@ function renderUsage(d) {
   renderUsageChart(usageData.series || []);
   renderUsageSpeedChart(usageData.series || []);
   renderUsageTtftChart(usageData.series || []);
-  // 近 30 天按天口径（deepseek_ref_daily）；旧后端无该字段时退回窗口口径 series。
-  renderUsageDeepSeekRefChart(usageData.deepseek_ref_daily || usageData.deepseek_ref_series || [], drefCur);
+  // 官网价折算时序（固定按天，不随窗口）：按 usDsRefDays 取近 30 天 / 近一年数据源，
+  // 旧后端缺 daily/year 字段时退回窗口口径 deepseek_ref_series。
+  renderUsageDeepSeekRefChart(usDsRefRangeSeries(usageData, usDsRefDays), drefCur, usDsRefDays);
   renderUsageHours(usageData.series || []);
 }
 
@@ -4688,6 +4692,12 @@ if ($('usSort')) $('usSort').onchange = () => {
   usSort = $('usSort').value;
   renderUsageDim();
 };
+// 「官网价折算 时序」范围切换：近 30 天 / 近一年（均按天，与窗口、模型选择独立）。
+if ($('usDsRefRange')) $('usDsRefRange').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-days]');
+  if (!b) return;
+  usDsRefApplyRange(Number(b.dataset.days));
+});
 
 /* ── 用量页「使用日历」（GitHub contribution 风格）──────────────────
    固定看近 98 天（~14 周）每天的用量：每格=一天，颜色=当日总 tokens（5 档绿阶），
@@ -5804,7 +5814,7 @@ function renderUsageTtftChart(series) {
  * usDsRefIdx / drefCur）ID 相同的那条 series 的 points；y = per_100_cny（元/100 积分）
  * = 该桶 token 按官价折算的人民币 × 100 / 该桶实测积分。峰谷价由后端按桶时刻算好，
  * 前端只画；无积分样本的桶没有 per_100_cny → 断线（不画成 0 元）。 */
-function renderUsageDeepSeekRefChart(series, model) {
+function renderUsageDeepSeekRefChart(series, model, days) {
   const host = $('usDsRefChart');
   if (!host) return;
   const note = $('usDsRefNote');
@@ -5827,6 +5837,7 @@ function renderUsageDeepSeekRefChart(series, model) {
     });
   }
   const label = (model && model.label) ? String(model.label) : (sm && sm.label ? String(sm.label) : '');
+  const rangeTxt = Number(days) === 365 ? '近一年' : '近 30 天';
   if (!pts.length) {
     chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无积分样本（本窗口尚无官网价折算时序）。</div>';
@@ -5861,7 +5872,7 @@ function renderUsageDeepSeekRefChart(series, model) {
     return s.indexOf('.') >= 0 ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
   };
   if (note) {
-    note.textContent = '近 30 天 · 按天 · ' + (label ? label + ' 官价 · ' : '') + valid.length +
+    note.textContent = rangeTxt + ' · 按天 · ' + (label ? label + ' 官价 · ' : '') + valid.length +
       ' 个样本点 · 最高 ¥' + hi.v.toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) +
       ' · 均值 ¥' + avg.toFixed(2);
   }
@@ -5896,8 +5907,9 @@ function renderUsageDeepSeekRefChart(series, model) {
     if (p.v === null) { flush(); continue; }
     const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.v).toFixed(1));
     seg.push({ x: x, y: y });
+    // 365 点比 30 点密一个量级：点半径收小，避免糊成一条粗线。
     out += '<circle class="dsrefdot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
-           '" r="1.8"><title>' + esc(p.raw) + '  ¥' + p.v.toFixed(2) + '</title></circle>';
+           '" r="' + (pts.length > 120 ? 1 : 1.8) + '"><title>' + esc(p.raw) + '  ¥' + p.v.toFixed(2) + '</title></circle>';
   }
   flush();
 
@@ -5938,6 +5950,32 @@ function renderUsageDeepSeekRefChart(series, model) {
         chartTipRow('var(--ink-3)', '该桶积分', trimNum(p.credits) + '（' + p.samples + ' 条样本）');
     }
   });
+}
+
+/* usDsRefRangeSeries 按范围（365 = 近一年 / 其他 = 近 30 天）取「官网价折算 时序」数据源：
+   近一年用 deepseek_ref_year，近 30 天用 deepseek_ref_daily，旧后端缺字段时都退回
+   窗口口径 deepseek_ref_series。 */
+function usDsRefRangeSeries(d, days) {
+  const data = d || {};
+  if (Number(days) === 365) {
+    return data.deepseek_ref_year || data.deepseek_ref_daily || data.deepseek_ref_series || [];
+  }
+  return data.deepseek_ref_daily || data.deepseek_ref_series || [];
+}
+
+/* usDsRefApplyRange 切「官网价折算 时序」范围（30 / 365）：同步 usDsRefDays 与按钮
+   on 态，并用缓存 usageData 重画（不发网络请求；模型下标 usDsRefIdx 保持不变）。 */
+function usDsRefApplyRange(days) {
+  const next = Number(days) === 365 ? 365 : 30;
+  const changed = next !== usDsRefDays;
+  usDsRefDays = next;
+  const tabs = $('usDsRefRange');
+  if (tabs && tabs.querySelectorAll) {
+    for (const el of tabs.querySelectorAll('button[data-days]')) {
+      if (el.classList) el.classList.toggle('on', Number(el.dataset.days) === usDsRefDays);
+    }
+  }
+  if (changed && usageData) renderUsage(usageData);
 }
 
 // fmtTokTip 图表 tooltip 的数值格式（与柱体标签同口径；前端测试以此为切片标记）。

@@ -289,37 +289,43 @@ func (a *dsRefAcc) finish(credits float64, samples int64) *DeepSeekRef {
 	return r
 }
 
-// dsRefDayCount 「官网价折算 时序」固定展示的近 N 天（含今天）。
-const dsRefDayCount = 30
+// 「官网价折算 时序」支持的按天范围：近 30 天 / 近一年（均含今天）。
+const (
+	dsRefDays30  = 30
+	dsRefDays365 = 365
+)
 
-// dsRefDailyAcc 近 30 天（含今天，本地日历日）的官网价折算聚合，供用量页
-// 「官网价折算 时序」折线图。口径与所选窗口无关（不随 hours/from/to 变化）：
-// 小时桶按各自时刻判峰谷价，日桶按谷价；每个参考模型一条完整 30 天序列，
-// 无数据的日期也保留零点（前端时间轴固定铺满一个月、无样本日断线）。
-type dsRefDailyAcc struct {
-	days   []string // 升序的 30 个本地日期（YYYY-MM-DD），含今天
-	points []map[string]*dsRefSeriesPointAcc
+// dsRefDaysAcc 按本地日历日聚合的官网价折算，供用量页「官网价折算 时序」折线图
+// （可切近 30 天 / 近一年）。同一次桶扫描把近一年内的桶归集到 points（按天），
+// finish(days) 再按所选范围产出完整日序列：范围与所选窗口无关（不随 hours/from/to
+// 变化）；小时桶按各自时刻判峰谷价，日桶按谷价；无数据的日期保留零点（前端时间轴
+// 固定铺满、无样本日断线）。
+type dsRefDaysAcc struct {
+	today    time.Time // 本地日历日 00:00（含当天）
+	firstDay string    // today-364d 的日期串（最小可计入日期）
+	lastDay  string    // today 的日期串
+	points   []map[string]*dsRefSeriesPointAcc
 }
 
-func newDSRefDailyAcc(today time.Time) *dsRefDailyAcc {
+func newDSRefDaysAcc(today time.Time) *dsRefDaysAcc {
 	t := today.In(time.Local)
 	t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local)
-	start := t.AddDate(0, 0, -(dsRefDayCount - 1))
-	days := make([]string, 0, dsRefDayCount)
-	for d := start; !d.After(t); d = d.AddDate(0, 0, 1) {
-		days = append(days, d.Format(dayLayout))
-	}
 	pts := make([]map[string]*dsRefSeriesPointAcc, len(dsPrices))
 	for i := range pts {
 		pts[i] = map[string]*dsRefSeriesPointAcc{}
 	}
-	return &dsRefDailyAcc{days: days, points: pts}
+	return &dsRefDaysAcc{
+		today:    t,
+		firstDay: t.AddDate(0, 0, -(dsRefDays365 - 1)).Format(dayLayout),
+		lastDay:  t.Format(dayLayout),
+		points:   pts,
+	}
 }
 
-// add 把一个桶计入它的本地日历日；超出近 30 天范围的桶忽略。与窗口过滤无关。
-func (a *dsRefDailyAcc) add(b *bucket, ts time.Time, hour bool) {
+// add 把一个桶计入它的本地日历日；近一年范围外的桶忽略。与窗口过滤无关。
+func (a *dsRefDaysAcc) add(b *bucket, ts time.Time, hour bool) {
 	day := ts.In(time.Local).Format(dayLayout)
-	if len(a.days) == 0 || day < a.days[0] || day > a.days[len(a.days)-1] {
+	if day < a.firstDay || day > a.lastDay {
 		return
 	}
 	for i := range dsPrices {
@@ -336,14 +342,25 @@ func (a *dsRefDailyAcc) add(b *bucket, ts time.Time, hour bool) {
 	}
 }
 
-// finish 输出每个参考模型的完整 30 天序列（日期升序；无数据的日期为零点，
-// Per100CNY 仅在 credits>0 且有样本时给出，其余省略）。
-func (a *dsRefDailyAcc) finish() []DeepSeekRefSeries {
+// finish 输出每个参考模型的完整 days 天序列（含今天、日期升序；无数据的日期为零点，
+// Per100CNY 仅在 credits>0 且有样本时给出，其余省略）。days 上限为近一年。
+func (a *dsRefDaysAcc) finish(days int) []DeepSeekRefSeries {
+	if days < 1 {
+		days = dsRefDays30
+	}
+	if days > dsRefDays365 {
+		days = dsRefDays365
+	}
+	dayKeys := make([]string, 0, days)
+	start := a.today.AddDate(0, 0, -(days - 1))
+	for d := start; !d.After(a.today); d = d.AddDate(0, 0, 1) {
+		dayKeys = append(dayKeys, d.Format(dayLayout))
+	}
 	out := make([]DeepSeekRefSeries, 0, len(dsPrices))
 	for i, p := range dsPrices {
 		m := a.points[i]
-		ser := DeepSeekRefSeries{ID: p.ID, Label: p.Label, Points: make([]DeepSeekRefPoint, 0, len(a.days))}
-		for _, day := range a.days {
+		ser := DeepSeekRefSeries{ID: p.ID, Label: p.Label, Points: make([]DeepSeekRefPoint, 0, len(dayKeys))}
+		for _, day := range dayKeys {
 			pt := DeepSeekRefPoint{T: day, Scope: "day"}
 			if pa := m[day]; pa != nil {
 				pt.CNY = dsRound(pa.cost, 6)
