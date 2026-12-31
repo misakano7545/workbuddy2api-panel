@@ -699,6 +699,9 @@ type Window struct {
 	Hours int
 	From  time.Time
 	To    time.Time
+	// Day=true 时把所选窗口内的桶按本地日历日再聚合一次（series/tps_by_account
+	// 只出日点）；卡片/分项汇总不受影响。用量页「按小时/按天」切换用。
+	Day bool
 }
 
 // bounds 解析出实际生效的 [from, to]；零值表示该侧不设界。
@@ -816,6 +819,10 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		}
 		matched++
 		total.add(b)
+		seriesScope := b.Scope
+		if w.Day && btOK {
+			seriesScope = "d:" + bts.Format(dayLayout)
+		}
 		if btOK {
 			// 官网价参考：小时桶按桶起点判峰谷；日桶无小时信息按谷价（下界）。
 			hour := strings.HasPrefix(b.Scope, "h:")
@@ -859,14 +866,14 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 			}
 		}
 
-		if strings.HasPrefix(b.Scope, "h:") {
-			scope := strings.TrimPrefix(b.Scope, "h:")
+		if strings.HasPrefix(seriesScope, "h:") {
+			scope := strings.TrimPrefix(seriesScope, "h:")
 			if hourSeries[scope] == nil {
 				hourSeries[scope] = &aggAcc{}
 			}
 			hourSeries[scope].add(b)
 		} else {
-			scope := strings.TrimPrefix(b.Scope, "d:")
+			scope := strings.TrimPrefix(seriesScope, "d:")
 			if daySeries[scope] == nil {
 				daySeries[scope] = &aggAcc{}
 			}
@@ -875,10 +882,10 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		if acctTPS[b.UID] == nil {
 			acctTPS[b.UID] = map[string]*aggAcc{}
 		}
-		if acctTPS[b.UID][b.Scope] == nil {
-			acctTPS[b.UID][b.Scope] = &aggAcc{}
+		if acctTPS[b.UID][seriesScope] == nil {
+			acctTPS[b.UID][seriesScope] = &aggAcc{}
 		}
-		acctTPS[b.UID][b.Scope].add(b)
+		acctTPS[b.UID][seriesScope].add(b)
 		if b.CRN > 0 {
 			ca := creditAcctAgg[b.UID]
 			if ca == nil {
