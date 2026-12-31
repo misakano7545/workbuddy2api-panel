@@ -6092,7 +6092,19 @@ async function warmUsageModelRates() {
 
 async function loadUsage() {
   const q = trangeQuery('usRange', true);
-  if (usGran === 'day') q.set('granularity', 'day');
+  if (usGran === 'day') {
+    q.set('granularity', 'day');
+    // 近7天/近30天的小时窗口会跨 8/31 个自然日（首尾都是半天）；按天视图改发
+    // 日历日对齐的 from（今天零点往前推 days-1 天），正好 7/30 个日点。
+    const h = q.get('hours');
+    if (h === '168' || h === '720') {
+      const days = h === '720' ? 30 : 7;
+      const d = trangeMidnight();
+      d.setDate(d.getDate() - (days - 1));
+      q.delete('hours');
+      q.set('from', String(Math.floor(d.getTime() / 1000)));
+    }
+  }
   try {
     // 备注取自 overview 快照；深链直接进用量页时先补一次，否则备注列全空。
     if (!overviewData) { try { await loadOverview(true); } catch (e) { /* 备注缺失不影响用量数字 */ } }
