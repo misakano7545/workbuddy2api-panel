@@ -1,5 +1,5 @@
 // usage_calendar.go 用量页「使用日历」（GitHub contribution 风格）的数据接口：
-// 固定拉最近 N 天（默认 98≈14 周）按本地日历日汇总的 requests/tokens/credits。
+// 固定拉最近 N 天（默认 365=近一年，GitHub contribution 风格）按本地日历日汇总的 requests/tokens/credits。
 //
 // 与 /panel/api/usage 的区别：usage 按用户选择的窗口（小时/今天/自定义）聚合；
 // 日历固定看长期趋势，不受窗口下拉影响，所以单独一个轻量端点输出按日聚合。
@@ -70,10 +70,10 @@ func usageCalendarDays(series []usage.Point, fromDay, toDay string) []UsageCalen
 	return out
 }
 
-// usageCalendar 返回最近 days 天（默认 98≈14 周，clamp 7..400）的每日用量聚合。
+// usageCalendar 返回最近 days 天（默认 365=近一年，clamp 7..400）的每日用量聚合。
 //
 // 查询参数：
-//   - days：天数（默认 98，clamp 7..400）；
+//   - days：天数（默认 365，clamp 7..400）；
 //   - to：可选上界（unix 秒/毫秒或 RFC3339，parseTimeParam 兼容），缺省 now。
 //
 // from = 本地今天零点 −(days−1) 天；窗口用 SnapshotWindow 走与 usage 同一份聚合
@@ -84,7 +84,7 @@ func (p *Panel) usageCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	days := 98
+	days := 365
 	if v := strings.TrimSpace(q.Get("days")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			days = n

@@ -5310,7 +5310,9 @@ function renderUsageCalendar(data) {
   const nWeeksSpan = Math.max(1, Math.round(nDaysSpan / 7));
   if (note) {
     const sinceTxt = data.since ? String(data.since).replace(/^[hd]:/, '').slice(0, 10) : '—';
-    note.textContent = '近 ~' + nWeeksSpan + ' 周（记录自 ' + sinceTxt +
+    // GitHub contribution 风格：一年档（>=360 天）直接标「近一年」；短数据保留周数口径。
+    const spanTxt = nDaysSpan >= 360 ? '近一年' : ('近 ~' + nWeeksSpan + ' 周');
+    note.textContent = spanTxt + '（记录自 ' + sinceTxt +
       '）· 每格一天，色深=当日总 tokens';
   }
   if (lg) {
@@ -6498,7 +6500,7 @@ async function loadUsage() {
     // 使用日历固定近 98 天、不随窗口筛选变；与主用量请求并行，失败只落日历卡。
     const [d, cal] = await Promise.all([
       api('usage?' + q.toString()),
-      api('usage_calendar?days=98').catch(ce => ({ error: (ce && ce.message) || String(ce) })),
+      api('usage_calendar?days=365').catch(ce => ({ error: (ce && ce.message) || String(ce) })),
     ]);
     renderUsage(d);
     renderUsageCalendar(cal);
