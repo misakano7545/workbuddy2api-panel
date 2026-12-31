@@ -2245,11 +2245,12 @@ $('btnModels').onclick = () => loadModels(true);
 let logCh = 'all';
 // 运行日志的增量拉取状态（perf）：logRows 是本地窗口，logSeq 是下次增量的起点。
 // 常态每 5 秒只传新增行，不再每轮重拉 500 行（~90KB）并重建整块 DOM。
-// LOG_ROWS_MAX 与服务端环形缓冲同量级（500）——本地窗口不必更大。
+// LOG_ROWS_MAX 与服务端 logstore 回填窗口同量级（回填上限 3000 条，实测一次
+// /panel/api/logs 可返回 1000+ 行）；500 会把重启回填和 5 分钟内的日志截掉一半。
 let logRows = [];
 let logSeq = 0;
 let logCursorAt = null;
-const LOG_ROWS_MAX = 500;
+const LOG_ROWS_MAX = 1000;
 // 增量游标最长有效期：超过则改全量拉（服务端环形缓冲只有 500 行，久了会淘汰
 // 中间旧行，增量就拿不到「完整的一段」）。
 const LOG_CURSOR_MAX_AGE_MS = 5 * 60 * 1000;
