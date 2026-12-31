@@ -4,6 +4,11 @@
   "state_file": "./data/state.json",
   "auth_dir": "./auths",
   "dns_servers": [],
+  "inbound_chat_limit": {
+    "per_min": 0,
+    "burst": 0,
+    "max_concurrent": 0
+  },
   "server": {
     "read_timeout": "300s",
     "shutdown_timeout": "30s",

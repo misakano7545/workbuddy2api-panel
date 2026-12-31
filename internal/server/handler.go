@@ -13,8 +13,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
@@ -124,6 +124,8 @@ type Config struct {
 	BudgetLimit float64
 	// BurstCreditLimit <=0 不拦：5 分钟窗口内累计 credit 达此值即拒（issue #229）。
 	BurstCreditLimit float64
+	// InboundChatLimit 可选入站 chat 令牌桶 + 并发闸（全 0 = 关闭）。
+	InboundChatLimit InboundChatLimitConfig
 	// CacheLowRate <=0 不拦：连续 5 轮命中率低于此百分比即冷却 60s（issue #229）。
 	CacheLowRate float64
 	// RequestLog 请求指标与脱敏 JSONL 归档（可选；nil = 不记录）。
@@ -310,9 +312,11 @@ type Handler struct {
 	// 只做一次 refresh 求证、只计一次 session dead（issue #438）。进程内状态。
 	gw401 gateway401Gate
 	// restrict 11140 风控连坐保护（restrict.go）：同一域、同一窗口内多个账号被限制就暂停该域派发。
-	restrict    restrictionGate
-	taskMu      sync.Mutex
-	taskRunning map[string]bool
+	restrict restrictionGate
+	// inboundLimiter 可选入站 chat 限流；nil 指针表示关闭（默认）。
+	inboundLimiter atomic.Pointer[inboundChatLimiter]
+	taskMu         sync.Mutex
+	taskRunning    map[string]bool
 	// videos 视频任务台账：上游任务只对提交它的账号可见，查询必须回到同一账号；
 	// 进程内（重启清空，查询时有界探测自愈），见 videos.go 文件头。
 	videoLedger *videoTaskStore
@@ -357,6 +361,7 @@ func NewHandler(cfg Config) *Handler {
 		respStore:    newResponsesStore(),
 	}
 	h.budget.setGuards(cfg.BurstCreditLimit, cfg.CacheLowRate)
+	h.SetInboundChatLimit(cfg.InboundChatLimit)
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
 	h.mux.HandleFunc("POST /v1/responses", h.withAuth(h.responses))
 	// Codex 客户端在 supports_websockets/prefer_websockets 时先探 GET /v1/responses 升级 WS。
@@ -1416,6 +1421,12 @@ type budgetAdmittedKey struct{}
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if admitted, _ := r.Context().Value(budgetAdmittedKey{}).(bool); !admitted && !h.admitBudget(w) {
 		return
+	}
+	// 可选入站限流：超限回 429 + Retry-After，默认关闭不影响吞吐。
+	if release, ok := h.admitInboundChat(w); !ok {
+		return
+	} else {
+		defer release()
 	}
 	// 客户端 IP 提取（按请求传递到 ChatStream，不透传时 upstream 侧忽略）；
 	// 消除早年共享字段方案的并发交叉污染（issue：ClientIP 竞态）。
