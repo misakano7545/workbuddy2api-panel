@@ -6177,12 +6177,26 @@ function usGranSync() {
   const t = $('usHourTitle');
   if (t) t.textContent = '积分与 token 按' + (usGran === 'day' ? '天' : '小时');
 }
+// 按天视图的窗口下限：今天/24h/3天 太短，按天只有 1~4 个点；自动切近 7 天。
+// 近 7 天 / 近 30 天 / 全部历史 / 自定义 保持用户所选。
+const US_DAY_MIN_PRESETS = ['today', '24', '72'];
+function usDayRangeFix() {
+  if (usGran !== 'day') return false;
+  const st = trangeState('usRange');
+  if (US_DAY_MIN_PRESETS.indexOf(st.preset) >= 0) {
+    st.preset = '168';
+    trangeRender('usRange');
+    return true;
+  }
+  return false;
+}
 function usGranSet(v) {
   const next = v === 'day' ? 'day' : 'hour';
   if (next === usGran) return;
   usGran = next;
   prefSet('usGran', next === 'day' ? 'day' : '');
   usGranSync();
+  usDayRangeFix();
   loadUsage();
 }
 if ($('usGran')) {
@@ -6191,6 +6205,7 @@ if ($('usGran')) {
     if (b) usGranSet(b.dataset.gran);
   });
   usGranSync();
+  usDayRangeFix();
 }
 
 // 吐字速率图「按套餐」开关：切换「按账号套餐分组 / 全部账号合计」两种形态。
@@ -6212,7 +6227,11 @@ if ($('btnSpeedGroup')) {
   };
 }
 // 时间范围控件绑定：任何改动（预设切换 / 自定义起止）都重新拉一次用量。
-if ($('usRange')) trangeBind('usRange', loadUsage);
+if ($('usRange')) trangeBind('usRange', () => {
+  // 按天视图下选了短窗口（今天/24h/3天）→ 自动兜底到近 7 天，再拉数据。
+  usDayRangeFix();
+  loadUsage();
+});
 
 /* ── 积分构成 ─────────────────────────────────────────────────────── */
 /* 一个账号的余额是若干积分包之和。包按来源命名（「国内运营裂变包」「拉新权益包」
