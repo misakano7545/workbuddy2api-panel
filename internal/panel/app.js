@@ -2061,7 +2061,9 @@ function mdCostCell(id) {
   const m = typeof mdUsageCost === 'undefined' ? null : mdUsageCost;
   const r = m && (m[id] || m[String(id).replace(/^(cn|global):/, '')]);
   if (!r || !r.has_price) return '<td class="num">—</td>';
+  const paid = r.paid_cny != null ? Number(r.paid_cny) : Number(r.cny || 0);
   const tip = '近 24h 按 DeepSeek 官网价折算：¥' + Number(r.cny || 0).toFixed(2) +
+    (Math.abs(Number(r.cny || 0) - paid) > 0.005 ? '（计费等效 ¥' + paid.toFixed(2) + '，已剔除免费/限免）' : '') +
     (Number(r.per_100_cny) > 0 ? ' · 100 积分 ≈ ¥' + Number(r.per_100_cny).toFixed(2) : '');
   return '<td class="num" title="' + esc(tip) + '">¥' + Number(r.cny || 0).toFixed(2) + '</td>';
 }
@@ -4502,9 +4504,22 @@ function renderUsageDim() {
 function usModelCostCell(r) {
   if (!r) return '<td class="num">—</td>';
   if (!r.has_price) return '<td class="num" title="该模型不在 DeepSeek 官价表内，不折算">—</td>';
+  const paid = r.paid_cny != null ? Number(r.paid_cny) : Number(r.cny || 0);
   const tip = 'DeepSeek 官网价折算：本窗口等效 ¥' + Number(r.cny || 0).toFixed(2) +
+    (Math.abs(Number(r.cny || 0) - paid) > 0.005 ? '（计费等效 ¥' + paid.toFixed(2) + '，已剔除免费/限免）' : '') +
     (Number(r.per_100_cny) > 0 ? ' · 100 积分 ≈ ¥' + Number(r.per_100_cny).toFixed(2) : '');
   return '<td class="num" title="' + esc(tip) + '">¥' + Number(r.cny || 0).toFixed(2) + '</td>';
+}
+
+/* 积分效用字段（免费/限免 credit=0 剔除）：优先读后端 paid_*；旧后端缺字段时回退原字段。 */
+function usPaidCreditSamples(row) {
+  return row && row.paid_credit_samples != null ? Number(row.paid_credit_samples) : Number((row && row.credit_samples) || 0);
+}
+function usPaidCreditTok(row) {
+  return row && row.paid_credit_tokens != null ? Number(row.paid_credit_tokens) : Number((row && row.credit_tokens) || 0);
+}
+function usPaidCreditRatio(row) {
+  return row && row.paid_credits_per_1m_tokens != null ? row.paid_credits_per_1m_tokens : ((row && row.credits_per_1m_tokens) || 0);
 }
 
 /* 积分扣除：按账号 / 按模型两个维度共用一张表（同上，两个 box 合成一个）。 */
@@ -4512,7 +4527,7 @@ function usCreditHead(dim) {
   return dim === 'model'
     ? '<tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th>' +
       '<th class="num">请求</th><th class="num">扣除积分</th>' +
-      '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>'
+      '<th class="num">计费样本 Token</th><th class="num">计费积分 / 1M Token</th><th class="num">缓存命中率</th></tr>'
     : '<tr><th class="mark" aria-hidden="true"></th><th>账号</th>' +
       '<th class="num">请求</th><th class="num">扣除积分</th>' +
       '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>';
@@ -4531,8 +4546,8 @@ function renderCreditDim() {
         '<td>' + esc(fmtModelRate(row.rate)) + '</td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
-        '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
-        '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
+        '<td class="num">' + fmtTok(usPaidCreditTok(row)) + '</td>' +
+        '<td class="num">' + fmtCreditRatio(usPaidCreditRatio(row), usPaidCreditSamples(row), usPaidCreditTok(row)) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
       '</tr>'
     ).join('') || '<tr><td colspan="8" class="empty">' + empty + '</td></tr>';
@@ -4546,8 +4561,8 @@ function renderCreditDim() {
         '<td>' + remarkName(uid, esc(account)) + '<div class="note">' + esc(row.realm || '') + ' · ' + esc(uid.slice(0, 8)) + '</div></td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
-        '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
-        '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
+        '<td class="num">' + fmtTok(usPaidCreditTok(row)) + '</td>' +
+        '<td class="num">' + fmtCreditRatio(usPaidCreditRatio(row), usPaidCreditSamples(row), usPaidCreditTok(row)) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
         '</tr>';
     }).join('') || '<tr><td colspan="7" class="empty">' + empty + '</td></tr>';
@@ -4620,15 +4635,25 @@ function renderUsage(d) {
   const drefCur = drefMs[usDsRefIdx] || null;
   const drefVal = drefCur && Number(drefCur.per_100_cny) > 0
     ? '¥' + Number(drefCur.per_100_cny).toFixed(2) : '—';
+  // 积分效用已剔除免费/限免（credit=0）：per_100_cny/paid_cny/paid_tokens 来自计费请求。
+  const paidCnyCur = drefCur
+    ? (drefCur.paid_cny != null ? Number(drefCur.paid_cny) : Number(drefCur.cny || 0)) : 0;
+  const allCnyCur = drefCur ? Number(drefCur.cny || 0) : 0;
   const drefSub = drefCur
-    ? ('DeepSeek ' + drefCur.label + ' 官价 · 本窗口等效 ¥' + Number(drefCur.cny || 0).toFixed(2) +
+    ? ('DeepSeek ' + drefCur.label + ' 官价 · 计费等效 ¥' + paidCnyCur.toFixed(2) +
+       (allCnyCur > paidCnyCur + 0.005 ? '（已剔除免费/限免）' : '') +
        (drefMs.length > 1 ? ' · 点击切模型' : ''))
     : '本窗口无积分 / token 数据';
-  // 1 亿 Token 折算：积分按窗口实测均值（credits / tokens，无积分样本时 —），
-  // 官网价按当前选中参考模型的窗口等效费用 / tokens（同一 token 构成口径）。
-  const per100M = (v) => total > 0 ? v * 1e8 / total : null;
-  const cr100M = (total > 0 && creditSamples > 0) ? per100M(Number(t.credits || 0)) : null;
-  const cny100M = (total > 0 && drefCur && Number(drefCur.cny || 0) > 0) ? per100M(Number(drefCur.cny)) : null;
+  // 1 亿 Token 折算：用计费请求（credit>0）的 token/积分/官网价（免费已剔除）；
+  // 旧后端没有 paid_* 字段时回退原全量口径。
+  const paidCreditSamples = t.paid_credit_samples != null ? Number(t.paid_credit_samples) : creditSamples;
+  const paidCreditTokens = t.paid_credit_tokens != null ? Number(t.paid_credit_tokens) : Number(t.credit_tokens || 0);
+  const paidRatio = t.paid_credits_per_1m_tokens != null ? t.paid_credits_per_1m_tokens : t.credits_per_1m_tokens;
+  const paidTokensAll = dref.paid_tokens != null ? Number(dref.paid_tokens) : null;
+  const payTok = paidTokensAll != null ? paidTokensAll : total;
+  const per100M = (v) => payTok > 0 ? v * 1e8 / payTok : null;
+  const cr100M = (payTok > 0 && paidCreditSamples > 0) ? per100M(Number(t.credits || 0)) : null;
+  const cny100M = (payTok > 0 && paidCnyCur > 0) ? per100M(paidCnyCur) : null;
   const per100MVal = (cr100M == null && cny100M == null) ? '—'
     : (cr100M != null ? trimFixed(cr100M.toFixed(1)) + ' 积分' : '—') + ' ≈ ' +
       (cny100M != null ? '¥' + cny100M.toFixed(2) : '—');
@@ -4643,15 +4668,15 @@ function renderUsage(d) {
     ? ' ' + unitTxt(unitHit) + '/' + unitTxt(unitMiss) + '/' + unitTxt(unitOut) + ' 元/1M（峰×2）'
     : '';
   const per100MSub = (cr100M != null || cny100M != null)
-    ? '按本窗口 token 构成' + (drefCur ? ' · DeepSeek ' + drefCur.label + ' 官价' + unitText : '')
-    : '本窗口无 token 数据';
+    ? '按计费请求 token（已剔除免费/限免）' + (drefCur ? ' · DeepSeek ' + drefCur.label + ' 官价' + unitText : '')
+    : '本窗口无计费 token 数据';
   // 积分扣除的卡片与说明（5 张原有 + 官网价参考 + 1 亿 Token 折算）。
   $('usCreditStats').innerHTML =
     usKpi(fmtCredit(t.credits), '扣除积分', 'c-accent', ' 按上游 usage.credit 累计') +
-    usKpi(fmtTok(t.credit_tokens), '匹配 Token', 'c-mute', '与积分同时观测到的 Token') +
-    usKpi(fmtCreditRatio(t.credits_per_1m_tokens, t.credit_samples, t.credit_tokens),
-      '平均积分 / 1M Token', 'c-ok', '越低越划算') +
-    usKpi(String(t.credit_samples || 0), '有效积分样本', 'c-mute', '缺字段的历史不参与折算') +
+    usKpi(fmtTok(paidCreditTokens), '计费 Token', 'c-mute', '仅 credit>0 的请求（已剔除免费/限免）') +
+    usKpi(fmtCreditRatio(paidRatio, paidCreditSamples, paidCreditTokens),
+      '平均积分 / 1M Token', 'c-ok', '按计费样本（已剔除免费/限免）') +
+    usKpi(String(paidCreditSamples), '计费积分样本', 'c-mute', '免费/限免（credit=0）已剔除') +
     usKpi(cacheRateText(t.cache_hit_tokens, t.cache_miss_tokens), '缓存命中率', 'c-mute',
       '上游前缀缓存命中 / (命中+未命中)；低命中意味着费用数倍放大') +
     usKpi(drefVal, '100 积分 ≈ 官网价', 'c-ok', drefSub, '', 'dsRef',
@@ -4664,7 +4689,7 @@ function renderUsage(d) {
     '</div>';
   $('usCreditNote').textContent =
     (usageData.credit_by_account || []).length + ' 个账号 · ' +
-    (usageData.credit_by_model || []).length + ' 个模型倍率分组 · 仅统计与积分同时观测到的 Token';
+    (usageData.credit_by_model || []).length + ' 个模型倍率分组 · 积分效用已剔除免费/限免（credit=0）';
 
   renderUsageDim();
   renderCreditDim();
@@ -5854,6 +5879,7 @@ function renderUsageDeepSeekRefChart(series, model, days) {
       t: t, scope: p.scope, raw: p.t,
       v: v > 0 ? v : null,
       cny: Number(p.cny || 0),
+      paidCny: p.paid_cny != null ? Number(p.paid_cny) : Number(p.cny || 0),
       credits: Number(p.credits || 0),
       samples: Number(p.credit_samples || 0),
     });
@@ -5867,14 +5893,14 @@ function renderUsageDeepSeekRefChart(series, model, days) {
   if (lb) lb.textContent = credits + ' 积分 ≈ 官网价';
   if (!pts.length) {
     chartHoverClear(host);
-    host.innerHTML = '<div class="us-empty">暂无积分样本（本窗口尚无官网价折算时序）。</div>';
+    host.innerHTML = '<div class="us-empty">暂无计费积分样本（免费/限免请求已剔除）。</div>';
     if (note) note.textContent = '—';
     return;
   }
   const valid = pts.filter(p => p.v !== null);
   if (!valid.length) {
     chartHoverClear(host);
-    host.innerHTML = '<div class="us-empty">暂无积分样本（该参考模型本窗口没有可折算的积分记录）。</div>';
+    host.innerHTML = '<div class="us-empty">暂无计费积分样本（该参考模型本窗口没有可折算的积分记录）。</div>';
     if (note) note.textContent = '—';
     return;
   }
@@ -5899,7 +5925,7 @@ function renderUsageDeepSeekRefChart(series, model, days) {
     return s.indexOf('.') >= 0 ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
   };
   if (note) {
-    note.textContent = rangeTxt + ' · 按天 · ' + credits + ' 积分 ≈ 官网价 · ' +
+    note.textContent = rangeTxt + ' · 按天 · 已剔除免费/限免 · ' + credits + ' 积分 ≈ 官网价 · ' +
       (label ? label + ' 官价 · ' : '') + valid.length +
       ' 个样本点 · 最高 ¥' + (hi.v * mult).toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) +
       ' · 均值 ¥' + (avg * mult).toFixed(2);
@@ -5976,9 +6002,9 @@ function renderUsageDeepSeekRefChart(series, model, days) {
       return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
         chartTipRow('var(--accent)', credits + ' 积分 ≈',
           p.v === null ? '—' : '¥' + (p.v * mult).toFixed(2)) +
-        chartTipRow('var(--ink-3)', '该桶官网价',
-          (p.v === null && p.samples === 0 && p.cny === 0) ? '—' : '¥' + p.cny.toFixed(2)) +
-        chartTipRow('var(--ink-3)', '该桶积分', trimNum(p.credits) + '（' + p.samples + ' 条样本）');
+        chartTipRow('var(--ink-3)', '该桶计费官网价',
+          (p.v === null && p.samples === 0 && p.paidCny === 0) ? '—' : '¥' + p.paidCny.toFixed(2)) +
+        chartTipRow('var(--ink-3)', '该桶积分', trimNum(p.credits) + '（' + p.samples + ' 条计费样本）');
     }
   });
 }
