@@ -797,6 +797,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
     background: var(--surface-2); }
   .uschart-hd { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
     border-bottom: 1px solid var(--line-soft); font-size: 12px; }
+  /* 卡片头分段按钮不被长 note 挤压 / 折行（「100 积分」会被折成两行）。 */
+  .uschart-hd .vtabs { flex-shrink: 0; white-space: nowrap; }
+  .uschart-hd .vtabs button { white-space: nowrap; }
   /* 图例里的账号名：超长名（如「汪羽杰（工作相关内容不要发v）」）会挤压整个卡头，
    按 12em 截断 + 省略号，完整名放 title 悬浮可见。 */
 .uschart-hd .legend .lg-name { display: inline-block; max-width: 12em; overflow: hidden;
