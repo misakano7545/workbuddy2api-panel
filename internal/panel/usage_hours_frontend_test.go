@@ -80,7 +80,7 @@ func TestUsageGranularityControlContract(t *testing.T) {
 			t.Errorf("index.html missing %q", want)
 		}
 	}
-	for _, want := range []string{"prefGet('usGran')", "prefSet('usGran'", "q.set('granularity', 'day')", "function usGranSet(", "function usDayRangeFix()", "US_DAY_MIN_PRESETS", "st.preset = '168'"} {
+	for _, want := range []string{"prefGet('usGran')", "prefSet('usGran'", "q.set('granularity', 'day')", "function usGranSet(", "function usDayRangeFix()", "US_DAY_MIN_PRESETS", "st.preset = '168'", "h === '168' || h === '720'", "q.delete('hours')"} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js missing %q", want)
 		}
