@@ -5528,8 +5528,26 @@ function chartHoverMove(host, ev) {
     const py = typeof st.pointY === 'function' ? st.pointY(best)
       : (st.guideY ? st.guideY[0] : 0);
     const left0 = (rect.left - pr.left) + (xPx / st.W) * rect.width;
-    const top0 = (rect.top - pr.top) + (py / (st.H || 1)) * rect.height;
-    const left = Math.max(40, Math.min(pr.width - 40, left0));
+    let top0 = (rect.top - pr.top) + (py / (st.H || 1)) * rect.height;
+    // tooltip 用 translate(-50%,-100%) 居中悬在 (left, top) 上方（另有 margin-top:-10px）。
+    // 旧实现写死 40px 半宽当活动范围，实际 tooltip 宽 250-300px → 贴近卡片左右缘时
+    // 溢出一半被父容器 overflow 裁掉。改用实测 offsetWidth/offsetHeight 做 clamp；
+    // VM 测试里 offsetWidth=0 → 回退旧的 40px 行为。
+    const ttW = Number(tt.offsetWidth) || 0;
+    const ttH = Number(tt.offsetHeight) || 0;
+    const pad = 8;
+    let left;
+    if (ttW > 0) {
+      if (ttW + 2 * pad <= pr.width) {
+        left = Math.max(ttW / 2 + pad, Math.min(pr.width - ttW / 2 - pad, left0));
+      } else {
+        left = pr.width / 2; // tooltip 比容器还宽：居中，尽量对称裁
+      }
+    } else {
+      left = Math.max(40, Math.min(pr.width - 40, left0));
+    }
+    // 纵向：tooltip 顶部 = top0 - 10 - ttH，要求 ≥ pad（否则下压 top0）。
+    if (ttH > 0) top0 = Math.max(top0, ttH + 10 + pad);
     tt.style.left = left + 'px';
     tt.style.top = top0 + 'px';
   }

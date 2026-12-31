@@ -354,6 +354,10 @@ func TestUsageDeepSeekRefChartWiring(t *testing.T) {
 	if !strings.Contains(html, `<span id="usDsRefLegendLb">100 积分 ≈ 官网价</span>`) {
 		t.Fatal("legend 应有可动态更新的 #usDsRefLegendLb")
 	}
+	if !strings.Contains(html, ".uschart-hd .vtabs { flex-shrink: 0; white-space: nowrap; }") ||
+		!strings.Contains(html, ".uschart-hd .vtabs button { white-space: nowrap; }") {
+		t.Fatal("卡片头 vtabs 应 flex-shrink:0 + nowrap（避免「100 积分」被 long note 挤成两行）")
+	}
 	jsRaw, err := os.ReadFile("app.js")
 	if err != nil {
 		t.Fatal(err)

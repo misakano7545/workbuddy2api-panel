@@ -2,6 +2,8 @@ package panel
 
 import (
 	"bytes"
+	"encoding/json"
+	"math"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -1259,6 +1261,119 @@ process.stdout.write(JSON.stringify({
 		`"hasMeta":true,"ttftTip0":true,"ttftTip1":true,"realHover":true}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("chart hover=%s\nwant %s", out, want)
+	}
+}
+
+// TestAppJSChartHoverTooltipClamp 公共 tooltip 定位 clamp（所有折线图共用 chartHoverMove）：
+// 用实测 offsetWidth/offsetHeight 代替写死的 40px 半宽，左右/顶部不越过父容器（pad=8）；
+// offsetWidth=0（VM/无布局）时回退旧 40px 行为。
+func TestAppJSChartHoverTooltipClamp(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; chart hover clamp test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const escStart = src.indexOf('function esc(');
+const escEnd = src.indexOf('function ago(');
+const start = src.indexOf('function parsePointTime(');
+const end = src.indexOf('function fmtTokTip(');
+if ([escStart, escEnd, start, end].some(v => v < 0)) throw new Error('chart hover helpers not found');
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
+}
+const guide = { attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; } };
+const tooltip = { classList: mkClassList(), style: {}, innerHTML: '', className: '', offsetWidth: 0, offsetHeight: 0 };
+let parentWidth = 400;
+const rect = { left: 0, top: 0, width: 400, height: 240 };
+const svg = { getBoundingClientRect: () => rect };
+const parent = {
+  querySelector: sel => sel === '.chart-tooltip' ? tooltip : null,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: parentWidth, height: 300 }),
+};
+const host = {
+  innerHTML: '', textContent: '', parentElement: parent,
+  querySelector: sel => sel === 'svg' ? svg : (sel === '.hoverline' ? guide : null),
+};
+const ctx = { Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON, parseFloat, $: () => host };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(start, end) +
+  '\nthis.chartHoverBind=chartHoverBind;', ctx);
+const meta = {
+  W: 1200, H: 240, xs: [100, 600, 1100], guideY: [20, 200],
+  pointY: i => [30, 120, 200][i],
+  tipHtml: i => '<div class="tt-time">T' + i + '</div>',
+};
+ctx.chartHoverBind(host, meta);
+const probe = clientX => {
+  host.onmousemove({ clientX: clientX });
+  return { left: parseFloat(tooltip.style.left), top: parseFloat(tooltip.style.top) };
+};
+const out = {};
+// offsetWidth=0：回退旧 40px clamp（左缘 40 / 右缘 min(360, left0)）。
+tooltip.offsetWidth = 0; tooltip.offsetHeight = 0; parentWidth = 400;
+out.legacyRight = probe(1100);
+out.legacyLeft = probe(100);
+// 实测 260×90，父容器 400：右缘 clamp 到 400-130-8=262；左缘 clamp 到 130+8=138。
+tooltip.offsetWidth = 260; tooltip.offsetHeight = 90; parentWidth = 400;
+out.rightClamp = probe(1100);
+out.leftClamp = probe(100);
+// 比容器还宽（parent 200 < 260+16）：居中。
+parentWidth = 200;
+out.tooWide = probe(1100);
+console.log(JSON.stringify(out));`
+	f, err := os.CreateTemp(t.TempDir(), "chart-hover-clamp-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("chart hover clamp node test failed: %v\n%s", err, out)
+	}
+	type pt struct {
+		Left float64 `json:"left"`
+		Top  float64 `json:"top"`
+	}
+	var got struct {
+		LegacyRight pt `json:"legacyRight"`
+		LegacyLeft  pt `json:"legacyLeft"`
+		RightClamp  pt `json:"rightClamp"`
+		LeftClamp   pt `json:"leftClamp"`
+		TooWide     pt `json:"tooWide"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("解析 node 输出失败: %v\n%s", err, out)
+	}
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
+	// offsetWidth=0：旧行为不变（右缘 360、左缘 40，顶部不过 40 限制）。
+	if !near(got.LegacyRight.Left, 360) || !near(got.LegacyLeft.Left, 40) || !near(got.LegacyRight.Top, 200) {
+		t.Fatalf("offsetWidth=0 应回退旧 40px 行为: %+v", got)
+	}
+	// 右缘：left = pr.width - ttW/2 - pad = 262，右边缘 ≤ 父宽 - pad。
+	if !near(got.RightClamp.Left, 262) || got.RightClamp.Left+130 > 400-8+1e-6 {
+		t.Fatalf("右缘 clamp 不对: %+v（期望 left=262，右边缘≤392）", got.RightClamp)
+	}
+	// 左缘：left = ttW/2 + pad = 138；低数据点顶部被下压到 ttH+10+pad = 108。
+	if !near(got.LeftClamp.Left, 138) || got.LeftClamp.Left-130 < 8-1e-6 {
+		t.Fatalf("左缘 clamp 不对: %+v（期望 left=138，左边缘≥8）", got.LeftClamp)
+	}
+	if got.LeftClamp.Top < 90+10+8-1e-6 || !near(got.LeftClamp.Top, 108) {
+		t.Fatalf("顶部应下压到 ≥ ttH+10+pad=108: %+v", got.LeftClamp)
+	}
+	// tooltip 比容器（200）还宽：居中 left=100。
+	if !near(got.TooWide.Left, 100) {
+		t.Fatalf("tooltip 比容器宽时应居中 left=100: %+v", got.TooWide)
 	}
 }
 
