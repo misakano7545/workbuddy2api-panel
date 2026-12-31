@@ -122,12 +122,44 @@ func dsCostOf(p *dsPrice, b *bucket, ts time.Time, hour bool) float64 {
 	return (float64(hit)*ph + float64(miss)*pm + float64(out)*po) / 1e6 * mult
 }
 
+// dsPaidTokens 桶内真正扣费（credit>0）请求的 cache 命中 / 未命中 / 输出 / total token。
+// 新桶用 Add 单独累计的 PCH/PCM/PCO/PCT；旧桶缺失这些字段时，仅当 CR>0 才回退整桶
+// token（历史上没有免费/限免流量）；免费桶（credit=0）返回全 0 → 积分效用不掺免费量。
+func dsPaidTokens(b *bucket) (hit, miss, out, total int64) {
+	if b.PCH != 0 || b.PCM != 0 || b.PCO != 0 || b.PCT != 0 {
+		return b.PCH, b.PCM, b.PCO, b.PCT
+	}
+	if b.CR > 0 {
+		h, m, o := dsBucketTokens(b)
+		if b.CRT > 0 {
+			return h, m, o, b.CRT
+		}
+		return h, m, o, h + m + o
+	}
+	return 0, 0, 0, 0
+}
+
+// dsPaidCostOf 与 dsCostOf 同价表，但只按计费请求（credit>0）的 token 折算。
+func dsPaidCostOf(p *dsPrice, b *bucket, ts time.Time, hour bool) float64 {
+	hit, miss, out, _ := dsPaidTokens(b)
+	if hit == 0 && miss == 0 && out == 0 {
+		return 0
+	}
+	mult := 1.0
+	if hour && dsIsPeak(ts) {
+		mult = 2
+	}
+	ph, pm, po := p.at(ts)
+	return (float64(hit)*ph + float64(miss)*pm + float64(out)*po) / 1e6 * mult
+}
+
 // DeepSeekRefPrice 单个可选参考模型的折算结果（顶部「100 积分 ≈ 官网价」卡片切换用）。
 type DeepSeekRefPrice struct {
 	ID        string  `json:"id"`
 	Label     string  `json:"label"`
-	CNY       float64 `json:"cny"`
-	Per100CNY float64 `json:"per_100_cny"` // 0 = 无积分样本（前端显示 —）
+	CNY       float64 `json:"cny"`         // 全量 token 的官网等效成本（含免费/限免）
+	PaidCNY   float64 `json:"paid_cny"`    // 仅计费请求（credit>0）的官网等效成本
+	Per100CNY float64 `json:"per_100_cny"` // 计费等效*100/积分；0 = 无计费积分样本（前端显示 —）
 	// 官网单价（元 / 1M tokens）：cache 命中 / 未命中 / 输出，取当前谷价；
 	// 峰价 = 谷价 ×2（前端文案说明）。供面板「1 亿 Token ≈」卡展示官方价目。
 	UnitHit  float64 `json:"unit_hit"`
@@ -138,7 +170,8 @@ type DeepSeekRefPrice struct {
 // DeepSeekRef 窗口内 token 按 DeepSeek 官网价折算的参考结果。
 type DeepSeekRef struct {
 	Credits       float64            `json:"credits"`
-	CreditSamples int64              `json:"credit_samples"`
+	CreditSamples int64              `json:"credit_samples"` // 计费积分样本（credit>0）
+	PaidTokens    int64              `json:"paid_tokens"`    // 计费请求的 token 合计
 	Models        []DeepSeekRefPrice `json:"models"`
 }
 
@@ -152,10 +185,11 @@ type DeepSeekRefSeries struct {
 
 // DeepSeekRefPoint 某参考模型在某个时间桶的官网价折算与实测积分。
 type DeepSeekRefPoint struct {
-	T             string  `json:"t"`       // 与 Snapshot.Series 的 Point.T 同格式
-	Scope         string  `json:"scope"`   // "hour" | "day"
-	CNY           float64 `json:"cny"`     // 该桶 token 按该参考模型官价折算的人民币（元）
-	Credits       float64 `json:"credits"` // 该桶实测积分（b.CR，仅 b.CRN>0 时累计）
+	T             string  `json:"t"`                  // 与 Snapshot.Series 的 Point.T 同格式
+	Scope         string  `json:"scope"`              // "hour" | "day"
+	CNY           float64 `json:"cny"`                // 该桶全量 token 按该参考模型官价折算的人民币（元）
+	PaidCNY       float64 `json:"paid_cny,omitempty"` // 仅计费请求（credit>0）的官网等效
+	Credits       float64 `json:"credits"`            // 该桶实测积分（b.CR，仅计费样本时累计）
 	CreditSamples int64   `json:"credit_samples"`
 	Per100CNY     float64 `json:"per_100_cny,omitempty"` // CNY*100/Credits；仅 Credits>0 且有样本时有值
 }
@@ -168,9 +202,10 @@ type dsRefSeriesAcc struct {
 }
 
 type dsRefSeriesPointAcc struct {
-	cost    float64
-	credits float64
-	samples int64
+	cost     float64
+	paidCost float64
+	credits  float64
+	samples  int64
 }
 
 func newDSRefSeriesAcc() dsRefSeriesAcc {
@@ -183,12 +218,13 @@ func newDSRefSeriesAcc() dsRefSeriesAcc {
 
 // add 把一个桶计进每个参考模型；无官网价也无积分样本的桶不建点。
 func (a *dsRefSeriesAcc) add(b *bucket, ts time.Time, hour bool) {
+	samples := paidSampleCount(b)
 	for i := range dsPrices {
 		cost := dsCostOf(&dsPrices[i], b, ts, hour)
+		paidCost := dsPaidCostOf(&dsPrices[i], b, ts, hour)
 		var credits float64
-		var samples int64
-		if b.CRN > 0 {
-			credits, samples = b.CR, b.CRN
+		if samples > 0 {
+			credits = b.CR
 		}
 		if cost <= 0 && samples == 0 {
 			continue
@@ -199,6 +235,7 @@ func (a *dsRefSeriesAcc) add(b *bucket, ts time.Time, hour bool) {
 			a.points[i][b.Scope] = pa
 		}
 		pa.cost += cost
+		pa.paidCost += paidCost
 		pa.credits += credits
 		pa.samples += samples
 	}
@@ -223,6 +260,7 @@ func (a *dsRefSeriesAcc) finish() []DeepSeekRefSeries {
 				Scope:         "hour",
 				T:             strings.TrimPrefix(k, "h:"),
 				CNY:           dsRound(pa.cost, 6),
+				PaidCNY:       dsRound(pa.paidCost, 6),
 				Credits:       dsRound(pa.credits, 4),
 				CreditSamples: pa.samples,
 			}
@@ -235,7 +273,7 @@ func (a *dsRefSeriesAcc) finish() []DeepSeekRefSeries {
 			}
 			// 与 dsRefAcc.finish 同口径：用未取整的累计费用算 100 积分等价官价。
 			if pa.credits > 0 && pa.samples > 0 {
-				pt.Per100CNY = dsRound(pa.cost*100/pa.credits, 4)
+				pt.Per100CNY = dsRound(pa.paidCost*100/pa.credits, 4)
 			}
 			ser.Points = append(ser.Points, pt)
 		}
@@ -248,7 +286,8 @@ func (a *dsRefSeriesAcc) finish() []DeepSeekRefSeries {
 type DeepSeekRefRow struct {
 	Key           string  `json:"key"`
 	HasPrice      bool    `json:"has_price"` // false = 不在官方价表内，CNY 不可用
-	CNY           float64 `json:"cny"`
+	CNY           float64 `json:"cny"`       // 全量 token 官网等效成本（含免费/限免）
+	PaidCNY       float64 `json:"paid_cny"`  // 仅计费请求（credit>0）的官网等效成本
 	Credits       float64 `json:"credits"`
 	CreditSamples int64   `json:"credit_samples"`
 	Per100CNY     float64 `json:"per_100_cny"`
@@ -256,17 +295,23 @@ type DeepSeekRefRow struct {
 
 // dsRefAcc 窗口内逐桶累计各参考模型的等效费用（元）。
 type dsRefAcc struct {
-	costs []float64
+	costs      []float64
+	paidCosts  []float64
+	paidTokens int64
 }
 
 func newDSRefAcc() dsRefAcc {
-	return dsRefAcc{costs: make([]float64, len(dsPrices))}
+	return dsRefAcc{costs: make([]float64, len(dsPrices)), paidCosts: make([]float64, len(dsPrices))}
 }
 
 // add 累计一个桶。hour=false（日桶）无小时信息 → 按谷价（下界）。
+// costs 为全量 token 等效；paidCosts 只折算 credit>0 的计费请求（积分效用分子）。
 func (a *dsRefAcc) add(b *bucket, ts time.Time, hour bool) {
+	_, _, _, pt := dsPaidTokens(b)
+	a.paidTokens += pt
 	for i := range dsPrices {
 		a.costs[i] += dsCostOf(&dsPrices[i], b, ts, hour)
+		a.paidCosts[i] += dsPaidCostOf(&dsPrices[i], b, ts, hour)
 	}
 }
 
@@ -274,15 +319,17 @@ func (a *dsRefAcc) finish(credits float64, samples int64) *DeepSeekRef {
 	r := &DeepSeekRef{
 		Credits:       credits,
 		CreditSamples: samples,
+		PaidTokens:    a.paidTokens,
 		Models:        make([]DeepSeekRefPrice, 0, len(dsPrices)),
 	}
 	for i, p := range dsPrices {
 		m := DeepSeekRefPrice{
 			ID: p.ID, Label: p.Label, CNY: dsRound(a.costs[i], 6),
+			PaidCNY: dsRound(a.paidCosts[i], 6),
 			UnitHit: p.Hit, UnitMiss: p.Miss, UnitOut: p.Out,
 		}
 		if credits > 0 && samples > 0 {
-			m.Per100CNY = dsRound(a.costs[i]*100/credits, 4)
+			m.Per100CNY = dsRound(a.paidCosts[i]*100/credits, 4)
 		}
 		r.Models = append(r.Models, m)
 	}
@@ -335,9 +382,10 @@ func (a *dsRefDaysAcc) add(b *bucket, ts time.Time, hour bool) {
 			a.points[i][day] = pa
 		}
 		pa.cost += dsCostOf(&dsPrices[i], b, ts, hour)
-		if b.CRN > 0 {
+		pa.paidCost += dsPaidCostOf(&dsPrices[i], b, ts, hour)
+		if n := paidSampleCount(b); n > 0 {
 			pa.credits += b.CR
-			pa.samples += b.CRN
+			pa.samples += n
 		}
 	}
 }
@@ -364,10 +412,11 @@ func (a *dsRefDaysAcc) finish(days int) []DeepSeekRefSeries {
 			pt := DeepSeekRefPoint{T: day, Scope: "day"}
 			if pa := m[day]; pa != nil {
 				pt.CNY = dsRound(pa.cost, 6)
+				pt.PaidCNY = dsRound(pa.paidCost, 6)
 				pt.Credits = dsRound(pa.credits, 4)
 				pt.CreditSamples = pa.samples
 				if pa.credits > 0 && pa.samples > 0 {
-					pt.Per100CNY = dsRound(pa.cost*100/pa.credits, 4)
+					pt.Per100CNY = dsRound(pa.paidCost*100/pa.credits, 4)
 				}
 			}
 			ser.Points = append(ser.Points, pt)
@@ -379,19 +428,21 @@ func (a *dsRefDaysAcc) finish(days int) []DeepSeekRefSeries {
 
 // dsModelAcc 按实际模型累计的官网等效费用与积分。
 type dsModelAcc struct {
-	cost    float64
-	credits float64
-	samples int64
+	cost     float64
+	paidCost float64
+	credits  float64
+	samples  int64
 }
 
-// addBucket 累计一个桶：命中官价才记费用；积分按 usage.credit 实测累计。
+// addBucket 累计一个桶：命中官价才记费用；积分效用只累计 credit>0 的计费样本。
 func (a *dsModelAcc) addBucket(b *bucket, ts time.Time, hour bool, p *dsPrice) {
 	if p != nil {
 		a.cost += dsCostOf(p, b, ts, hour)
+		a.paidCost += dsPaidCostOf(p, b, ts, hour)
 	}
-	if b.CRN > 0 {
+	if n := paidSampleCount(b); n > 0 {
 		a.credits += b.CR
-		a.samples += b.CRN
+		a.samples += n
 	}
 }
 
@@ -409,11 +460,12 @@ func dsModelRows(m map[string]*dsModelAcc) []DeepSeekRefRow {
 			Key:           k,
 			HasPrice:      dsModelPriceFor(k) != nil,
 			CNY:           dsRound(a.cost, 6),
+			PaidCNY:       dsRound(a.paidCost, 6),
 			Credits:       dsRound(a.credits, 4),
 			CreditSamples: a.samples,
 		}
 		if row.HasPrice && a.credits > 0 && a.samples > 0 {
-			row.Per100CNY = dsRound(a.cost*100/a.credits, 4)
+			row.Per100CNY = dsRound(a.paidCost*100/a.credits, 4)
 		}
 		rows = append(rows, row)
 	}

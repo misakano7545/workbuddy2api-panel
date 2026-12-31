@@ -206,7 +206,7 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 		t.Fatalf("默认 30 天/100 积分结构不对: state=%+v xs=%d paths=%d dots=%d r18=%v",
 			out.St30, out.D30.Xs, out.D30.Paths, out.D30.Dots, out.D30.R18)
 	}
-	if !strings.Contains(out.D30.Note, "近 30 天 · 按天 · 100 积分 ≈ 官网价 · V4 Flash 官价") ||
+	if !strings.Contains(out.D30.Note, "近 30 天 · 按天 · 已剔除免费/限免 · 100 积分 ≈ 官网价 · V4 Flash 官价") ||
 		!strings.Contains(out.D30.Note, "5 个样本点") || !strings.Contains(out.D30.Note, "最高 ¥80.00") ||
 		!strings.Contains(out.D30.Note, "均值 ¥56.00") {
 		t.Fatalf("30 天/100 积分 note 不对: %q", out.D30.Note)
@@ -221,11 +221,11 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 		t.Fatalf("初始范围按钮 on 态不对: %v", out.On30)
 	}
 	if !strings.Contains(out.D30.Tip0, "100 积分 ≈") || !strings.Contains(out.D30.Tip0, "¥40.00") ||
-		!strings.Contains(out.D30.Tip0, "¥10.04") || !strings.Contains(out.D30.Tip0, "5（1 条样本）") {
+		!strings.Contains(out.D30.Tip0, "¥10.04") || !strings.Contains(out.D30.Tip0, "5（1 条计费样本）") {
 		t.Fatalf("默认 tooltip[0] 缺字段: %s", out.D30.Tip0)
 	}
 	if !strings.Contains(out.D30.Tip2, "2026-12-03") || strings.Count(out.D30.Tip2, "—") != 2 ||
-		!strings.Contains(out.D30.Tip2, "0（0 条样本）") || strings.Contains(out.D30.Tip2, "¥0.00") {
+		!strings.Contains(out.D30.Tip2, "0（0 条计费样本）") || strings.Contains(out.D30.Tip2, "¥0.00") {
 		t.Fatalf("空样本日 tooltip[2] 应双占位 —: %s", out.D30.Tip2)
 	}
 	// 切「4000 积分」：xs/paths/dots 不变，y 刻度/均值/最高/点 title/tooltip 主行 ×40；
@@ -237,7 +237,7 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 	if out.C4000.Legend != "4000 积分 ≈ 官网价" || out.C4000.UnitOn[0] != false || out.C4000.UnitOn[1] != true {
 		t.Fatalf("4000 积分 legend/按钮不对: legend=%q unitOn=%v", out.C4000.Legend, out.C4000.UnitOn)
 	}
-	if !strings.Contains(out.C4000.Note, "近 30 天 · 按天 · 4000 积分 ≈ 官网价 · V4 Flash 官价") ||
+	if !strings.Contains(out.C4000.Note, "近 30 天 · 按天 · 已剔除免费/限免 · 4000 积分 ≈ 官网价 · V4 Flash 官价") ||
 		!strings.Contains(out.C4000.Note, "最高 ¥3200.00") || !strings.Contains(out.C4000.Note, "均值 ¥2240.00") {
 		t.Fatalf("4000 积分 note 不对: %q", out.C4000.Note)
 	}
@@ -245,14 +245,14 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 		t.Fatalf("4000 积分 y 轴刻度/点 title 未 ×40")
 	}
 	if !strings.Contains(out.C4000.Tip0, "4000 积分 ≈") || !strings.Contains(out.C4000.Tip0, "¥1600.00") ||
-		!strings.Contains(out.C4000.Tip0, "¥10.04") || !strings.Contains(out.C4000.Tip0, "5（1 条样本）") {
+		!strings.Contains(out.C4000.Tip0, "¥10.04") || !strings.Contains(out.C4000.Tip0, "5（1 条计费样本）") {
 		t.Fatalf("4000 积分 tooltip[0] 不对（主行 ×40，桶口径不变）: %s", out.C4000.Tip0)
 	}
 	// 切近一年：保持 4000 积分；365 点、note 含近一年 + 4000 积分，tooltip 主行仍 ×40。
 	if out.St365Y4000.Days != 365 || out.St365Y4000.Credits != 4000 || out.D365Y4000.Xs != 365 {
 		t.Fatalf("切近一年应保持 4000 积分: state=%+v xs=%d", out.St365Y4000, out.D365Y4000.Xs)
 	}
-	if !strings.Contains(out.D365Y4000.Note, "近一年 · 按天 · 4000 积分 ≈ 官网价 · V4 Flash 官价") {
+	if !strings.Contains(out.D365Y4000.Note, "近一年 · 按天 · 已剔除免费/限免 · 4000 积分 ≈ 官网价 · V4 Flash 官价") {
 		t.Fatalf("近一年/4000 积分 note 不对: %q", out.D365Y4000.Note)
 	}
 	if !strings.Contains(out.D365Y4000.Tip0, "2025-12-31") || !strings.Contains(out.D365Y4000.Tip0, "4000 积分 ≈") ||
@@ -267,7 +267,7 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 		t.Fatalf("近一年/100 积分结构不对: xs=%d paths=%d dots=%d r1=%v",
 			out.D365.Xs, out.D365.Paths, out.D365.Dots, out.D365.R1)
 	}
-	if !strings.Contains(out.D365.Note, "近一年 · 按天 · 100 积分 ≈ 官网价 · V4 Flash 官价") ||
+	if !strings.Contains(out.D365.Note, "近一年 · 按天 · 已剔除免费/限免 · 100 积分 ≈ 官网价 · V4 Flash 官价") ||
 		!strings.Contains(out.D365.Note, "3 个样本点") || out.D365.Legend != "100 积分 ≈ 官网价" {
 		t.Fatalf("近一年/100 积分 note/legend 不对: note=%q legend=%q", out.D365.Note, out.D365.Legend)
 	}
@@ -279,14 +279,14 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 		t.Fatalf("近一年 tooltip[0] 缺字段: %s", out.D365.Tip0)
 	}
 	if !strings.Contains(out.D365.Tip2, "2026-01-02") || strings.Count(out.D365.Tip2, "—") != 2 ||
-		!strings.Contains(out.D365.Tip2, "0（0 条样本）") || strings.Contains(out.D365.Tip2, "¥0.00") {
+		!strings.Contains(out.D365.Tip2, "0（0 条计费样本）") || strings.Contains(out.D365.Tip2, "¥0.00") {
 		t.Fatalf("近一年空样本日 tooltip[2] 应双占位 —: %s", out.D365.Tip2)
 	}
 	// 切模型：范围 365 与额度 4000 均保持，取 Pro 的 year series 且主行 ×40（145.2→5808）。
 	if out.St365Pro.Days != 365 || out.St365Pro.Credits != 4000 || out.St365Pro.Idx != 1 || out.D365Pro.Xs != 365 {
 		t.Fatalf("切模型应保持范围 365/额度 4000: state=%+v xs=%d", out.St365Pro, out.D365Pro.Xs)
 	}
-	if !strings.Contains(out.D365Pro.Note, "近一年 · 按天 · 4000 积分 ≈ 官网价 · V4 Pro 官价") ||
+	if !strings.Contains(out.D365Pro.Note, "近一年 · 按天 · 已剔除免费/限免 · 4000 积分 ≈ 官网价 · V4 Pro 官价") ||
 		!strings.Contains(out.D365Pro.Tip0, "4000 积分 ≈") || !strings.Contains(out.D365Pro.Tip0, "¥5808.00") ||
 		!strings.Contains(out.D365Pro.Tip0, "¥36.30") {
 		t.Fatalf("切模型后 note/tooltip 不对: note=%q tip0=%s", out.D365Pro.Note, out.D365Pro.Tip0)
@@ -297,7 +297,7 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 		t.Fatalf("点回 30 天不对: state=%+v xs=%d paths=%d dots=%d",
 			out.StBack, out.Back30.Xs, out.Back30.Paths, out.Back30.Dots)
 	}
-	if !strings.Contains(out.Back30.Note, "近 30 天 · 按天 · 4000 积分 ≈ 官网价 · V4 Pro 官价") {
+	if !strings.Contains(out.Back30.Note, "近 30 天 · 按天 · 已剔除免费/限免 · 4000 积分 ≈ 官网价 · V4 Pro 官价") {
 		t.Fatalf("点回 30 天/4000 积分 note 不对: %q", out.Back30.Note)
 	}
 	if out.OnBack[0] != true || out.OnBack[1] != false {
@@ -310,7 +310,7 @@ func TestUsageDeepSeekRefChart(t *testing.T) {
 	if out.Back100.Legend != "100 积分 ≈ 官网价" || out.Back100.UnitOn[0] != true || out.Back100.UnitOn[1] != false {
 		t.Fatalf("点回 100 积分 legend/按钮不对: legend=%q unitOn=%v", out.Back100.Legend, out.Back100.UnitOn)
 	}
-	if !strings.Contains(out.Back100.Note, "近 30 天 · 按天 · 100 积分 ≈ 官网价 · V4 Pro 官价") ||
+	if !strings.Contains(out.Back100.Note, "近 30 天 · 按天 · 已剔除免费/限免 · 100 积分 ≈ 官网价 · V4 Pro 官价") ||
 		!strings.Contains(out.Back100.Tip0, "100 积分 ≈") || !strings.Contains(out.Back100.Tip0, "¥145.20") ||
 		strings.Contains(out.Back100.Tip0, "¥5808.00") {
 		t.Fatalf("点回 100 积分 note/tooltip 不对: note=%q tip0=%s", out.Back100.Note, out.Back100.Tip0)
