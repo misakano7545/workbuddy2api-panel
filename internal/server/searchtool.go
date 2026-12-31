@@ -98,7 +98,7 @@ func (h *Handler) searchAugment(ctx context.Context, chat []byte, tool serverSea
 	var items []string
 	var done []searchDone
 	for uses := 0; uses < limit; {
-		calls, next, realm, bare, err := h.hostedProbe(ctx, obj, probeMsgs, tool.Name)
+		calls, next, realms, bare, err := h.hostedProbe(ctx, obj, probeMsgs, tool.Name)
 		if err != nil {
 			log.Printf("WARN: [messages] web_search 探测失败，降级为普通对话: %v", err)
 			return nil, nil
@@ -112,7 +112,7 @@ func (h *Handler) searchAugment(ctx context.Context, chat []byte, tool serverSea
 				break
 			}
 			uses++
-			text, results, ok := h.searchText(ctx, realm, bare, c.Query)
+			text, results, ok := h.searchText(ctx, realms, bare, c.Query)
 			if !ok {
 				// 检索失败：把失败如实告诉模型，别让它以为「网上没有」
 				text = "检索「" + c.Query + "」失败（上游检索接口不可用）。"
@@ -156,13 +156,23 @@ func probeFunctionDescription(name string) string {
 // hostedProbe 一轮「让模型自己写参数」的非流式探测：把托管工具声明成 function 送上去，
 // 取回它对本工具的调用（web_search / image_generation 共用）。err 非 nil 表示探测失败，
 // 调用方降级为普通对话；calls 为空表示模型这一轮没打算用该工具。
-func (h *Handler) hostedProbe(ctx context.Context, obj map[string]any, msgs []any, toolName string) (calls []searchCall, probeMsgs []any, realm, bare string, err error) {
+//
+// realms 是按优先级排列的候选域：裸名请求先试 cn、无号再回退 global（纯 global 部署
+// 也能跑辅助搜索）；显式 cn:/global: 前缀只试指定域。搜索与探测必须共用同一组候选域，
+// 否则探测在 global 成功后检索又钉死 cn 会直接失败。
+func (h *Handler) hostedProbe(ctx context.Context, obj map[string]any, msgs []any, toolName string) (calls []searchCall, probeMsgs []any, realms []string, bare string, err error) {
 	// realm 前缀是网关侧路由协议：出站与选号一律用裸模型名（与 chat 路径同一口径，
 	// 否则上游对带前缀的名字回 11102「model ... service info not found」）。
-	realm, bare = resolveModel(asString(obj["model"]))
-	if realm != "global" {
-		realm = "cn"
+	model := asString(obj["model"])
+	realm, bare := resolveModel(model)
+	// 与主 chat 路径同口径应用 models.aliases：客户端（例如 dsh 网页搜索插件）写死
+	// deepseek-v4-flash 时，别名把它改到目录里真实存在的模型，探测与最终答案一致。
+	aliasTarget := model
+	if target, ok := h.modelAlias(realm, bare); ok && target != "" {
+		aliasTarget = target
+		realm, bare = resolveModel(target)
 	}
+	realms = auxiliaryRealms(model, aliasTarget, realm)
 	tools, _ := obj["tools"].([]any)
 	probeTools := append(append([]any{}, tools...), toolProbeFunction(toolName))
 	probe := map[string]any{"model": bare, "messages": msgs, "tools": probeTools, "stream": false}
@@ -173,13 +183,31 @@ func (h *Handler) hostedProbe(ctx context.Context, obj map[string]any, msgs []an
 	}
 	pb, err := json.Marshal(probe)
 	if err != nil {
-		return nil, nil, realm, bare, err
+		return nil, nil, realms, bare, err
 	}
-	msg, err := h.probeOnce(ctx, realm, bare, pb)
+	msg, err := h.probeOnce(ctx, realms, bare, pb)
 	if err != nil {
-		return nil, nil, realm, bare, err
+		return nil, nil, realms, bare, err
 	}
-	return toolCalls(msg, toolName), append(append([]any{}, msgs...), msg), realm, bare, nil
+	return toolCalls(msg, toolName), append(append([]any{}, msgs...), msg), realms, bare, nil
+}
+
+// auxiliaryRealms 辅助搜索/出图探测与检索的候选域顺序。
+// 按**客户端原发名**判断是否显式点名域：原发带 cn:/global: 前缀时只试该域；
+// 原发裸名时优先别名目标域、无可用号再回退另一域——即使别名目标自带 cn: 前缀
+// （如 deepseek-v4-flash=cn:deepseek-v4.1-flash），CN 全灭时也能切到 global 号。
+func auxiliaryRealms(original, aliasTarget, realm string) []string {
+	if strings.HasPrefix(original, "cn:") || strings.HasPrefix(original, "global:") {
+		return []string{realm}
+	}
+	other := "global"
+	if realm == "global" {
+		other = "cn"
+	}
+	if aliasTarget != "" {
+		return []string{realm, other}
+	}
+	return []string{"cn", "global"}
 }
 
 // toolResultMsg 探测轮里的一条工具结果（回填给模型看的那一半）。
@@ -299,43 +327,45 @@ func anySlice(v any) []any {
 
 // probeOnce 一次非流式探测（托管工具探测轮共用）：上游只认流式，故按 SSE 聚合成整条响应后取
 // choices[0].message（与 /v1/chat/completions 的 stream:false 同径）。
-func (h *Handler) probeOnce(ctx context.Context, realm, model string, body []byte) (map[string]any, error) {
+func (h *Handler) probeOnce(ctx context.Context, realms []string, model string, body []byte) (map[string]any, error) {
 	tried := map[string]bool{}
 	var lastErr error
-	for i := 0; i < webSearchPickTries; i++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, model, realm)
-		if a == nil {
-			break
-		}
-		tried[a.UID] = true
-		// AgentType=auxiliary：web_search 工具的内部探测调用（非用户主对话）。
-		rc, _, _, err := h.cfg.Upstream.ChatStreamContext(ctx, a, body, "", upstream.ChatMeta{AgentType: upstream.AgentTypeAuxiliary}, nil)
-		if err != nil {
-			lastErr = err
-			var ue *upstream.Error
-			if errors.As(err, &ue) {
-				h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, model, ue)
-				// 请求级错误（11129 工具定义不合规、11128 内容拦截等）错在探测体本身，换号必然
-				// 同样被拒：再试两个号只是多打两次上游、多记两笔渠道拦截。
-				if _, ok := requestErrorCodes[ue.Kind]; ok {
-					break
-				}
+	for _, realm := range realms {
+		for i := 0; i < webSearchPickTries; i++ {
+			a := h.cfg.Pool.PickExcludingForRealm(tried, model, realm)
+			if a == nil {
+				break
 			}
-			continue
+			tried[a.UID] = true
+			// AgentType=auxiliary：web_search 工具的内部探测调用（非用户主对话）。
+			rc, _, _, err := h.cfg.Upstream.ChatStreamContext(ctx, a, body, "", upstream.ChatMeta{AgentType: upstream.AgentTypeAuxiliary}, nil)
+			if err != nil {
+				lastErr = err
+				var ue *upstream.Error
+				if errors.As(err, &ue) {
+					h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, model, ue)
+					// 请求级错误（11129 工具定义不合规、11128 内容拦截等）错在探测体本身，换号必然
+					// 同样被拒：再试两个号只是多打两次上游、多记两笔渠道拦截。
+					if _, ok := requestErrorCodes[ue.Kind]; ok {
+						return nil, lastErr
+					}
+				}
+				continue
+			}
+			obj, aerr := upstream.Aggregate(rc)
+			_ = rc.Close()
+			if aerr != nil {
+				lastErr = aerr
+				continue
+			}
+			if m := firstChoiceMessage(obj); m != nil {
+				return m, nil
+			}
+			lastErr = errors.New("上游响应无 choices[0].message")
 		}
-		obj, aerr := upstream.Aggregate(rc)
-		_ = rc.Close()
-		if aerr != nil {
-			lastErr = aerr
-			continue
-		}
-		if m := firstChoiceMessage(obj); m != nil {
-			return m, nil
-		}
-		lastErr = errors.New("上游响应无 choices[0].message")
 	}
 	if lastErr == nil {
-		lastErr = fmt.Errorf("没有可用的 %s 账号", realm)
+		lastErr = fmt.Errorf("没有可用的 %s 账号", strings.Join(realms, "/"))
 	}
 	return nil, lastErr
 }
@@ -351,28 +381,30 @@ func firstChoiceMessage(obj map[string]any) map[string]any {
 }
 
 // searchText 执行一次检索，返回注入用的文本与结构化结果；失败返回 false（调用方降级）。
-func (h *Handler) searchText(ctx context.Context, realm, model, query string) (string, []upstream.SearchResult, bool) {
+func (h *Handler) searchText(ctx context.Context, realms []string, model, query string) (string, []upstream.SearchResult, bool) {
 	tried := map[string]bool{}
-	for i := 0; i < webSearchPickTries; i++ {
-		a := h.cfg.Pool.PickExcludingForRealm(tried, model, realm)
-		if a == nil {
-			break
-		}
-		tried[a.UID] = true
-		raw, err := h.cfg.Upstream.Search(ctx, a, query, upstream.WebSearchDefaultMaxResults)
-		if err != nil {
-			var ue *upstream.Error
-			if errors.As(err, &ue) {
-				h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, model, ue)
+	for _, realm := range realms {
+		for i := 0; i < webSearchPickTries; i++ {
+			a := h.cfg.Pool.PickExcludingForRealm(tried, model, realm)
+			if a == nil {
+				break
 			}
-			log.Printf("WARN: [messages] web_search %s: %v", logfmt.Label(a.UID, a.Nickname), err)
-			continue
+			tried[a.UID] = true
+			raw, err := h.cfg.Upstream.Search(ctx, a, query, upstream.WebSearchDefaultMaxResults)
+			if err != nil {
+				var ue *upstream.Error
+				if errors.As(err, &ue) {
+					h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, model, ue)
+				}
+				log.Printf("WARN: [messages] web_search %s: %v", logfmt.Label(a.UID, a.Nickname), err)
+				continue
+			}
+			var rs upstream.SearchResponse
+			if err := json.Unmarshal(raw, &rs); err != nil || len(rs.Results) == 0 {
+				continue
+			}
+			return formatSearchResults(rs), rs.Results, true
 		}
-		var rs upstream.SearchResponse
-		if err := json.Unmarshal(raw, &rs); err != nil || len(rs.Results) == 0 {
-			continue
-		}
-		return formatSearchResults(rs), rs.Results, true
 	}
 	return "", nil, false
 }

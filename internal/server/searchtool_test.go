@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -83,6 +84,171 @@ func messagesBodyWithTools(tools string) string {
 func newSearchToolHandler(f *searchToolFake) *Handler {
 	p := testPoolWith(&auth.Auth{UID: "c1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"})
 	return NewHandler(Config{Pool: p, Upstream: f.client()})
+}
+
+// TestAuxiliaryRealmsNoCNFallback 原发裸名先试目标域、无号回退另一域；
+// 显式 cn:/global: 前缀（含别名目标带前缀）不回退。
+func TestAuxiliaryRealmsNoCNFallback(t *testing.T) {
+	cases := []struct {
+		model, alias, realm string
+		want                []string
+	}{
+		{"deepseek-v4-flash", "", "cn", []string{"cn", "global"}},
+		{"deepseek-v4-flash", "cn:deepseek-v4.1-flash", "cn", []string{"cn", "global"}},
+		{"deepseek-v4-flash", "global:deepseek-v4.1-flash", "global", []string{"global", "cn"}},
+		{"cn:deepseek-v4-flash", "cn:deepseek-v4.1-flash", "cn", []string{"cn"}},
+		{"global:deepseek-v4-flash", "global:deepseek-v4.1-flash", "global", []string{"global"}},
+	}
+	for _, tc := range cases {
+		got := auxiliaryRealms(tc.model, tc.alias, tc.realm)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("auxiliaryRealms(%q,%q,%q) = %v, want %v", tc.model, tc.alias, tc.realm, got, tc.want)
+		}
+	}
+}
+
+// TestSearchAugmentGlobalOnlyPool 池里只有 global 号时，裸名 deepseek-v4-flash
+// 的托管 web_search 仍应完成探测 + 检索 + 注入，而不是被锁死在 cn 域静默降级。
+func TestSearchAugmentGlobalOnlyPool(t *testing.T) {
+	f := &searchToolFake{}
+	up := f.client()
+	up.ChatBaseGlobal = "https://global.fake.example"
+	up.GlobalEnabled = true
+	p := testPoolWith(&auth.Auth{UID: "g1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"})
+	h := NewHandler(Config{Pool: p, Upstream: up, GlobalEnabled: true})
+
+	chat := []byte(`{"model":"deepseek-v4-flash","max_tokens":1024,"stream":true,` +
+		`"tools":[{"type":"web_search_20250305","name":"web_search"}],` +
+		`"messages":[{"role":"user","content":"玉林的电梯维保新规是什么？"}]}`)
+	augmented, prelude := h.searchAugment(context.Background(), chat,
+		serverSearchTool{Name: webSearchToolName, MaxUses: 1})
+
+	if len(f.searchQ) != 1 || f.searchQ[0] != "玉林 电梯 维保" {
+		t.Fatalf("检索未发生或检索词不对: %v（chatCalls=%d）", f.searchQ, f.chatCalls)
+	}
+	if augmented == nil {
+		t.Fatal("searchAugment 返回 nil（搜索被静默降级）")
+	}
+	var final map[string]any
+	_ = decodeJSON(string(augmented), &final)
+	if !strings.Contains(lastMessage(final), "http://scjdglj.gxzf.example/1.shtml") {
+		t.Fatalf("最终调用未注入检索结果: %v", lastMessage(final))
+	}
+	if len(prelude) == 0 {
+		t.Fatal("缺服务端工具回报块")
+	}
+}
+
+// TestHostedProbeAppliesModelAlias 探测轮与主 chat 路径同口径应用 models.aliases：
+// deepseek-v4-flash 被映射到 deepseek-v4.1-flash 时，探测出站 body 也用目标名。
+func TestHostedProbeAppliesModelAlias(t *testing.T) {
+	f := &searchToolFake{}
+	h := newSearchToolHandler(f)
+	h.cfg.Live = livecfg.New(livecfg.Snapshot{ModelAliases: livecfg.NormalizeModelAliases(
+		[]string{"deepseek-v4-flash=deepseek-v4.1-flash"})})
+
+	obj := map[string]any{
+		"model": "deepseek-v4-flash",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "玉林的电梯维保新规是什么？"},
+		},
+	}
+	_, _, realms, bare, err := h.hostedProbe(context.Background(), obj, obj["messages"].([]any), webSearchToolName)
+	if err != nil {
+		t.Fatalf("hostedProbe: %v", err)
+	}
+	if bare != "deepseek-v4.1-flash" {
+		t.Fatalf("bare = %q, want deepseek-v4.1-flash", bare)
+	}
+	if strings.Join(realms, ",") != "cn,global" {
+		t.Fatalf("realms = %v, want [cn global]", realms)
+	}
+	var probe map[string]any
+	_ = decodeJSON(f.chatBodies[0], &probe)
+	if asString(probe["model"]) != "deepseek-v4.1-flash" {
+		t.Fatalf("探测出站 model = %q, want deepseek-v4.1-flash", asString(probe["model"]))
+	}
+}
+
+// TestHostedProbeAliasWithCNPrefixStillFallsBack 别名目标带 cn: 前缀时，
+// 客户端原发裸名仍应允许回退 global（CN 全灭场景）。
+func TestHostedProbeAliasWithCNPrefixStillFallsBack(t *testing.T) {
+	f := &searchToolFake{}
+	h := newSearchToolHandler(f)
+	h.cfg.Live = livecfg.New(livecfg.Snapshot{ModelAliases: livecfg.NormalizeModelAliases(
+		[]string{"deepseek-v4-flash=cn:deepseek-v4.1-flash"})})
+
+	obj := map[string]any{
+		"model": "deepseek-v4-flash",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "玉林的电梯维保新规是什么？"},
+		},
+	}
+	_, _, realms, bare, err := h.hostedProbe(context.Background(), obj, obj["messages"].([]any), webSearchToolName)
+	if err != nil {
+		t.Fatalf("hostedProbe: %v", err)
+	}
+	if bare != "deepseek-v4.1-flash" || strings.Join(realms, ",") != "cn,global" {
+		t.Fatalf("bare=%q realms=%v, want deepseek-v4.1-flash / [cn global]", bare, realms)
+	}
+}
+
+// TestMessagesWebSearchGlobalPrefixedModel 显式 global: 前缀的主请求 +
+// 裸名搜索链路：探测/检索/注入/最终答案全走 global 号。
+func TestMessagesWebSearchGlobalPrefixedModel(t *testing.T) {
+	f := &searchToolFake{}
+	up := f.client()
+	up.ChatBaseGlobal = "https://global.fake.example"
+	up.GlobalEnabled = true
+	p := testPoolWith(&auth.Auth{UID: "g1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"})
+	h := NewHandler(Config{Pool: p, Upstream: up, GlobalEnabled: true})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(
+		`{"model":"global:deepseek-v4.1-flash","max_tokens":1024,"stream":true,`+
+			`"tools":[{"type":"web_search_20250305","name":"web_search"}],`+
+			`"messages":[{"role":"user","content":"玉林的电梯维保新规是什么？"}]}`)))
+
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(f.searchQ) != 1 || f.searchQ[0] != "玉林 电梯 维保" {
+		t.Fatalf("检索未发生或检索词不对: %v（chatCalls=%d）", f.searchQ, f.chatCalls)
+	}
+	if !strings.Contains(rec.Body.String(), "http://scjdglj.gxzf.example/1.shtml") {
+		t.Fatalf("响应未回报检索结果: %s", rec.Body.String())
+	}
+}
+
+// TestMessagesBareAliasDomainFallback CN 全灭 + 别名带 cn: 前缀时，
+// /v1/messages 的裸名请求在主对话与托管 web_search 两侧都回退到 global 号。
+func TestMessagesBareAliasDomainFallback(t *testing.T) {
+	f := &searchToolFake{}
+	up := f.client()
+	up.ChatBaseGlobal = "https://global.fake.example"
+	up.GlobalEnabled = true
+	p := testPoolWith(&auth.Auth{UID: "g1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"})
+	h := NewHandler(Config{
+		Pool: p, Upstream: up, GlobalEnabled: true,
+		Live: livecfg.New(livecfg.Snapshot{ModelAliases: livecfg.NormalizeModelAliases(
+			[]string{"deepseek-v4-flash=cn:deepseek-v4.1-flash"})}),
+	})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(
+		`{"model":"deepseek-v4-flash","max_tokens":1024,"stream":true,`+
+			`"tools":[{"type":"web_search_20250305","name":"web_search"}],`+
+			`"messages":[{"role":"user","content":"玉林的电梯维保新规是什么？"}]}`)))
+
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(f.searchQ) != 1 || f.searchQ[0] != "玉林 电梯 维保" {
+		t.Fatalf("检索未发生或检索词不对: %v（chatCalls=%d）", f.searchQ, f.chatCalls)
+	}
+	if !strings.Contains(rec.Body.String(), "http://scjdglj.gxzf.example/1.shtml") {
+		t.Fatalf("响应未回报检索结果: %s", rec.Body.String())
+	}
 }
 
 // TestMessagesWebSearchToolRuns 声明 web_search 的 /v1/messages：
