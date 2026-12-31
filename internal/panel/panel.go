@@ -1963,6 +1963,9 @@ func (p *Panel) usage(w http.ResponseWriter, r *http.Request) {
 	win := usage.Window{}
 	win.From = parseTimeParam(q.Get("from"))
 	win.To = parseTimeParam(q.Get("to"))
+	if q.Get("granularity") == "day" {
+		win.Day = true
+	}
 	if win.From.IsZero() && win.To.IsZero() {
 		win.Hours = 72
 		if v := q.Get("hours"); v != "" {

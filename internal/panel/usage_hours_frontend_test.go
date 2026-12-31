@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +61,28 @@ console.log('usage hours frontend regression passed');`
 	}
 	if out, err := exec.Command(node, path, "app.js").CombinedOutput(); err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
+	}
+}
+
+// TestUsageGranularityControlContract 用量页「按小时/按天」视图切换的静态契约：
+// 控件存在、偏好经 prefGet/prefSet 记忆、请求带 granularity=day、时段表标题随粒度变。
+func TestUsageGranularityControlContract(t *testing.T) {
+	html, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`id="usGran"`, `data-gran="hour"`, `data-gran="day"`, `id="usHourTitle"`} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("index.html missing %q", want)
+		}
+	}
+	for _, want := range []string{"prefGet('usGran')", "prefSet('usGran'", "q.set('granularity', 'day')", "function usGranSet("} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js missing %q", want)
+		}
 	}
 }

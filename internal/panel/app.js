@@ -46,6 +46,8 @@ let usDsRefIdx = 0;
 // 两者与窗口选择（usRange）、参考模型选择（usDsRefIdx）互相独立。
 let usDsRefDays = 30;
 let usDsRefCredits = 100;
+// usGran 用量页时序图/时段表聚合粒度：'hour'（默认）| 'day'；偏好存 localStorage。
+let usGran = prefGet('usGran') === 'day' ? 'day' : 'hour';
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 
 const $ = id => document.getElementById(id);
@@ -6488,6 +6490,7 @@ async function warmUsageModelRates() {
 
 async function loadUsage() {
   const q = trangeQuery('usRange', true);
+  if (usGran === 'day') q.set('granularity', 'day');
   try {
     // 备注取自 overview 快照；深链直接进用量页时先补一次，否则备注列全空。
     if (!overviewData) { try { await loadOverview(true); } catch (e) { /* 备注缺失不影响用量数字 */ } }
@@ -6559,6 +6562,36 @@ async function warmUsagePlans() {
 }
 
 if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
+
+/* 用量页「按小时 / 按天」视图切换：写回 localStorage 偏好（prefSet），
+   切换后重新拉一次用量（后端按天再聚合，权重均值才准确）。 */
+function usGranSync() {
+  const host = $('usGran');
+  if (host && host.querySelectorAll) {
+    for (const b of host.querySelectorAll('button[data-gran]')) {
+      const on = b.dataset.gran === usGran;
+      if (b.classList) b.classList.toggle('on', on);
+      if (b.setAttribute) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+  const t = $('usHourTitle');
+  if (t) t.textContent = '积分与 token 按' + (usGran === 'day' ? '天' : '小时');
+}
+function usGranSet(v) {
+  const next = v === 'day' ? 'day' : 'hour';
+  if (next === usGran) return;
+  usGran = next;
+  prefSet('usGran', next === 'day' ? 'day' : '');
+  usGranSync();
+  loadUsage();
+}
+if ($('usGran')) {
+  $('usGran').addEventListener('click', ev => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('button[data-gran]') : null;
+    if (b) usGranSet(b.dataset.gran);
+  });
+  usGranSync();
+}
 
 // 吐字速率图「按套餐」开关：切换「按账号套餐分组 / 全部账号合计」两种形态。
 // 只重绘（用缓存 usageData，不重新请求）；偏好存 localStorage。

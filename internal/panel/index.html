@@ -2108,6 +2108,10 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <span class="grow"></span>
           <span class="note" id="usNote">—</span>
           <span class="trange" id="usRange"></span>
+          <span class="vtabs" id="usGran" title="时序图与时段表按小时 / 按天汇总（记住选择）">
+            <button type="button" data-gran="hour" class="on">按小时</button>
+            <button type="button" data-gran="day">按天</button>
+          </span>
           <button class="xs" id="btnUsage">刷新</button>
         </header>
         <div class="kpis k8" id="usStats"></div>
@@ -2217,7 +2221,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       </div>
 
       <div class="box">
-        <header><h3>积分与 token 按小时</h3><span class="grow"></span>
+        <header><h3 id="usHourTitle">积分与 token 按小时</h3><span class="grow"></span>
           <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
         <div class="tbl-wrap">
           <table class="acc">
