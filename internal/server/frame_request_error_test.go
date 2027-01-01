@@ -106,7 +106,7 @@ func TestProbeOnceStopsOnRequestLevelError(t *testing.T) {
 				&auth.Auth{UID: "c", AccessToken: "at-c", ExpiresAt: 9999999999},
 			)
 			h := NewHandler(Config{Pool: p, Upstream: up, SoftCooldown: time.Minute})
-			if _, err := h.probeOnce(context.Background(), "cn", "glm-5.2", []byte(`{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"hi"}]}`)); err == nil {
+			if _, err := h.probeOnce(context.Background(), []string{"cn"}, "glm-5.2", []byte(`{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"hi"}]}`)); err == nil {
 				t.Fatal("探测应失败")
 			}
 			if calls != tc.wantCalls {
