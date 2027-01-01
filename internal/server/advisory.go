@@ -13,6 +13,9 @@ import (
 var (
 	advisoryResendMax  = 2
 	advisoryResendBase = 400 * time.Millisecond
+	// 坏图块剥离重试预算：最多剥 4 张，每次 200ms 后同号重发。
+	badImageRetryMax  = 4
+	badImageRetryWait = 200 * time.Millisecond
 )
 
 // isAdvisoryResponse 只有 400 + advisory body 才算「建议重发」——

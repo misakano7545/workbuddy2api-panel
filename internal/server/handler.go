@@ -1862,6 +1862,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 同号重试（保住账号级前缀缓存，不换号不罚号、不占 MaxRotate 槽位），仍 11133
 	// 才按原样 400 透传。
 	paramInvalidRetried := false
+	// badImageRetries 本次请求已按上游错误索引剥离坏图块的次数（同号重试，不耗轮转槽位）。
+	badImageRetries := 0
 	// afterToolsApplied 本次请求是否已做过 11153 修复（工具结果与尾部 user 之间
 	// 插空 assistant，见 upstream/aftertools.go）。只做一次：形态修过仍被拒就是
 	// 同一形态的确定性拒绝，重复插只会改坏历史。
@@ -2527,6 +2529,32 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				logfmt.Label(acct.UID, acct.Nickname), bareModel, resend+1, advisoryResendMax, delay)
 			if !sleepCtx(r.Context(), delay) {
 				resendAborted = true // 客户端已断连：别再拿这份 11-128 去罚号
+				break
+			}
+			attemptStarted = time.Now()
+			rc, status, respBody, terr = h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta, &hopTiming)
+		}
+		// 坏图块自动剥离（unsupported_image_format）：客户端偶发把无法解码的图片
+		// 序列化成 1x1 占位 PNG 随历史发来，上游 400 并在错误体给出
+		// messages[i].content[j]。删掉该图片块后同号同会话重试：不罚号、不轮转、
+		// 不占 MaxRotate 槽位，其余消息与图片完整保留。仍失败才走原有 400 透传。
+		for badImageRetries < badImageRetryMax && status == http.StatusBadRequest &&
+			upstream.IsBadImageFormat(string(respBody)) {
+			fixed, ok := upstream.StripBadImagePart(body, string(respBody))
+			if !ok {
+				break
+			}
+			if rc != nil {
+				rc.Close()
+				rc = nil
+			}
+			badImageRetries++
+			body = fixed
+			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+			log.Printf("WARN: [server] chat acct=%s model=%s: upstream bad image (unsupported_image_format), strip #%d and resend same account",
+				logfmt.Label(acct.UID, acct.Nickname), bareModel, badImageRetries)
+			if !sleepCtx(r.Context(), badImageRetryWait) {
+				resendAborted = true
 				break
 			}
 			attemptStarted = time.Now()
