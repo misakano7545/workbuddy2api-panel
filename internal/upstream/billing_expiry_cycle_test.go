@@ -27,7 +27,8 @@ type expiryRow struct {
 	code    string
 	end     time.Time
 	remain  float64
-	deduct  bool // true 时给 DeductionEndTime（真实扣费截止），false 只给 CycleEndTime
+	deduct  bool  // true 时给 DeductionEndTime（真实扣费截止），false 只给 CycleEndTime
+	created int64 // CreateTime（epoch 毫秒）：发放时刻，0 表示上游没给这个字段
 	status  int
 	total   float64
 	summary *float64 // 非 nil 时该码在 summary 里的当前周期剩余
@@ -84,9 +85,9 @@ func snapshotWithRows(t *testing.T, rows []expiryRow, soon time.Duration) (remai
 				parts = append(parts, fmt.Sprintf(
 					`{"PackageCode":%q,"PackageName":"Bonus Pack","Status":%d,`+
 						`"CycleCapacitySize":%.2f,"CycleCapacityRemain":%.2f,"CycleCapacityRemainPrecise":%.2f,`+
-						`"CycleEndTime":%q,"ExpiredTime":%q,"DeductionEndTime":%d}`,
+						`"CycleEndTime":%q,"ExpiredTime":%q,"DeductionEndTime":%d,"CreateTime":%d}`,
 					r.code, r.status, r.total, r.remain, r.remain,
-					r.end.In(softRateResetLoc).Format("2006-01-02 15:04:05"), expired, ded))
+					r.end.In(softRateResetLoc).Format("2006-01-02 15:04:05"), expired, ded, r.created))
 			}
 			w.Write([]byte(`{"code":0,"msg":"OK","data":{"Accounts":[` + strings.Join(parts, ",") + `],"TotalCount":` +
 				fmt.Sprint(len(rows)) + `}}`))
@@ -306,5 +307,57 @@ func TestGlobalExpiryMarksEstimatedBucket(t *testing.T) {
 	}
 	if buckets[1].Estimated {
 		t.Fatalf("有 DeductionEndTime 的批次不该标注：%+v", buckets[1])
+	}
+}
+
+// 国际版签到包：同码、同到期时刻、不同发放时刻的多批必须按日相加（issue #471）。
+// 现场（2026-12-30，3 个 global 号实测）：Check-in Bonus Credits 每天发一批、同码且
+// DeductionEndTime 同为当日 23:59:59，某号 12-31 到期的 21 批相加 376 分、桶里只有 124。
+// 变异判据：归并键改回 (PackageCode, end) 时，本用例在「桶 = 100 而非 176」上红。
+func TestGlobalExpirySameEndDifferentBatchesSummed(t *testing.T) {
+	end := dayAt(1)
+	rows := []expiryRow{
+		{code: "PKG-CHECKIN", end: end, remain: 100, created: end.AddDate(0, 0, -2).UnixMilli(), deduct: true, total: 120},
+		{code: "PKG-CHECKIN", end: end, remain: 76, created: end.AddDate(0, 0, -1).UnixMilli(), deduct: true, total: 120},
+		// 同一批跨 paid / free 两条端点重复下发：CreateTime 相同，仍只算一次。
+		{code: "PKG-CHECKIN", end: end, remain: 76, created: end.AddDate(0, 0, -1).UnixMilli(), deduct: true, total: 120},
+	}
+	soon := end.Sub(time.Now())
+	_, _, expiring, _, earliestRem, buckets := snapshotWithRows(t, rows, soon)
+
+	if len(buckets) != 1 {
+		t.Fatalf("同日到期应聚成 1 个桶，实际 %+v", buckets)
+	}
+	if buckets[0].Remain != 176 {
+		t.Fatalf("桶 remain=%d want 176（两批相加，重复那批不重复计入）", buckets[0].Remain)
+	}
+	if earliestRem != 176 {
+		t.Fatalf("earliestRemaining=%d want 176", earliestRem)
+	}
+	if expiring != 176 {
+		t.Fatalf("expiring=%d want 176", expiring)
+	}
+}
+
+// 单周期码一天发多批时仍然借 summary 余额：归并键带上发放时刻后，同一 (码, end)
+// 会有多条，若「有几个未来周期」改按批次条数算，这个兜底会被误关掉——桶直接变空。
+//
+// 变异判据：futurePerCode 改回数 merged 的条数时，本用例在「桶列表为空」上红。
+func TestGlobalExpirySingleCycleManyBatchesStillBorrowsSummary(t *testing.T) {
+	end := dayAt(10)
+	rows := []expiryRow{
+		// 同码、同到期时刻、两个发放时刻，两批都自报 0，而 summary 说这个码还有 45。
+		{code: "PKG-SUB", end: end, remain: 0, created: end.AddDate(0, 0, -2).UnixMilli(), deduct: true, total: 500, summary: f64(45)},
+		{code: "PKG-SUB", end: end, remain: 0, created: end.AddDate(0, 0, -1).UnixMilli(), deduct: true, total: 500},
+	}
+	_, _, _, earliestAt, earliestRem, buckets := snapshotWithRows(t, rows, 0)
+	if len(buckets) != 1 {
+		t.Fatalf("同码同到期的多批应聚成 1 个桶，实际 %+v", buckets)
+	}
+	if buckets[0].Remain != 45 {
+		t.Fatalf("桶 remain=%d want 45（单周期码借一次 summary 余额，不按批次重复借）", buckets[0].Remain)
+	}
+	if earliestRem != 45 || earliestAt.IsZero() {
+		t.Fatalf("earliest=%v/%d want 非零/45", earliestAt, earliestRem)
 	}
 }
