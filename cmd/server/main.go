@@ -183,6 +183,7 @@ func main() {
 			// realm 感知闭包：带前缀模型名按 realm 过滤可用账号（跨 realm 不泄漏）；
 			// 裸名走 cn（现状零回归）。闭包内部 resolveModel 剥前缀，再按 realm 过滤。
 			AvailableForModel: realmAwareAvailableForModel(p),
+			Saving:            sessionSavingOf(cfg),
 		})
 		sessRouter.LoadFromStore() // 启动时从 Redis 恢复粘性（读操作仅此处）
 		sessRouter.StartGC()
@@ -586,6 +587,10 @@ func main() {
 
 	updateManager := updater.New(appVersion, appRepository, *cfgPath, updateSettingsFrom(cfg))
 	var pn *panel.Panel
+	var savingReset func() int
+	if sessRouter != nil {
+		savingReset = sessRouter.ClearAllBindings
+	}
 	pn = panel.New(panel.Config{
 		Pool:       p,
 		ProxyPool:  proxies,
@@ -640,6 +645,16 @@ func main() {
 		// 错误汇总「确认」状态（服务端持久化，跨浏览器一致）。
 		ErrorAckFile: stateSibling(cfg.StateFile, "panel-error-acks.json"),
 		ConfigPath:   *cfgPath,
+		SavingMode: func() bool {
+			return sessRouter != nil && sessRouter.SavingEnabled()
+		},
+		SavingOccupied: func() int {
+			if sessRouter == nil {
+				return 0
+			}
+			return sessRouter.Occupancy()
+		},
+		SavingReset: savingReset,
 		LoadConfig: func() (any, error) {
 			return Load(*cfgPath)
 		},
@@ -1324,9 +1339,28 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	if gw != nil {
 		gw.SetBudgetLimit(newCfg.Budget.DailyCreditLimit)
 		gw.SetBudgetGuards(newCfg.Budget.BurstCreditLimit, newCfg.Budget.CacheLowRate)
+		if sr := gw.SessionRouter(); sr != nil {
+			sr.SetSaving(sessionSavingOf(newCfg)) // 省积分模式配置热生效
+		}
 	}
 
 	return restartRequiredFields(baseline, newCfg), nil
+}
+
+// sessionSavingOf 把 session_sticky.saving_* 映射成 session.Router 的省积分模式配置
+// （启动装配与 saveConfig 热更新共用，避免两处字段漂移）。
+func sessionSavingOf(c *Config) session.SavingConfig {
+	if c == nil {
+		return session.SavingConfig{}
+	}
+	return session.SavingConfig{
+		Enabled:     c.SessionSticky.SavingMode,
+		CreditFloor: c.SessionSticky.SavingCreditFloor,
+		BusyPolicy:  c.SessionSticky.SavingBusyPolicy,
+		WaitSeconds: c.SessionSticky.SavingWaitSeconds,
+		OnCooldown:  c.SessionSticky.SavingOnCooldown,
+		IdleRelease: time.Duration(c.SessionSticky.SavingIdleMinutes) * time.Minute,
+	}
 }
 
 // sessionTuningOf 把 session_sticky 节的解析结果映射成 livecfg 的会话粘性热配置。

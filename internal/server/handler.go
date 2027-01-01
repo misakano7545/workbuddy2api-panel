@@ -331,6 +331,14 @@ type Handler struct {
 	panelBase string
 }
 
+// SessionRouter 暴露会话粘性路由器给 main 的配置热应用路径（nil = 未启用粘性）。
+func (h *Handler) SessionRouter() *session.Router {
+	if h == nil {
+		return nil
+	}
+	return h.cfg.Session
+}
+
 // NewHandler 构建 handler。
 func NewHandler(cfg Config) *Handler {
 	if cfg.MaxRotate <= 0 {
@@ -1896,6 +1904,183 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		stickyModel = "global:" + bareModel
 	}
 	stickyUID := ""
+	// 省积分模式（session_sticky.saving_mode）：一号一会话独占 + 单值绑定。
+	savingMode := h.cfg.Session != nil && h.cfg.Session.SavingEnabled()
+	savingExclude := map[string]bool{}
+	savingDeadline := time.Time{}
+	if savingMode {
+		savingDeadline = time.Now().Add(time.Duration(h.cfg.Session.SavingWaitSeconds()) * time.Second)
+	}
+	savingKeyTag := sessionKeyPrefix(bindKey)
+	stickyBusy := false
+	stickyModelFor := func(m string) string {
+		if realm == "global" && !strings.Contains(m, ":") {
+			return "global:" + m
+		}
+		return m
+	}
+	savingFloor := func() int64 {
+		if h.cfg.Session == nil {
+			return 0
+		}
+		return h.cfg.Session.SavingCreditFloor()
+	}
+	savingBusyReply := func() {
+		occupied, earliest := 0, time.Duration(0)
+		if h.cfg.Session != nil {
+			occupied, earliest = h.cfg.Session.BusyInfo()
+		}
+		total := 0
+		if h.cfg.Pool != nil {
+			t, _, _, disabled, _, _ := h.cfg.Pool.CountsDetailedWithPaused()
+			total = t - disabled
+			if total < 0 {
+				total = 0
+			}
+		}
+		freeIn := ""
+		if earliest > 0 {
+			freeIn = "（最早约 " + savingDurationText(earliest) + " 后空闲）"
+		}
+		msg := fmt.Sprintf("省积分模式：%d/%d 个账号都在服务其它会话%s。可稍后重试，或在顶栏关闭省积分模式", occupied, total, freeIn)
+		hint := fmt.Sprintf("saving mode: %d/%d accounts are serving other sessions; retry later or turn off saving mode in the panel top bar", occupied, total)
+		retry := 30
+		if earliest > 0 {
+			secs := int((earliest + time.Second - 1) / time.Second)
+			if secs < 1 {
+				secs = 1
+			}
+			retry = secs
+			if retry > 30 {
+				retry = 30
+			}
+			if retry < 5 {
+				retry = 5
+			}
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		log.Printf("saving_busy: session=%s model=%s occupied=%d/%d earliest_free=%s", savingKeyTag, curModel, occupied, total, earliest.Round(time.Second))
+		writeOpenAIErrorHint(w, http.StatusTooManyRequests, "saving_busy", msg, hint)
+		st.status = http.StatusTooManyRequests
+		st.outcome = reqlog.OutcomeHTTPError
+	}
+	// savingHardReason 判定硬不可用（结构性，需换号）：积分耗尽 /
+	// disabled / paused / 登录态失效 / realm 不符。返回空串 = 非硬不可用。
+	savingHardReason := func(uid, model string) string {
+		if !savingMode || uid == "" || h.cfg.Pool == nil {
+			return ""
+		}
+		if h.cfg.Pool.SavingExhausted(uid, savingFloor()) {
+			return "credit_exhausted"
+		}
+		stA, ok := h.cfg.Pool.Status(uid)
+		if !ok {
+			return "account_missing"
+		}
+		if stA.Disabled {
+			return "disabled"
+		}
+		if stA.Paused {
+			return "paused"
+		}
+		switch stA.AuthState {
+		case "session_dead", "reauth", "restricted":
+			return "auth_" + stA.AuthState
+		}
+		if realm != "" && stA.Realm != "" && stA.Realm != realm {
+			return "realm_mismatch"
+		}
+		return ""
+	}
+	savingTemporaryStatus := func(stA pool.Status, model string) bool {
+		if stA.Disabled || stA.Paused {
+			return false
+		}
+		if stA.Cooling && stA.CoolKind == "soft_rate" {
+			return true
+		}
+		if stA.InFlightMax > 0 && stA.InFlight >= stA.InFlightMax {
+			return true
+		}
+		// 模型级 429/14003 软冷却（RateLimitedModels 台账）：临时不可用；免费额度用尽
+		// 标记是硬不可用（前面 savingHardReason 已拦），不在这里当临时。
+		for _, rl := range stA.RateLimitedModels {
+			if rl.Model == model && !strings.HasPrefix(rl.Reason, "免费额度用尽") {
+				return true
+			}
+		}
+		return false
+	}
+	// waitSavingSticky 临时不可用（429 软冷却 / 在途占满）时等待原粘性号恢复；
+	// 总等待受 savingDeadline（saving_wait_seconds）约束，硬不可用/超时立即返回 nil。
+	waitSavingSticky := func(uid, model string) *auth.Auth {
+		for {
+			if a := h.cfg.Pool.PickByUIDForModel(uid, model); a != nil {
+				return a
+			}
+			if r.Context().Err() != nil {
+				return nil
+			}
+			if savingHardReason(uid, model) != "" {
+				return nil
+			}
+			stA, ok := h.cfg.Pool.Status(uid)
+			if !ok || !savingTemporaryStatus(stA, model) {
+				return nil
+			}
+			if !time.Now().Before(savingDeadline) {
+				return nil
+			}
+			d := 50 * time.Millisecond
+			if rem := time.Until(savingDeadline); rem < d {
+				d = rem
+			}
+			timer := time.NewTimer(d)
+			select {
+			case <-r.Context().Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+		}
+	}
+	resolveSavingSticky := func(sm string) (ok bool, busy bool) {
+		if h.cfg.Session == nil || bindKey == "" {
+			return false, false
+		}
+		uid, ok, busy := h.cfg.Session.ResolveForModelCtxExcluding(r.Context(), bindKey, sm, savingExclude)
+		if ok {
+			stickyUID = uid
+			return true, false
+		}
+		stickyUID = ""
+		return false, busy
+	}
+	// reassignHardSticky 对当前 stickyUID 做硬不可用检查：命中则记日志、解绑并
+	// 用排除集重新分配到空闲号；循环直到拿到非硬不可用号或 busy/无号。
+	reassignHardSticky := func() bool {
+		if !savingMode || stickyUID == "" || h.cfg.Session == nil || bindKey == "" {
+			return false
+		}
+		for {
+			reason := savingHardReason(stickyUID, curModel)
+			if reason == "" {
+				return false
+			}
+			uid := stickyUID
+			log.Printf("saving: rebind exhausted sticky uid=%s session=%s reason=%s", uid, savingKeyTag, reason)
+			savingExclude[uid] = true
+			h.cfg.Session.Unbind(bindKey)
+			stickyUID = ""
+			ok, busy := resolveSavingSticky(stickyModelFor(curModel))
+			if busy {
+				return true
+			}
+			if !ok {
+				return false
+			}
+		}
+	}
 	// 到期积分优先清仓（硬路由，窗口含今日及未来 N-1 天）：
 	//   - bypass=true 且存在硬路由候选：所有请求（含已绑定会话）都绕过粘性；
 	//   - bypass=false 且存在硬路由候选：只有**没有绑定记录的新会话**绕过粘性，
@@ -1912,7 +2097,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// bypass=false + 硬路由存在：没有 binding 的新会话不在这里分配，留给 pickCost
 		// 第一层硬路由选锁定的目标；已有 binding 的旧会话照常解析/保留粘性。
 		if !hasExpiringFirst || h.cfg.Session.HasBindingForModel(bindKey, stickyModel) {
-			if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModel); ok {
+			if savingMode {
+				ok, busy := resolveSavingSticky(stickyModel)
+				if busy {
+					savingBusyReply()
+					return
+				}
+				_ = ok
+			} else if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModel); ok {
 				stickyUID = uid
 			}
 		}
@@ -1924,17 +2116,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 降级模型仍可用 → 原地保号；不可用 → 重新分配并重绑，与「一开始就请求
 	// 降级模型」的粘性语义一致。model-first 同账号重试路径刻意不调：那里的既定
 	// 语义是 sticky 保持、不重绑。
-	stickyModelFor := func(m string) string {
-		if realm == "global" && !strings.Contains(m, ":") {
-			return "global:" + m
-		}
-		return m
-	}
 	resolveSticky := func() {
 		if !stickAllowed || h.cfg.Session == nil || bindKey == "" {
 			return
 		}
 		stickyUID = ""
+		stickyBusy = false
 		// 降级换模型后按新模型判断硬路由候选：bypass=true 且有候选时仍走硬路由；
 		// bypass=false 时只有没有 binding 的新会话留给硬路由，旧会话照常解析粘性（#407）。
 		hasExpiring := h.cfg.Pool.HasExpiringFirstCandidate(curModel, realm)
@@ -1945,11 +2132,46 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		if hasExpiring && !h.cfg.Session.HasBindingForModel(bindKey, sm) {
 			return
 		}
+		if savingMode {
+			_, busy := resolveSavingSticky(sm)
+			stickyBusy = busy
+			return
+		}
 		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, sm); ok {
 			stickyUID = uid
 		}
 	}
-
+	// savingStickyEligible 当前模型/请求是否应按 saving 独占粘性选号（硬路由绕过等情形除外）。
+	savingStickyEligible := func(model string) bool {
+		if !savingMode || !stickAllowed || h.cfg.Session == nil || bindKey == "" || realm != realm {
+			return false
+		}
+		hasExpiring := h.cfg.Pool.HasExpiringFirstCandidate(model, realm)
+		if hasExpiring && h.cfg.Pool.ExpiringFirstBypassSticky() {
+			return false
+		}
+		if hasExpiring && !h.cfg.Session.HasBindingForModel(bindKey, stickyModelFor(model)) {
+			return false
+		}
+		return true
+	}
+	// savingEnsureSticky 每轮选号前调用：saving 模式下保证 stickyUID 存在且非硬不可用
+	// （空则按独占语义 ResolveForModelCtx 分配空闲号；硬不可用则解绑重分配）。
+	savingEnsureSticky := func() bool {
+		if !savingStickyEligible(curModel) {
+			return false
+		}
+		if stickyUID == "" {
+			ok, busy := resolveSavingSticky(stickyModelFor(curModel))
+			if busy {
+				return true
+			}
+			if !ok {
+				return false
+			}
+		}
+		return reassignHardSticky()
+	}
 	// 轮级聚合键：按 body 里最后一条 user 消息派生（同轮内所有上游调用同键，
 	// 换 user 消息换键）。#170 起带会话键的客户端也统一走轮级（对齐官方桌面 CLI
 	// 的 X-Conversation-Request-ID 轮级语义——TraceStartHook 每次 USER_PROMPT_SUBMIT
@@ -1994,11 +2216,25 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			stickyUID = ""
 		}
 	}
-	// fail 在轮转失败分支统一：释放租约 + 若失败号正是粘性号则解绑（下次请求重新分配）。
+	// fail 在轮转失败分支统一：释放租约 + 若失败号正是粘性号则按模式处置。
+	// 省积分模式：硬不可用（耗尽/免费额度/禁用等）立即解绑换号；临时不可用
+	// （429 软冷却/在途占满）且 saving_on_cooldown=wait 时保留绑定，下一轮选号
+	// 等待重试原号（超时或 switch 策略才解绑换号）。非 saving 模式保持 Demote。
 	fail := func(uid string) {
 		releaseHeld()
 		if stickyUID != "" && uid == stickyUID {
-			demoteSticky()
+			if savingMode {
+				if reason := savingHardReason(uid, curModel); reason != "" {
+					savingExclude[uid] = true
+					log.Printf("saving: unbind hard-failed sticky uid=%s session=%s reason=%s", uid, savingKeyTag, reason)
+					demoteSticky()
+				} else if h.cfg.Session == nil || h.cfg.Session.SavingOnCooldown() != "wait" {
+					demoteSticky()
+				}
+				// on_cooldown=wait 且临时不可用：保留 stickyUID 绑定，等下一轮选号等待。
+			} else {
+				demoteSticky()
+			}
 		}
 	}
 	// failKeepBinding 供**请求级错误**（内容拦截 / prompt 超长 / 图片无效 / 参数错）使用：
@@ -2055,6 +2291,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 其"TTFB"是全部生成耗时，量纲不同不能混进同一信号。
 		h.cfg.Pool.NoteLatency(uid, ttfb.Milliseconds())
 
+		if hasCredit && credit > 0 && h.cfg.Pool != nil {
+			h.cfg.Pool.NoteCreditSpent(uid, credit)
+		}
 		// 用量时序记录。ok 以「上游是否给了 usage」判定：空 delta 意味着这次尝试
 		// 没拿到任何 token 统计（传输错误 / >=400 / 解析失败），计为失败尝试。
 		// 失败也计入请求数——否则重试放大在「用量」视图里看不见。
@@ -2226,6 +2465,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	for i := 0; i < h.cfg.MaxRotate; i++ {
+		if stickyBusy {
+			savingBusyReply()
+			return
+		}
 		// 6004 处理顺序锚在原请求模型，不跟着降级后的 curModel 变：链上的目标模型
 		// 通常没有自己的顺序配置，跟着 curModel 查会退回默认 account_first，把已经
 		// 进入“先换模型”的请求半路改成“先换号”。整轮只认原模型 M 的策略。
@@ -2243,6 +2486,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		if accountBudget <= 0 {
 			accountBudget = 1
+		}
+		if savingMode && !accountBudgetSpent {
+			if savingEnsureSticky() {
+				savingBusyReply()
+				return
+			}
 		}
 		// 选号：粘性号优先（PickByUIDForModel 已校验该模型可用性 + 在途未满），否则普通轮换。
 		// 先换号预算用完时 accountBudgetSpent=true：下一轮不再选新号，只走
@@ -2264,18 +2513,38 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// HistoryDepth 的一个槽位（codex review）。Demote 只留给 429 软冷却 / 在途
 			// 占满 / 6004 模型限额这类短时状态。
 			if quotaExcluded[stickyUID] {
+				if savingMode {
+					savingExclude[stickyUID] = true
+				}
 				unbindSticky()
 			} else {
 				acct = h.cfg.Pool.PickByUIDForModel(stickyUID, curModel)
+				if acct == nil && savingMode && h.cfg.Session != nil && h.cfg.Session.SavingOnCooldown() == "wait" {
+					// 临时不可用（429 软冷却 / 在途占满）：先等待重试原粘性号（受 savingDeadline 约束）。
+					acct = waitSavingSticky(stickyUID, curModel)
+				}
 			}
 			if !accountBudgetSpent && (acct == nil || (realm != "" && acct.Realm() != realm)) {
+				if savingMode {
+					// 硬不可用或等待超时/switch：解绑并让下一轮按独占语义重新分配空闲号
+					// （不能落回普通 pick，否则会忽略一号一会话独占）。
+					if stickyUID != "" {
+						if savingHardReason(stickyUID, curModel) != "" {
+							savingExclude[stickyUID] = true
+						}
+					}
+					demoteSticky()
+					acct = nil
+					i--
+					continue
+				}
 				// 粘性号在当前模型不可用（冷却/占满/该模型被 6004 限额）或 realm 不符 → 解绑，
 				// 本次回落普通轮换。
 				demoteSticky()
 				acct = nil
 			}
 		}
-		if acct == nil && !accountBudgetSpent {
+		if acct == nil && !accountBudgetSpent && !savingStickyEligible(curModel) {
 			// 模型感知 + realm 感知选号：模型非空时启用 6004 模型级冷却豁免
 			// （healthyForModel），realm 谓词过滤跨域账号。
 			//
@@ -2427,6 +2696,21 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			noPick = h.cfg.Pool.NoPickForRealm(curModel, realm, triedFor(curModel))
 			noPickFailed = true
 			break
+		}
+		// saving 模式每轮出站前硬不可用检查：积分耗尽 / 禁用 / realm
+		// 不符等结构性不可用 → 记日志、解绑（若为粘性号）、排除该号并换号。
+		if savingMode && acct != nil {
+			if reason := savingHardReason(acct.UID, curModel); reason != "" {
+				log.Printf("saving: skip hard-unavailable account uid=%s session=%s reason=%s", acct.UID, savingKeyTag, reason)
+				savingExclude[acct.UID] = true
+				triedFor(curModel)[acct.UID] = true
+				if stickyUID == acct.UID && h.cfg.Session != nil {
+					h.cfg.Session.Unbind(bindKey)
+					stickyUID = ""
+				}
+				i--
+				continue
+			}
 		}
 		st.uid = acct.UID
 		// 同步昵称：请求流水行只写 uid8 时无法直观看是哪一号，昵称随本次选号带入日志行。
@@ -4476,6 +4760,30 @@ const wafCooldownBase = 60 * time.Second
 //
 // extra 可选（最多一个）：长时间额度窗口的 retryable/reset_at 这类结构化字段。
 // 用变参而不是再造一个函数，是为了不惊动 30 个既有调用点。
+// savingDurationText 把剩余等待时长转成人话：<60s 用「N 秒」，否则「N 分钟」（向上取整）。
+func savingDurationText(d time.Duration) string {
+	secs := int((d + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	if secs < 60 {
+		return fmt.Sprintf("%d 秒", secs)
+	}
+	mins := (secs + 59) / 60
+	return fmt.Sprintf("%d 分钟", mins)
+}
+
+// sessionKeyPrefix 日志里只展示会话键前 8 个字符（避免把完整会话标识/派生哈希打进日志）。
+func sessionKeyPrefix(key string) string {
+	if key == "" {
+		return "-"
+	}
+	if len(key) > 8 {
+		return key[:8] + "…"
+	}
+	return key
+}
+
 func writeOpenAIErrorHint(w http.ResponseWriter, status int, code, msg, hint string, extra ...map[string]any) {
 	ex := firstErrorExtra(extra)
 	if k, ok := w.(*sseCommitWriter); ok && k.Committed() {

@@ -293,6 +293,20 @@ body {
   padding: 2px 9px; border-radius: 999px;
 }
 .topbar .grow { flex: 1; }
+.topbar .saving-chip { flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.topbar .saving-chip::before { content: ''; display: inline-block; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--ink-3); margin-right: 6px; vertical-align: middle; }
+.topbar .saving-chip.on { color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft); }
+.topbar .saving-chip.on::before { background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.topbar .saving-chip.full { color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: var(--warn-soft); }
+.topbar .saving-chip.full::before { background: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 18%, transparent); }
 .view { padding: 22px 26px 64px; width: 100%; }
 .view[hidden] { display: none; }
 
@@ -1488,6 +1502,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       <span class="sep">/</span>
       <span class="meta" id="subMeta">-</span>
       <div class="grow"></div>
+      <button class="xs ghost saving-chip" id="btnSavingMode" type="button">省积分模式 · —</button>
       <a class="icon ghost" id="btnGitHub" href="https://github.com/misakano7545/workbuddy2api-panel"
          target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="GitHub 仓库">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M8 .5a7.5 7.5 0 0 0-2.37 14.62c.37.07.5-.16.5-.36v-1.27c-2.08.45-2.52-1-2.52-1-.34-.87-.83-1.1-.83-1.1-.68-.46.05-.45.05-.45.75.05 1.14.77 1.14.77.67 1.15 1.76.82 2.19.63.07-.49.26-.82.47-1.01-1.66-.19-3.4-.83-3.4-3.7 0-.82.29-1.49.77-2.01-.08-.19-.34-.95.07-1.98 0 0 .63-.2 2.05.77a7.1 7.1 0 0 1 3.74 0c1.42-.97 2.04-.77 2.04-.77.41 1.03.15 1.79.08 1.98.48.52.77 1.19.77 2.01 0 2.88-1.75 3.51-3.41 3.7.27.23.51.68.51 1.38v2.04c0 .2.13.44.51.36A7.5 7.5 0 0 0 8 .5z"/></svg>
@@ -2664,6 +2679,35 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <div class="hint">默认开启。开着时 /v1/responses 的托管 <code>web_search</code> 与 /v1/messages 的 <code>web_search</code> 服务端工具由网关执行（探测 → 检索 → 注入）：每轮先多打一次非流式上游，模型不需要搜索时这轮白跑一遍、积分多扣一次，客户端首字也被它整段拖住。关掉后不探测不检索，直接按普通对话跑（模型靠自身知识回答）。保存即热生效。</div>
             <div class="switch"><span class="lb">会话粘性路由</span>
               <input type="checkbox" name="session_sticky_enabled"></div>
+            <div class="switch"><span class="lb">省积分模式（保缓存命中）</span>
+              <input type="checkbox" name="session_saving_mode"></div>
+            <div class="hint">开启后每个账号同一时刻仅服务一个会话；会话粘在绑定账号上，直到该账号剩余积分 ≤ 阈值或免费额度耗尽才换号；无空闲号时按「无空闲号策略」处理；429 软冷却按「冷却策略」处理。会话静置超过「会话空闲释放」分钟数会自动释放占用；占用不释放时可在下方「清空会话占用」。保存即热生效。</div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">无空闲号策略</span>
+                <select name="session_saving_busy_policy">
+                  <option value="wait">等待空闲号（推荐）</option>
+                  <option value="error">直接报错</option>
+                  <option value="share">退化为共享号</option>
+                </select></label>
+              <label class="fld"><span class="lb">等待空闲号秒数</span>
+                <input name="session_saving_wait_seconds" type="number" min="1" placeholder="60">
+                <span class="hint">等待超时后按无空闲号策略处理（默认 60 秒）</span></label>
+              <label class="fld"><span class="lb">429 软冷却策略</span>
+                <select name="session_saving_on_cooldown">
+                  <option value="wait">等待原号（推荐）</option>
+                  <option value="switch">立刻换号</option>
+                </select></label>
+              <label class="fld"><span class="lb">积分保底阈值</span>
+                <input name="session_saving_credit_floor" type="number" min="0" placeholder="10">
+                <span class="hint">剩余积分 ≤ 该阈值视为耗尽并换号（默认 10）</span></label>
+              <label class="fld"><span class="lb">会话空闲释放（分钟）</span>
+                <input name="session_saving_idle_minutes" type="number" min="1" placeholder="5">
+                <span class="hint">省积分模式下会话静置超过该分钟数即释放账号占用（默认 5；不影响关闭省积分模式时的缓存粘性 TTL）</span></label>
+            </div>
+            <div style="margin:8px 0 4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <button type="button" class="xs ghost" id="btnSavingReset">清空会话占用</button>
+              <span class="hint">立即解绑所有会话占用（下次请求重新分配，可能丢失上游前缀缓存）</span>
+            </div>
             <div class="hint" style="margin-top:10px">Upstash Redis 镜像、凭证目录与状态文件路径需手工编辑配置文件（判为重启项）。</div>
           </div>
         </div>

@@ -250,6 +250,8 @@ func (p *Pool) ReenableIfCredits(uid string, remain, total int64) {
 			e.creditsTotal = total
 		}
 		e.creditsRemainder = 0 // 权威余额整写：亚积分余量作废
+		e.creditSnapshotRemain = float64(e.credits)
+		e.creditSpentSinceRefresh = 0
 		// ReenableIfCredits 只有聚合余额上下文；到期明细必须由 SetCreditsSnapshot
 		// 重新写入，不能沿用旧窗口/旧批次的缓存。
 		e.creditsExpiring = 0

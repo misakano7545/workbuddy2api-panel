@@ -1190,10 +1190,80 @@ if ($('navUpdate')) $('navUpdate').onclick = () => {
 // 跳过表格重渲染：重建 innerHTML 会丢掉行内焦点与悬停，29 个号就是每 5 秒抖一次。
 let overviewSig = '';
 
+// 顶栏「省积分模式」chip：关闭=省积分模式 · 关；开启=省积分模式 · 占用/总数。
+// 数据来自 overview（saving_mode / saving_occupied / saving_total），缺失时按关闭显示。
+function savingChipTitle(on) {
+  return on
+    ? '省积分模式：已开启（每账号同一时刻仅服务一个会话；会话静置超时自动释放占用，也可在设置页「清空会话占用」立即释放）· 点击关闭（保存即生效）'
+    : '省积分模式：已关闭（账号可被多个会话共享）· 点击开启（每账号同一时刻仅服务一个会话，保缓存命中，保存即生效）';
+}
+function renderSavingChip(d) {
+  const el = $('btnSavingMode');
+  if (!el) return;
+  const on = !!(d && d.saving_mode);
+  const occ = Number(d && d.saving_occupied) || 0;
+  const tot = Number(d && d.saving_total) || 0;
+  const full = on && tot > 0 && occ >= tot;
+  if (on) {
+    el.textContent = '省积分模式 · ' + occ + '/' + tot + (full ? '（满）' : '');
+  } else {
+    el.textContent = '省积分模式 · 关';
+  }
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    el.classList.toggle('on', on);
+    el.classList.toggle('full', full);
+  }
+  el.title = savingChipTitle(on);
+}
+async function toggleSavingMode() {
+  const btn = $('btnSavingMode');
+  if (!btn || btn.disabled) return;
+  const on = !!(overviewData && overviewData.saving_mode);
+  const want = !on;
+  btn.disabled = true;
+  try {
+    const r = await api('session_saving', { method: 'POST', body: JSON.stringify({ enabled: want }) });
+    const next = !!(r && typeof r.saving_mode === 'boolean' ? r.saving_mode : want);
+    if (overviewData) overviewData.saving_mode = next;
+    else overviewData = { saving_mode: next };
+    if (!next && overviewData) overviewData.saving_occupied = 0;
+    renderSavingChip(overviewData);
+    toast(next ? '省积分模式已开启（保存即生效）' : '省积分模式已关闭（保存即生效）', 'ok');
+    await loadOverview(true);
+  } catch (e) {
+    toast('切换省积分模式失败：' + (e && e.message ? e.message : String(e)), 'err');
+    renderSavingChip(overviewData || null);
+  } finally {
+    btn.disabled = false;
+  }
+}
+if ($('btnSavingMode')) $('btnSavingMode').onclick = toggleSavingMode;
+
+// 手动清空省积分模式占用的全部会话绑定（POST /panel/api/session_saving_reset）。
+async function resetSavingOccupancy() {
+  const btn = $('btnSavingReset');
+  if (!btn || btn.disabled) return;
+  if (typeof confirm === 'function' &&
+      !confirm('确定清空全部会话占用？\n会解绑所有会话，下次请求将重新分配账号，可能丢失上游前缀缓存。')) return;
+  btn.disabled = true;
+  try {
+    const r = await api('session_saving_reset', { method: 'POST', body: '{}' });
+    const cleared = Number(r && r.cleared) || 0;
+    toast('已清空会话占用（' + cleared + ' 条）', 'ok');
+    await loadOverview(true);
+  } catch (e) {
+    toast('清空会话占用失败：' + (e && e.message ? e.message : String(e)), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+if ($('btnSavingReset')) $('btnSavingReset').onclick = resetSavingOccupancy;
+
 async function loadOverview(quiet) {
   try {
     const d = await api('overview');
     overviewData = d;
+    renderSavingChip(d);
     if (d.proxy_pool) proxyData = d.proxy_pool;
     // 应用服务端透出的自动刷新间隔（首轮 overview 之后即生效；后续不变则不重建表）。
     if (d.poll_interval_sec !== undefined && d.poll_interval_sec !== null) {
@@ -2918,6 +2988,13 @@ const CFG_MAP = {
   session_sample_window: ['session_sticky', 'sample_window'],
   session_min_samples: ['session_sticky', 'min_samples'],
   session_change_threshold_percent: ['session_sticky', 'change_threshold_percent'],
+  // 省积分模式（保缓存命中）：开关 + 无空闲/软冷却策略与阈值（保存即热生效）。
+  session_saving_mode: ['session_sticky', 'saving_mode'],
+  session_saving_credit_floor: ['session_sticky', 'saving_credit_floor'],
+  session_saving_busy_policy: ['session_sticky', 'saving_busy_policy'],
+  session_saving_wait_seconds: ['session_sticky', 'saving_wait_seconds'],
+  session_saving_on_cooldown: ['session_sticky', 'saving_on_cooldown'],
+  session_saving_idle_minutes: ['session_sticky', 'saving_idle_minutes'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
   client_platform: ['upstream', 'client_platform'],

@@ -10,6 +10,7 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -78,6 +79,9 @@ type Config struct {
 	// 校验，会话会被钉在这个号上反复失败——正是"限额后换不动号"的观感来源。
 	AvailableForModel func(model string) []string
 
+	// Saving 省积分模式配置（saving_mode 等，session_sticky 节）。
+	// Enabled 时一号一会话独占、单值绑定，由 SetSaving 热更新。
+	Saving SavingConfig
 	// HistoryDepth 每个会话保留的候选账号数量（MRU 列表长度）。
 	// 0 或负数取默认 3；1 = 退回单值绑定（与引入本字段之前的行为逐字一致）。
 	//
@@ -91,6 +95,9 @@ type Config struct {
 type Router struct {
 	mu      sync.RWMutex
 	entries map[string]entry
+	byUID   map[string]string // lead uid → 占用它的 key（反向索引，维护在 Bind/Unbind/Demote/GC/加载后重建）
+	saving  SavingConfig      // 省积分模式运行配置（SetSaving 热更新）
+	notify  chan struct{}     // 绑定释放/配置变化广播（等待空闲号的请求被唤醒）
 	cfg     Config
 	stop    chan struct{}
 }
@@ -110,7 +117,15 @@ func New(cfg Config) *Router {
 	if cfg.HistoryDepth <= 0 {
 		cfg.HistoryDepth = DefaultHistoryDepth
 	}
-	return &Router{entries: map[string]entry{}, cfg: cfg}
+	saving := normalizeSavingConfig(cfg.Saving)
+	cfg.Saving = saving
+	return &Router{
+		entries: map[string]entry{},
+		byUID:   map[string]string{},
+		saving:  saving,
+		notify:  make(chan struct{}),
+		cfg:     cfg,
+	}
 }
 
 // DefaultHistoryDepth 每个会话默认保留的候选账号数（MRU 列表长度）。
@@ -177,6 +192,7 @@ func (r *Router) LoadFromStore() {
 		r.entries[key] = entry{uids: []string{uid}, lastActive: now}
 		loaded++
 	}
+	r.rebuildByUIDLocked()
 	r.mu.Unlock()
 	if loaded > 0 {
 		log.Printf("[session] 从 Redis 恢复 %d 条粘性会话绑定", loaded)
@@ -227,6 +243,15 @@ func ModelKey(model string) string {
 // 对其他模型仍可用（见 pool.healthyForModel 的 softRateModel 豁免）。若只按账号级
 // 可用性校验，会话会被钉在一个"对当前模型不可用"的号上反复失败。
 func (r *Router) ResolveForModel(key, model string) (string, bool) {
+	if r.SavingEnabled() {
+		uid, ok, _ := r.ResolveForModelCtx(context.Background(), key, model)
+		return uid, ok
+	}
+	return r.resolveLegacy(key, model)
+}
+
+// resolveLegacy 是引入省积分模式前的原 ResolveForModel 实现（非 saving 模式逐字节保持）。
+func (r *Router) resolveLegacy(key, model string) (string, bool) {
 	now := time.Now()
 	available := r.availableSet(model)
 
@@ -260,7 +285,7 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 				continue
 			}
 			promoted := promote(e2.uids, uid)
-			r.entries[key] = entry{uids: promoted, lastActive: now, model: model}
+			r.putEntryLocked(key, entry{uids: promoted, lastActive: now, model: model})
 			r.cfg.Store.SetBind(key, promoted[0], ttl)
 			return uid, true
 		}
@@ -311,7 +336,7 @@ func (r *Router) ResolveForModel(key, model string) (string, bool) {
 	if len(fallbackUids) > 0 {
 		next = r.clampDepth(next)
 	}
-	r.entries[key] = entry{uids: next, lastActive: now, model: model}
+	r.putEntryLocked(key, entry{uids: next, lastActive: now, model: model})
 	r.cfg.Store.SetBind(key, uid, ttl)
 	return uid, true
 }
@@ -346,8 +371,11 @@ func promote(uids []string, uid string) []string {
 
 // clampDepth 把候选列表截断到 HistoryDepth（超出部分是最久未用的号）。
 func (r *Router) clampDepth(uids []string) []string {
+	// saving 模式单值绑定：HistoryDepth 强制 1，不保留 fallback 暖号。
 	depth := r.cfg.HistoryDepth
-	if depth <= 0 {
+	if r.saving.Enabled {
+		depth = 1
+	} else if depth <= 0 {
 		depth = DefaultHistoryDepth
 	}
 	if len(uids) <= depth {
@@ -378,8 +406,11 @@ func (r *Router) touch(key, uid string, now time.Time, model string) {
 		e.lastActive = t
 	}
 	e.model = model
-	r.entries[key] = e
-	ttl := r.ttlForModel(model)
+	if r.saving.Enabled && len(e.uids) > 1 {
+		e.uids = e.uids[:1]
+	}
+	r.putEntryLocked(key, e)
+	ttl := r.effectiveTTL(model)
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, ttl)
 }
@@ -401,13 +432,16 @@ func (r *Router) BindForModel(key, uid, model string) {
 	}
 	now := time.Now()
 	r.mu.Lock()
-	ttl := r.ttlForModel(model)
+	ttl := r.effectiveTTL(model)
 	prev, found := r.entries[key]
 	if found && prev.lead() == uid {
 		// 已经是 lead：只滚动时间戳，跳过切片分配 + promote（每请求都会走到这里）。
 		prev.lastActive = now
 		prev.model = model
-		r.entries[key] = prev
+		if r.saving.Enabled && len(prev.uids) > 1 {
+			prev.uids = prev.uids[:1]
+		}
+		r.putEntryLocked(key, prev)
 		r.mu.Unlock()
 		r.cfg.Store.SetBind(key, uid, ttl)
 		return
@@ -421,9 +455,17 @@ func (r *Router) BindForModel(key, uid, model string) {
 	} else {
 		uids = []string{uid}
 	}
-	r.entries[key] = entry{uids: uids, lastActive: now, model: model}
+	// saving 模式下若该 uid 的旧占用已空闲释放（stale），先删掉旧 key，避免两个 key 同 lead。
+	var staleKeys []string
+	if r.saving.Enabled {
+		staleKeys = r.evictStaleLeadLocked(uid, now)
+	}
+	r.putEntryLocked(key, entry{uids: uids, lastActive: now, model: model})
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, ttl)
+	for _, k := range staleKeys {
+		r.cfg.Store.DelBind(k)
+	}
 }
 
 // Demote 把 uid 从会话的 MRU 首位降级（后移），但**保留在候选列表里**。
@@ -441,6 +483,10 @@ func (r *Router) BindForModel(key, uid, model string) {
 func (r *Router) Demote(key, uid string) bool {
 	if key == "" || uid == "" {
 		return false
+	}
+	if r.SavingEnabled() {
+		// saving 模式单值绑定：Demote 等同 Unbind（不保留历史暖号）。
+		return r.Unbind(key)
 	}
 	now := time.Now()
 	r.mu.Lock()
@@ -460,7 +506,7 @@ func (r *Router) Demote(key, uid string) bool {
 	if len(e.uids) <= 1 {
 		// 唯一候选：保留（删了下次也是哈希到它附近），只刷新时间戳。
 		e.lastActive = now
-		r.entries[key] = e
+		r.putEntryLocked(key, e)
 		lead := e.lead()
 		ttl := r.ttlForModel(e.model)
 		r.mu.Unlock()
@@ -472,7 +518,7 @@ func (r *Router) Demote(key, uid string) bool {
 		demoted = append(demoted, u)
 	}
 	demoted = append(demoted, uid)
-	r.entries[key] = entry{uids: demoted, lastActive: now, model: e.model}
+	r.putEntryLocked(key, entry{uids: demoted, lastActive: now, model: e.model})
 	lead := demoted[0]
 	ttl := r.ttlForModel(e.model)
 	// 新首位此刻如果本身也不可用（典型：两个暖号同时进软冷却），就别把它镜像成
@@ -496,10 +542,7 @@ func (r *Router) Demote(key, uid string) bool {
 // Unbind 解除会话绑定（请求失败时调用，让该会话下次重新分配）。返回是否存在。
 func (r *Router) Unbind(key string) bool {
 	r.mu.Lock()
-	_, found := r.entries[key]
-	if found {
-		delete(r.entries, key)
-	}
+	_, found := r.removeEntryLocked(key)
 	r.mu.Unlock()
 	if found {
 		r.cfg.Store.DelBind(key)
@@ -523,13 +566,14 @@ func (r *Router) gcOnce(now time.Time) int {
 	r.mu.Lock()
 	var expiredKeys []string
 	for key, e := range r.entries {
-		if now.Sub(e.lastActive) > r.ttlForModel(e.model) {
+		if now.Sub(e.lastActive) > r.effectiveTTL(e.model) {
 			expiredKeys = append(expiredKeys, key)
 		}
 	}
 	for _, key := range expiredKeys {
-		delete(r.entries, key)
+		r.removeEntryLocked(key)
 	}
+	r.rebuildByUIDLocked()
 	r.mu.Unlock()
 	for _, key := range expiredKeys {
 		r.cfg.Store.DelBind(key)
