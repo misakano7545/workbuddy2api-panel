@@ -135,23 +135,61 @@ func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
 	if h.cfg.Upstream != nil {
 		modelRate = h.cfg.Upstream.ModelRate(realm, bare)
 	}
+	// 11140 连坐暂停期内不再派发出图：这轮扫荡冲的是设备/出口（restrict.go）。
+	if h.restrictionHeld(w, realm) {
+		st.status, st.outcome = http.StatusServiceUnavailable, "http_error"
+		return
+	}
+
 	tried := map[string]bool{}
 	var lastErr error
+	// 在途租约：选中即占名额，函数出口（含 panic）统一释放——与 chat 同一模式
+	// （handler.go 的 heldUID）。媒体路径此前一个名额都不占，pool.max_in_flight*
+	// 对出图形同虚设（#467 报告人实测峰值在途 108）。
+	var heldUID string
+	defer func() {
+		if heldUID != "" {
+			h.cfg.Pool.Release(heldUID)
+		}
+	}()
+	slotWaited, slotBusy := false, false
 	for attempt := 0; attempt < imageAttempts; attempt++ {
 		a := h.cfg.Pool.PickExcludingForRealmCost(tried, bare, realm, imageCostEstimate)
 		if a == nil {
+			// 选不到号若**只是**因为号都在途占满（媒体自本次起也占名额），先等一个
+			// 名额再重选，别把几百毫秒的并发高峰直接报成失败——与 chat 同一套预算与
+			// 「只等一次」口径（issue #117，handler.go 的 slot-wait）。
+			if !slotWaited && h.cfg.Pool.SlotWaitForRealm(bare, realm) {
+				slotWaited = true
+				log.Printf("images slot-wait: model=%s realm=%s 本域健康号都在途占满，最多等 %s 后重选一次（issue #117）",
+					bare, realm, busyWaitCap)
+				if !waitForSlot(r.Context(), h.cfg.Pool, bare, realm) {
+					break // 客户端已断连：不必再等
+				}
+				attempt-- // 等待不算一次尝试
+				continue
+			}
+			// 等过之后仍选不到：记下成因，供末端区分「名额占满」与「真的没号」。
+			slotBusy = onlyInFlightFull(h.cfg.Pool.NoPickForRealm(bare, realm, tried))
 			break
 		}
 		tried[a.UID] = true
 		st.uid, st.nick = a.UID, a.Nickname
 		st.attempts = attempt + 1
 
+		// Pick 已跳过满额账号，Acquire 只是并发抢名额的 CAS 兜底（同 chat）。
+		if !h.cfg.Pool.Acquire(a.UID) {
+			continue
+		}
+		heldUID = a.UID
 		var data []byte
 		if edit {
 			data, err = h.cfg.Upstream.ImageEdits(a, json.RawMessage(out))
 		} else {
 			data, err = h.cfg.Upstream.ImageGenerations(a, json.RawMessage(out))
 		}
+		h.cfg.Pool.Release(a.UID)
+		heldUID = ""
 		if err != nil {
 			lastErr = err
 			if proxypool.IsError(err) {
@@ -161,6 +199,10 @@ func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
 			if errors.As(err, &ue) {
 				// 与 chat 同一套失败处置（冷却/熔断/模型负缓存/12153 计数）。
 				h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, bare, ue)
+				// 11140 判在设备/出口上：换下一个号等于把它也送进风控（restrict.go）。
+				if h.noteRestriction(a, ue.Kind, ue.Msg) {
+					break
+				}
 				// 请求级/模型级错误与账号无关：审核与参数是请求本身的属性，14401/11102 是
 				// 该模型在本域没有路由。换号必然同样失败——实测 14401 会打满全池账号，
 				// 白烧上游调用；客户端还会把 502 当瞬时故障反复重试。立即透传原文回 400。
@@ -196,7 +238,14 @@ func (h *Handler) images(w http.ResponseWriter, r *http.Request, edit bool) {
 	switch {
 	case proxypool.IsError(lastErr):
 		status, code = http.StatusServiceUnavailable, "proxy_unavailable"
-	case len(tried) == 0: // 一个可用账号都没有：没有可重试的对象，明确说清楚
+	case lastErr == nil && slotBusy:
+		// 号都是好的，只是每个号都跑满了 max_in_flight（等过一轮仍没腾出名额）。
+		// 与 chat 同码同状态（issue #316）：429 + Retry-After 是标准「过载，稍后重试」，
+		// 报成 503「没有可用账号」会被下游当成服务挂了而盲目重试，把名额压得更满。
+		status, code = http.StatusTooManyRequests, "pool_busy"
+		w.Header().Set("Retry-After", strconv.Itoa(poolBusyRetryAfterSec))
+		lastErr = errors.New("all accounts are busy with in-flight requests; retry after a short wait")
+	case lastErr == nil: // 一个可用账号都没有：没有可重试的对象，明确说清楚
 		status, code = http.StatusServiceUnavailable, "no_account"
 		lastErr = fmt.Errorf("没有可用的 %s 账号（图像只在 %s 域出图）", realm, realm)
 	case errors.As(lastErr, &ue) && ue.Status >= 400:
@@ -251,6 +300,9 @@ func (h *Handler) imageGenerate(ctx context.Context, req map[string]any) ([]byte
 	if err != nil {
 		return nil, err
 	}
+	if d := h.restrict.remaining(realm); d > 0 {
+		return nil, fmt.Errorf("%s 域正处于 11140 风控暂停（剩余 %s），本次不派发出图", realm, d.Round(time.Second))
+	}
 	req["model"] = bare
 	out, err := json.Marshal(req)
 	if err != nil {
@@ -268,6 +320,13 @@ func (h *Handler) imageGenerate(ctx context.Context, req map[string]any) ([]byte
 	}
 	tried := map[string]bool{}
 	var lastErr error
+	var heldUID string
+	defer func() {
+		if heldUID != "" {
+			h.cfg.Pool.Release(heldUID)
+		}
+	}()
+	slotWaited := false
 	for attempt := 0; attempt < imageAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			lastErr = err
@@ -275,11 +334,29 @@ func (h *Handler) imageGenerate(ctx context.Context, req map[string]any) ([]byte
 		}
 		a := h.cfg.Pool.PickExcludingForRealmCost(tried, bare, realm, imageCostEstimate)
 		if a == nil {
+			// 同 HTTP 入口：号都在途占满时等一个名额再重选（issue #117 口径）。
+			if !slotWaited && h.cfg.Pool.SlotWaitForRealm(bare, realm) {
+				slotWaited = true
+				if !waitForSlot(ctx, h.cfg.Pool, bare, realm) {
+					break
+				}
+				attempt--
+				continue
+			}
+			if onlyInFlightFull(h.cfg.Pool.NoPickForRealm(bare, realm, tried)) {
+				lastErr = fmt.Errorf("%s 域的账号都在途占满（pool.max_in_flight），稍后重试", realm)
+			}
 			break
 		}
 		tried[a.UID] = true
 		st.uid, st.nick, st.attempts = a.UID, a.Nickname, attempt+1
+		if !h.cfg.Pool.Acquire(a.UID) {
+			continue
+		}
+		heldUID = a.UID
 		data, ierr := h.cfg.Upstream.ImageGenerations(a, json.RawMessage(out))
+		h.cfg.Pool.Release(a.UID)
+		heldUID = ""
 		if ierr != nil {
 			lastErr = ierr
 			if proxypool.IsError(ierr) {
@@ -288,6 +365,9 @@ func (h *Handler) imageGenerate(ctx context.Context, req map[string]any) ([]byte
 			var ue *upstream.Error
 			if errors.As(ierr, &ue) {
 				h.applyErrorPolicy(a.UID, ue.Kind, ue.Msg, bare, ue)
+				if h.noteRestriction(a, ue.Kind, ue.Msg) {
+					break
+				}
 				if requestLevelFailFastKind(ue.Kind) {
 					if ue.Kind == upstream.ErrModelMissing && h.cfg.Upstream != nil {
 						h.cfg.Upstream.MarkModelGone(realm, bare)

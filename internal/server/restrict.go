@@ -1,7 +1,10 @@
 package server
 
 import (
+	"fmt"
 	"log"
+	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,16 +19,16 @@ import (
 // 请求」，于是一个客户端请求能顺着轮转把池子挨个撞一遍（hub #422 实测：一次任务 7 个号全封）。
 //
 // 两道闸：
-//  1. 命中即停手：禁用该号，本请求不再换号（chatCompletions 的 HTTP 错误与首帧否决两条路径）；
+//  1. 命中即停手：禁用该号，本请求不再换号（chat 的 HTTP 错误与首帧否决、出图/出视频的循环）；
 //  2. 同一域、同一窗口内 ≥ restrictionWaveMin 个不同账号被限制 → 判为连坐扫荡，该域暂停派发
-//     upstream.restriction_hold_seconds，期间该域的 chat 请求快速失败（503 + Retry-After）。
+//     upstream.restriction_hold_seconds，期间该域的请求快速失败（503 + Retry-After）。
 //
 // 为什么按域（cn / global）而不是全池：两个域是两套独立的上游服务（不同域名、不同账号体系、
 // 各自的风控），CN 的扫荡说明不了 global 的出口有没有被盯上；全池暂停会把一个域的风控事件
 // 放大成整个网关停摆。更细的按出口（代理路由）分组需要 Handler 知道每个号的路由，
 // 目前拿不到，按域是能确定成立的最小范围。
 //
-// 作用域：只挂 chat 主链路（11140 由 chat 返回，其余端点的流量与风险都小得多）。状态在进程内、
+// 作用域：chat 主链路与出图/出视频（#467：出图照样撞 11140）。状态在进程内、
 // 重启清零——「暂停」的意思是「现在先别打」，重启后重新判定即可。
 
 // 阈值必须随池子规模缩放（2026-11-13 事故）：曾经固定「2 个号被封 → 全站停派 30 分钟」，
@@ -171,6 +174,21 @@ func (g *restrictionGate) release() map[string]string {
 		log.Printf("WARN: [server] restriction hold released manually: %v", out)
 	}
 	return out
+}
+
+// restrictionHeld realm 正处于连坐暂停时写出快速失败（503 + Retry-After +
+// account_restricted_hold）并返回 true；未暂停返回 false，照常派发。chat 与媒体入口共用。
+func (h *Handler) restrictionHeld(w http.ResponseWriter, realm string) bool {
+	d := h.restrict.remaining(realm)
+	if d <= 0 {
+		return false
+	}
+	secs := int(d.Seconds() + 0.999)
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeOpenAIErrorHint(w, http.StatusServiceUnavailable, "account_restricted_hold",
+		fmt.Sprintf("upstream restricted several accounts recently (403 / code 11140); dispatch paused for %ds to avoid further bans — do not rotate accounts or retry in a loop", secs),
+		"wait for the restriction hold to expire or appeal to WorkBuddy; rotating accounts during a restriction wave gets more of them banned")
+	return true
 }
 
 // noteRestriction 账号处置之后调用：本次失败若是 11140 账号限制（任一形态），计入所属域的
