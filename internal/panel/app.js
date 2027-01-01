@@ -886,13 +886,13 @@ function renderAccounts(list) {
     // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
     // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
     const unlimited = s.credits_total === -1;
-    // 每日预算（pool.daily_credit_limit）：启用时行内看到「今日已用/上限」，满额号用
-    // 警示色标出来——网关已经不给它派单了，状态列还写「可用」会让人以为池子没毛病。
     const dayLimit = Number(s.daily_credit_limit) || 0;
     const daySpent = Number(s.daily_credit_spent) || 0;
     const dayCapped = s.daily_credit_capped === true;
-    if (dayCapped) {
-      tag += '<span class="tag bad" style="margin-left:6px" title="今日已满额，网关已停止给它派单，次日 0 点（北京时间）恢复">今日额度已满</span>';
+    if (dayCapped && s.daily_credit_exempt_free) {
+      tag += '<span class="tag warn" style="margin-left:6px" title="免费模型除外 · 北京时间 0 点重置">付费预算已满</span>';
+    } else if (dayCapped) {
+      tag += '<span class="tag bad" style="margin-left:6px" title="北京时间 0 点重置">今日额度已满</span>';
     }
     const cred = unlimited ? '不限'
       : (s.credits == null ? '—' : Number(s.credits).toLocaleString('zh-CN'));
@@ -8385,8 +8385,10 @@ function mrStatusCell(s) {
   } else {
     tag = '<span class="tag ok">可用</span>';
   }
-  if (s.daily_credit_capped) {
-    tag += '<span class="tag bad" style="margin-left:6px" title="今日已满额，网关已停止给它派单，次日 0 点（北京时间）恢复">今日额度已满</span>';
+  if (s.daily_credit_capped && s.daily_credit_exempt_free) {
+    tag += '<span class="tag warn" style="margin-left:6px" title="免费模型除外 · 北京时间 0 点重置">付费预算已满</span>';
+  } else if (s.daily_credit_capped) {
+    tag += '<span class="tag bad" style="margin-left:6px" title="北京时间 0 点重置">今日额度已满</span>';
   }
   // 禁用原因两行：类别+时长（谁来处置、多久了）/ 原始 reason —— 与账号池页同款。
   const dk = s.disabled ? disabledKind(s.reason) : null;

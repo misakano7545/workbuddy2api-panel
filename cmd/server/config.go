@@ -676,12 +676,9 @@ type Config struct {
 		// 避免一个号烧到 6004 限额而同期其他号闲置。与快过期加权/闲置补偿叠加。
 		// 软降权：积分保底、账号优先级、账号占比这些硬语义不受影响。
 		BalanceWindow string `json:"balance_window"`
-		// DailyCreditLimit 每账号每日积分预算：单账号当日累计实扣 usage.credit（跨模型
-		// 求和）达到该值后不再被选号，粘性路径同样拒绝（handler 解绑后走普通轮换），
-		// 次日 0 点（CST，见 internal/cst）自动恢复。0 = 关闭（默认，行为与引入前一致）。
-		// 与 budget.daily_credit_limit 的分工：那是整池闸，这是单账号闸；两者都开时
-		// 谁先到顶谁生效。float64：上游 credit 是小数，10 次 0.1 级扣费要能累加。
-		DailyCreditLimit float64 `json:"daily_credit_limit"`
+		// Per account, reset at midnight UTC+8. Zero disables the limit.
+		DailyCreditLimit      float64 `json:"daily_credit_limit"`
+		DailyCreditExemptFree bool    `json:"daily_credit_exempt_free"`
 		// ReserveCredits 保留积分阈值：余额已知且 <= 该值的账号停止接单（仍在池中、
 		// 照常跑定时任务，充值后自动恢复）。上游余额耗尽会发提醒短信，设阈值即避免
 		// 被用到 0。未配置（键缺席）→ 默认 10；显式写 0 = 关闭；从未查到余额的账号不受影响。

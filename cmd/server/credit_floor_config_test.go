@@ -56,19 +56,25 @@ func TestDailyCreditLimitDefault(t *testing.T) {
 	if c.Pool.DailyCreditLimit != 0 {
 		t.Errorf("daily_credit_limit=%v want 0 (default off)", c.Pool.DailyCreditLimit)
 	}
+	if c.Pool.DailyCreditExemptFree {
+		t.Error("free model exemption must be opt-in")
+	}
 }
 
 // TestDailyCreditLimitParsedFromFile 显式配置覆盖默认（小数要能原样保留）。
 func TestDailyCreditLimitParsedFromFile(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "c.json")
-	os.WriteFile(fp, []byte(`{"pool":{"daily_credit_limit":100.5}}`), 0o600)
+	os.WriteFile(fp, []byte(`{"pool":{"daily_credit_limit":100.5,"daily_credit_exempt_free":true}}`), 0o600)
 	c, err := Load(fp)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Pool.DailyCreditLimit != 100.5 {
 		t.Errorf("daily_credit_limit=%v want 100.5", c.Pool.DailyCreditLimit)
+	}
+	if !c.Pool.DailyCreditExemptFree {
+		t.Error("free model exemption not loaded")
 	}
 }
 

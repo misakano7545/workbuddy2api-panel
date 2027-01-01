@@ -478,8 +478,8 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		if p.mediaReserveBlocked(e, model, cost) {
 			continue // 媒体派发前的硬下限：落完本次预估会跌破保留线的号，兜底也不捞
 		}
-		if p.dailyCapped(e, now) {
-			continue // 当日预算用完：兜底是最后一道选号路径，同 reserve/floor 口径不能把它捞回来
+		if p.dailyBlocked(e, model, now) {
+			continue
 		}
 		if p.inFlightFull(e) {
 			continue
@@ -772,7 +772,7 @@ func (p *Pool) selectableIgnoringBalanceMode(e *entry, now time.Time, model stri
 	if !ignoreInFlight && p.inFlightFull(e) {
 		return false
 	}
-	if p.dailyCapped(e, now) {
+	if p.dailyBlocked(e, model, now) {
 		return false
 	}
 	if model != "" {

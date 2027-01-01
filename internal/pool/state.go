@@ -571,7 +571,7 @@ func (p *Pool) CapacityForModel(model, realm string) (modelAvailable, poolAvaila
 			poolAvailable++
 		}
 		if (realm == "" || e.a.Realm() == realm) && e.healthyForModel(now, model) &&
-			!p.floorBlockedForRealmModel(e, model, realm, now) && !p.dailyCapped(e, now) {
+			!p.floorBlockedForRealmModel(e, model, realm, now) && !p.dailyBlocked(e, model, now) {
 			modelAvailable++
 		}
 	}
@@ -846,6 +846,13 @@ func (p *Pool) SetDailyCreditLimit(v float64) {
 	p.dailyCreditLimit = v
 }
 
+func (p *Pool) SetDailyCreditPolicy(limit float64, exemptFree bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dailyCreditLimit = limit
+	p.dailyCreditExemptFree = exemptFree
+}
+
 // noteDailySpendLocked 把一笔实扣计入账号当日累计（跨模型求和）。调用方持 p.mu。
 //
 // 预算关闭（dailyCreditLimit<=0）也记：面板/上游插件要展示「今日已用」，且运维中途
@@ -883,16 +890,15 @@ func (p *Pool) dailyCapped(e *entry, now time.Time) bool {
 	return e.dailySpentOn(cst.Day(now)) >= p.dailyCreditLimit
 }
 
-// selectable 选号判据（调用方须持锁）：健康（model 非空走 6004 模型豁免口径）+
-// 未占满在途 + 未因保留积分停牌（免费档豁免，见 modelFreeOf）+ 当日预算未用完
-// （dailyCapped，免费档不豁免）。选号入口统一走这里，「不可选」的 policy 只此一处。
+func (p *Pool) dailyBlocked(e *entry, model string, now time.Time) bool {
+	return p.dailyCapped(e, now) && !(p.dailyCreditExemptFree && p.modelFreeOf(e, model))
+}
+
 func (p *Pool) selectable(e *entry, now time.Time, model string, continuation bool) bool {
 	if p.inFlightFull(e) || p.reserveBlocked(e, p.modelFreeOf(e, model), continuation) {
 		return false
 	}
-	// 每日积分预算：当日实扣到线即让位，其他号继续接单。
-	// 免费档不豁免——预算管的是「这个号今天还能烧多少分」，与模型是否收费无关。
-	if p.dailyCapped(e, now) {
+	if p.dailyBlocked(e, model, now) {
 		return false
 	}
 	if model != "" {
@@ -958,8 +964,8 @@ func (p *Pool) SlotWaitForRealm(model, realm string) bool {
 		if !e.healthyForModel(now, model) {
 			continue
 		}
-		if p.dailyCapped(e, now) {
-			continue // 满额要等到次日 0 点，等名额不会变好（同 reserveBlocked 口径）
+		if p.dailyBlocked(e, model, now) {
+			continue
 		}
 		if p.inFlightFull(e) && !p.reserveBlocked(e, p.modelFreeOf(e, model), false) {
 			return true
@@ -1019,6 +1025,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		DailyCreditSpent:         e.dailySpentOn(cst.Day(now)),
 		DailyCreditLimit:         p.dailyCreditLimit,
 		DailyCreditCapped:        p.dailyCapped(e, now),
+		DailyCreditExemptFree:    p.dailyCreditExemptFree,
 		LatencyEWMA:              latencySnapshot(e),
 		CreditsExpiring:          e.creditsExpiring,
 		CreditsEarliestExpiry:    e.creditsEarliestExpiry,
