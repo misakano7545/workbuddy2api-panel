@@ -159,6 +159,13 @@ func main() {
 	p.SetReserveCreditsSoft(cfg.Pool.ReserveCreditsSoft)       // 保留积分软线：只停新会话（0 = 关闭）
 	p.SetReserveCreditsByRealm(cfg.Pool.ReserveCreditsByRealm)
 	p.SetReserveCreditsByUID(cfg.Pool.ReserveCreditsByUID) // 账号级覆盖（#68）：空表 = 不启用
+	// 跨域借调（pool.realm_pool_join，**默认关闭**）：把别的 realm 的账号借进本 realm
+	// 的选号候选，补充并发容量。nil/空 = 关闭，行为与无此功能时逐字节一致。
+	rules := realmJoinRulesOf(cfg)
+	p.SetRealmJoin(rules)
+	if len(rules) > 0 {
+		log.Printf("INFO: [server] 跨域借调已启用 %d 条规则", len(rules))
+	}
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring, cfg.ExpiringSoonDur)
 	p.SetExpiringFirst(cfg.Pool.ExpiringTodayFirst, cfg.Pool.ExpiringFirstDays)
 	p.SetExpiringFirstPolicy(cfg.Pool.ExpiringFirstMinTotal, cfg.Pool.ExpiringFirstBypassSticky)
@@ -528,6 +535,9 @@ func main() {
 	// 就按新策略走；两边各建一个会出现「面板说已超额、请求照样放行」。
 	// 策略文件与 state.json 同目录（<数据目录>/model_limits.json），随数据目录搬移。
 	modelLimits := newModelLimitsTracker(p, up, rec, live, cfg.StateFile)
+	if modelLimits != nil {
+		p.SetAccountQuotaExceeded(modelLimits.AccountQuotaExceeded)
+	}
 
 	// 请求指标始终启用；JSONL 归档只写脱敏元数据，写盘失败不影响聊天请求。
 	requestLog := reqlog.New(reqlog.Config{
@@ -1047,7 +1057,7 @@ func configureThreeDCredentials(up *upstream.Client, cfg *Config) *upstream.Stat
 //
 // 热生效范围（设计取舍）：
 //   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints → livecfg 快照
-//   - pool.* → pool.SetBreaker/SetMaxInFlight/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring（含快过期窗口）/SetExpiringFirst/SetAccountPriority/SetAccountShare/SetCreditFloor
+//   - pool.* → pool.SetBreaker/SetMaxInFlight/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring（含快过期窗口）/SetExpiringFirst/SetAccountPriority/SetAccountShare/SetRealmJoin/SetCreditFloor
 //   - schedule.* → scheduler.Reconfigure/SetBalanceInterval/SetExpiringSoonWindow
 //
 // 需重启（涉及监听地址、HTTP client 超时、auth_dir 等装配期依赖）：
@@ -1091,6 +1101,24 @@ func effortPolicyOf(cfg *Config) *upstream.EffortPolicy {
 		OverrideScope:  cfg.Thinking.OverrideScope,
 		ModelDefaults:  cfg.Thinking.ModelDefaults,
 	}
+}
+
+// realmJoinRulesOf 把 config pool.realm_pool_join 转成 pool 内部规则（启动装配与
+// saveConfig 热更新共用，避免两处字段漂移）。空/未配置返回空切片 = SetRealmJoin 关闭借调。
+func realmJoinRulesOf(cfg *Config) []pool.RealmJoinRule {
+	if cfg == nil || len(cfg.Pool.RealmPoolJoin) == 0 {
+		return []pool.RealmJoinRule{}
+	}
+	rules := make([]pool.RealmJoinRule, 0, len(cfg.Pool.RealmPoolJoin))
+	for _, r := range cfg.Pool.RealmPoolJoin {
+		rules = append(rules, pool.RealmJoinRule{
+			ToRealm:   r.ToRealm,
+			FromRealm: r.FromRealm,
+			Models:    r.Models,
+			MaxShare:  r.MaxShare,
+		})
+	}
+	return rules
 }
 
 // updateSettingsFrom 把 config 的 update 段翻成 updater.Settings（issue #198）。
@@ -1295,6 +1323,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetAccountPriority(newCfg.Pool.AccountPriority)             // 账号优先级/占比热生效（issue #62）
 	p.SetAccountShare(newCfg.Pool.AccountShare)
 	p.SetStrategy(newCfg.Pool.SelectionStrategy) // 选号策略热生效
+	p.SetRealmJoin(realmJoinRulesOf(newCfg))     // 跨域借调规则热生效（空 = 关闭）
 	sch.Reconfigure(scheduler.ScheduleParams{
 		CheckinHours:   newCfg.Schedule.CheckinHours,
 		TravelHours:    newCfg.Schedule.TravelHours,

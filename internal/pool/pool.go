@@ -22,9 +22,12 @@ type Pool struct {
 	rules map[string]ModelRule
 	// parked 被账号目录热重载移出池的条目（uid → 原条目，见 ParkMany）。文件回来时原样复活，
 	// 禁用、暂停、分组、冷却都还在；随 state.json 的 parked_accounts 落盘，文件缺席期间重启也不丢。
-	parked  map[string]*entry
-	stateFp string
-	dirty   atomic.Bool // 内存有变更待落盘
+	parked map[string]*entry
+	// realmJoin 跨域借调规则（ToRealm → 规则列表）。nil = 关闭（默认）。
+	// 见 realmjoin.go 文件头：这是默认关闭的可选功能。
+	realmJoin map[string][]RealmJoinRule
+	stateFp   string
+	dirty     atomic.Bool // 内存有变更待落盘
 	// store 池状态快照镜像（redisstore.Store）；nil = 无需镜像（未配置 Redis / Noop 之外也可能 nil）。
 	// SaveState/LoadState 经它接线，与本地 state.json 并存作启动恢复备份。
 	store StoreSnapshotter
@@ -80,6 +83,10 @@ type Pool struct {
 	// 同为注入项、同为 nil = 关闭（缺省）。只在持锁时由 exclusiveBlockedForRealmModel 调用。
 	exclusiveModelOf func(realm, model string) bool
 	exclusivePaidOf  func(uid string) (bool, bool)
+	// accountQuotaExceeded 报告 (账号所属域, 模型, uid) 是否本地 token 配额到线
+	// （main 注入 ratelimit.Tracker.AccountQuotaExceeded）。借调号不在请求域的
+	// quota 行里，joinedCandidatesLocked 按借调号自己的域查；nil = 未注入不拦。
+	accountQuotaExceeded func(realm, model, uid string) bool
 	// 加权路由的闲置补偿调优（SetWeights 注入；默认值见 defaultIdle*）。
 	idleWeightPerHour float64
 	idleWeightMax     float64
@@ -552,6 +559,14 @@ func (p *Pool) SetExclusiveModels(modelOf func(realm, model string) bool, paidOf
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.exclusiveModelOf, p.exclusivePaidOf = modelOf, paidOf
+}
+
+// SetAccountQuotaExceeded 注入本地 token 配额到线判定（realm/模型/uid → 是否跳过）。
+// 只在持锁选号路径调用；回调不得反向调用 Pool 方法。nil = 关闭（缺省）。
+func (p *Pool) SetAccountQuotaExceeded(fn func(realm, model, uid string) bool) {
+	p.mu.Lock()
+	p.accountQuotaExceeded = fn
+	p.mu.Unlock()
 }
 
 // SetModelRateOf 注入上游目录积分倍率查表（main 用 upstream.Client.ModelRate 装配）。
