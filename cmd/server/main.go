@@ -751,6 +751,11 @@ func main() {
 		BudgetLimit:      cfg.Budget.DailyCreditLimit,
 		BurstCreditLimit: cfg.Budget.BurstCreditLimit,
 		CacheLowRate:     cfg.Budget.CacheLowRate,
+		InboundChatLimit: server.InboundChatLimitConfig{
+			PerMin:        cfg.InboundChatLimit.PerMin,
+			Burst:         cfg.InboundChatLimit.Burst,
+			MaxConcurrent: cfg.InboundChatLimit.MaxConcurrent,
+		},
 		// 入站请求体 OOM 护栏 + 11140 连坐暂停（两处都只在启动时读，改完需重启）。
 		MaxPayloadBytes: cfg.Server.MaxPayloadBytes,
 		// 大请求体图片整形（默认关闭；WB2A_SHAPE_MAX_BYTES 开启）。
@@ -1324,6 +1329,11 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	if gw != nil {
 		gw.SetBudgetLimit(newCfg.Budget.DailyCreditLimit)
 		gw.SetBudgetGuards(newCfg.Budget.BurstCreditLimit, newCfg.Budget.CacheLowRate)
+		gw.SetInboundChatLimit(server.InboundChatLimitConfig{
+			PerMin:        newCfg.InboundChatLimit.PerMin,
+			Burst:         newCfg.InboundChatLimit.Burst,
+			MaxConcurrent: newCfg.InboundChatLimit.MaxConcurrent,
+		})
 	}
 
 	return restartRequiredFields(baseline, newCfg), nil
