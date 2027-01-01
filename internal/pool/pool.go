@@ -113,7 +113,7 @@ type Pool struct {
 	// 0 = 关闭）。按 (账号, 模型) 在本窗口内累计的 token 反比降权：只靠 credits
 	// 加权时余额掉几分与烧掉百万 token 在权重上几乎无差别，热点号会一路烧到 6004
 	// 限额而同期其他号闲置。软降权，不排除（保底/优先级/占比仍是硬语义，不受它影响）。
-	balanceWindow time.Duration
+	balanceWindow         time.Duration
 	dailyCreditLimit      float64
 	dailyCreditExemptFree bool
 	// maxInFlight 单账号最大在途请求数；0 = 不限（租约关闭）。
