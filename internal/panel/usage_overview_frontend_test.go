@@ -30,7 +30,8 @@ const ctx = { Date, Number, String, Math, RegExp, isNaN, parseFloat, parseInt, J
 vm.createContext(ctx);
 // 切片外的依赖以桩代之：模块级状态、时区/备注/图表与两个缓存格式化函数。
 vm.runInContext(
-  'let usDim="account", usCreditDim="account", usSort="total", usageData=null;let usDsRefIdx=0;' +
+  'let usDim="account", usCreditDim="account", usSort="total", usageData=null;let usDsRefIdx=0;let usDsRefDays=30;' +
+  'function usDsRefRangeSeries(){ return []; }' +
   'var tokenUnitStyle="english";' +
   'function trangeLabel(){ return "近7天"; }' +
   'function remarkName(u, h){ return h; }' +
@@ -38,6 +39,8 @@ vm.runInContext(
   'function remarkOf(){ return ""; }' +
   'function renderUsageChart(){ }' +
   'function renderUsageSpeedChart(){ }' +
+  'function renderUsageTtftChart(){ }' +
+  'function renderUsageDeepSeekRefChart(){ }' +
   // renderUsage 末尾还会填按小时表，那个函数在切片之外（切片止于 renderUsageChart 注释）。
   'function renderUsageHours(){ }' +
   'function fmtHit(){ return "—"; }' +

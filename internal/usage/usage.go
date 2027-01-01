@@ -47,9 +47,10 @@ const (
 )
 
 // fileVersion 是 usage.json 的当前格式版本。版本 2 增加积分观测字段，版本 3
-// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计；
-// 旧版本缺失字段按零值加载，旧数据不会丢弃。
-const fileVersion = 4
+// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计，版本 5 增加首帧
+// 等待（TTFT）累计；版本 6 增加计费请求（credit>0）的 token 子集，供积分效用
+// 统计剔除免费/限免请求；旧版本缺失字段按零值加载，旧数据不会丢弃。
+const fileVersion = 6
 
 // bucket 一个 (时间片, realm, uid, model, rate) 的累计量。
 // JSON 字段名刻意取短，因为桶数量会随时间增长。
@@ -72,12 +73,24 @@ type bucket struct {
 	LatN  int64   `json:"ln"` // 延迟样本数
 	TPS   float64 `json:"v"`  // 吐字速率累计
 	TPSN  int64   `json:"vn"` // 速率样本数
+	// TtfbMs/TtfbN 首帧等待（TTFT）累计（ms）与样本数。仅流式请求有首帧观测；
+	// 非流式没有「首个 data 帧」→ 不计样本。无样本时均值不输出（不冒充 0ms）。
+	TtfbMs int64 `json:"fm,omitempty"`
+	TtfbN  int64 `json:"fn,omitempty"`
 	// CR 本片实测扣费积分（上游末帧 usage.credit 累计）。仅统计拿到 credit 的请求：
 	// 免费/限免请求记 0，没观测到 credit 的请求不参与，避免把"没测到"算成"没花钱"。
 	CR float64 `json:"cr"`
 	// CRN/CRT 同一次请求同时拿到 credit 与 token 的样本数/Token 合计（换算比例分母）。
 	CRN int64 `json:"cn,omitempty"`
 	CRT int64 `json:"ct,omitempty"`
+	// PCH/PCM/PCO/PCT 只累计真正扣费（credit>0）请求的 token（缓存命中/未命中/输出/合计）；
+	// CRPN 是这类请求的样本数。积分效用统计（平均积分/1M Token、100 积分≈官网价）
+	// 用它剔除 credit=0 的免费/限免请求；旧桶缺字段时按 CR>0 回退整桶 token。
+	PCH  int64 `json:"pch,omitempty"`
+	PCM  int64 `json:"pcm,omitempty"`
+	PCO  int64 `json:"pco,omitempty"`
+	PCT  int64 `json:"pct,omitempty"`
+	CRPN int64 `json:"cp,omitempty"`
 }
 
 // file 落盘结构。
@@ -172,6 +185,9 @@ type Delta struct {
 	HasLatency       bool
 	TokensPerSecond  float64
 	HasTPS           bool
+	// TTFBMs 首帧等待（ms）；只有流式有首帧观测，非流式 HasTTFB=false。
+	TTFBMs  int64
+	HasTTFB bool
 	// 上游 usage 的 prompt 缓存命中/未命中 token。
 	CacheHitTokens  int64
 	CacheMissTokens int64
@@ -235,6 +251,27 @@ func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool
 		} else if d.HasPromptTokens || d.HasCompletion {
 			b.CRT += d.PromptTokens + d.CompletionTokens
 		}
+		// 只有真正扣费（credit>0）的请求才计入积分效用分子/分母；免费/限免（credit=0）
+		// 保留在总 token/请求数里，但不参与积分效用折算（否则大流量 0 积分把比值拉爆）。
+		if d.Credit > 0 {
+			b.CRPN++
+			if d.HasCache {
+				b.PCH += d.CacheHitTokens
+				b.PCM += d.CacheMissTokens
+			} else if d.HasPromptTokens {
+				b.PCM += d.PromptTokens
+			}
+			if d.HasCompletion {
+				b.PCO += d.CompletionTokens
+			} else if d.HasTotal && d.HasPromptTokens && d.TotalTokens > d.PromptTokens {
+				b.PCO += d.TotalTokens - d.PromptTokens
+			}
+			if d.HasTotal {
+				b.PCT += d.TotalTokens
+			} else if d.HasPromptTokens || d.HasCompletion {
+				b.PCT += d.PromptTokens + d.CompletionTokens
+			}
+		}
 	}
 	if d.HasLatency {
 		b.LatMs += d.LatencyMs
@@ -243,6 +280,10 @@ func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool
 	if d.HasTPS {
 		b.TPS += d.TokensPerSecond
 		b.TPSN++
+	}
+	if d.HasTTFB {
+		b.TtfbMs += d.TTFBMs
+		b.TtfbN++
 	}
 	if d.HasCache {
 		b.CH += d.CacheHitTokens
@@ -315,8 +356,15 @@ func (r *Recorder) Rollup(now time.Time) {
 			dst.LatN += src.LatN
 			dst.TPS += src.TPS
 			dst.TPSN += src.TPSN
+			dst.TtfbMs += src.TtfbMs
+			dst.TtfbN += src.TtfbN
 			dst.CRN += src.CRN
 			dst.CRT += src.CRT
+			dst.PCH += src.PCH
+			dst.PCM += src.PCM
+			dst.PCO += src.PCO
+			dst.PCT += src.PCT
+			dst.CRPN += src.CRPN
 		}
 		delete(r.buckets, m.from)
 		folded++
@@ -399,6 +447,36 @@ func (r *Recorder) Save() { r.flush(true) }
 
 // ---------------------------------------------------------------- 聚合 ----
 
+// paidSampleCount 桶内真正扣费（credit>0）的积分样本数。
+// 新桶读 CRPN；旧桶没有 CRPN 时：CR>0 视为全部样本都是计费样本（历史上没有免费流量混入），
+// CR==0 则视为只有免费/无有效扣费样本 → 0（积分效用剔除）。
+func paidSampleCount(b *bucket) int64 {
+	if b == nil {
+		return 0
+	}
+	if b.CRPN > 0 {
+		return b.CRPN
+	}
+	if b.CR > 0 {
+		return b.CRN
+	}
+	return 0
+}
+
+// paidTokens 桶内真正扣费（credit>0）请求的 token 合计（旧桶回退 CRT）。
+func paidTokens(b *bucket) int64 {
+	if b == nil {
+		return 0
+	}
+	if b.PCT > 0 {
+		return b.PCT
+	}
+	if b.CR > 0 {
+		return b.CRT
+	}
+	return 0
+}
+
 // Agg 一组累计量。
 type Agg struct {
 	Requests      int64   `json:"requests"`
@@ -410,6 +488,8 @@ type Agg struct {
 	CacheMissTok  int64   `json:"cache_miss_tokens"`
 	AvgLatencyMs  float64 `json:"avg_latency_ms"`
 	AvgTPS        float64 `json:"avg_tokens_per_second"`
+	// AvgTTFBMs 首帧等待（TTFT）均值（ms）；无流式样本时 0 且不输出（omitempty）。
+	AvgTTFBMs float64 `json:"avg_ttfb_ms,omitempty"`
 	// Credits 窗口内实测扣费积分合计（上游 usage.credit；未观测到的请求不计）。
 	Credits float64 `json:"credits"`
 	// CreditSamples/CreditTokens：同时拿到 credit 与 token 的样本数与 Token 合计；
@@ -417,6 +497,11 @@ type Agg struct {
 	CreditSamples      int64   `json:"credit_samples"`
 	CreditTokens       int64   `json:"credit_tokens"`
 	CreditsPer1MTokens float64 `json:"credits_per_1m_tokens"`
+	// PaidCreditSamples/PaidCreditTokens 只统计真正扣费（credit>0）的样本与 Token；
+	// PaidCreditsPer1MTokens 是积分效用口径（剔除免费/限免，旧桶缺子集时回退整桶）。
+	PaidCreditSamples      int64   `json:"paid_credit_samples,omitempty"`
+	PaidCreditTokens       int64   `json:"paid_credit_tokens,omitempty"`
+	PaidCreditsPer1MTokens float64 `json:"paid_credits_per_1m_tokens,omitempty"`
 	// CacheHitRate 前缀缓存命中率（%，命中/(命中+未命中)；无观测样本时 0 省略）。
 	CacheHitRate float64 `json:"cache_hit_rate,omitempty"`
 }
@@ -425,10 +510,12 @@ type Agg struct {
 // 正确加权（不能对每桶的均值再取平均），所以样本数留在这里。
 type aggAcc struct {
 	Agg
-	latSum     int64
-	latSamples int64
-	tpsSum     float64
-	tpsSamples int64
+	latSum      int64
+	latSamples  int64
+	tpsSum      float64
+	tpsSamples  int64
+	ttfbSum     int64
+	ttfbSamples int64
 }
 
 func (g *aggAcc) add(b *bucket) {
@@ -442,10 +529,14 @@ func (g *aggAcc) add(b *bucket) {
 	g.Credits += b.CR
 	g.CreditSamples += b.CRN
 	g.CreditTokens += b.CRT
+	g.PaidCreditSamples += paidSampleCount(b)
+	g.PaidCreditTokens += paidTokens(b)
 	g.latSum += b.LatMs
 	g.latSamples += b.LatN
 	g.tpsSum += b.TPS
 	g.tpsSamples += b.TPSN
+	g.ttfbSum += b.TtfbMs
+	g.ttfbSamples += b.TtfbN
 }
 
 func (g *aggAcc) finish() Agg {
@@ -456,8 +547,14 @@ func (g *aggAcc) finish() Agg {
 	if g.tpsSamples > 0 {
 		a.AvgTPS = g.tpsSum / float64(g.tpsSamples)
 	}
+	if g.ttfbSamples > 0 {
+		a.AvgTTFBMs = float64(g.ttfbSum) / float64(g.ttfbSamples)
+	}
 	if g.CreditTokens > 0 {
 		a.CreditsPer1MTokens = g.Credits / float64(g.CreditTokens) * 1_000_000
+	}
+	if g.PaidCreditTokens > 0 {
+		a.PaidCreditsPer1MTokens = g.Credits / float64(g.PaidCreditTokens) * 1_000_000
 	}
 	if total := g.CacheHitTok + g.CacheMissTok; total > 0 {
 		a.CacheHitRate = float64(g.CacheHitTok) / float64(total) * 100
@@ -493,6 +590,10 @@ type CreditAgg struct {
 	CreditSamples      int64   `json:"credit_samples"`
 	CreditTokens       int64   `json:"credit_tokens"`
 	CreditsPer1MTokens float64 `json:"credits_per_1m_tokens"`
+	// 积分效用口径：只算 credit>0 的计费样本（剔除免费/限免）。
+	PaidCreditSamples      int64   `json:"paid_credit_samples,omitempty"`
+	PaidCreditTokens       int64   `json:"paid_credit_tokens,omitempty"`
+	PaidCreditsPer1MTokens float64 `json:"paid_credits_per_1m_tokens,omitempty"`
 	// 前缀缓存维度（issue #92 同步）：命中率 = 命中/(命中+未命中)，无样本时省略。
 	CacheHitTokens  int64   `json:"cache_hit_tokens,omitempty"`
 	CacheMissTokens int64   `json:"cache_miss_tokens,omitempty"`
@@ -508,6 +609,8 @@ func (a *creditAcc) add(b *bucket) {
 	a.Credits += b.CR
 	a.CreditSamples += b.CRN
 	a.CreditTokens += b.CRT
+	a.PaidCreditSamples += paidSampleCount(b)
+	a.PaidCreditTokens += paidTokens(b)
 	a.CacheHitTokens += b.CH
 	a.CacheMissTokens += b.CM
 }
@@ -517,29 +620,62 @@ func (a *creditAcc) finish() CreditAgg {
 	if a.CreditTokens > 0 {
 		out.CreditsPer1MTokens = a.Credits / float64(a.CreditTokens) * 1_000_000
 	}
+	if a.PaidCreditTokens > 0 {
+		out.PaidCreditsPer1MTokens = a.Credits / float64(a.PaidCreditTokens) * 1_000_000
+	}
 	if total := a.CacheHitTokens + a.CacheMissTokens; total > 0 {
 		out.CacheHitRate = float64(a.CacheHitTokens) / float64(total) * 100
 	}
 	return out
 }
 
+// TPSPoint 一个账号在某一时间桶的吐字速率原值（V=速率累计、VN=样本数）。
+// 前端按账号套餐类型分组求均值时必须 ΣV/ΣVN —— 不能把各账号/各桶的均值再平均
+// （样本数不同的桶权重不同）。
+type TPSPoint struct {
+	T     string  `json:"t"`
+	Scope string  `json:"scope"`
+	V     float64 `json:"v"`
+	VN    int64   `json:"vn"`
+}
+
+// AccountTPSSeries 单个账号的吐字速率时序（「吐字速率」图按套餐分组用）。
+type AccountTPSSeries struct {
+	UID    string     `json:"uid"`
+	Points []TPSPoint `json:"points"`
+}
+
 // Snapshot 面板一次拉取的全部用量视图数据。
 type Snapshot struct {
-	Totals          Agg         `json:"totals"`
-	ByRealm         []KeyedAgg  `json:"by_realm"`
-	ByAccount       []KeyedAgg  `json:"by_account"`
-	ByModel         []KeyedAgg  `json:"by_model"`
-	Series          []Point     `json:"series"`
-	CreditByAccount []CreditAgg `json:"credit_by_account"`
-	CreditByModel   []CreditAgg `json:"credit_by_model"`
+	Totals    Agg        `json:"totals"`
+	ByRealm   []KeyedAgg `json:"by_realm"`
+	ByAccount []KeyedAgg `json:"by_account"`
+	ByModel   []KeyedAgg `json:"by_model"`
+	Series    []Point    `json:"series"`
+	// TPSByAccount 按账号的吐字速率时序（只有 t/scope/v/vn 四个字段的紧凑形态）。
+	// 供用量页「吐字速率」图按账号套餐分组画线。无速率样本的桶 VN=0 也输出，
+	// 前端见 VN=0 就断线（不画成 0 tok/s）。无数据时不序列化（omitempty）。
+	TPSByAccount    []AccountTPSSeries `json:"tps_by_account,omitempty"`
+	CreditByAccount []CreditAgg        `json:"credit_by_account"`
+	CreditByModel   []CreditAgg        `json:"credit_by_model"`
 	// DeepSeekRef 窗口内 token 按 DeepSeek 官网价折算的参考（见 deepseek_ref.go）；
 	// 只按 token 量与官价计算，与积分样本无关（无样本时 per_100_cny 为 0）。
 	DeepSeekRef *DeepSeekRef `json:"deepseek_ref,omitempty"`
 	// DeepSeekRefByModel 按实际模型（ByModel 同 key）的官网价折算，见 deepseek_ref.go。
 	DeepSeekRefByModel []DeepSeekRefRow `json:"deepseek_ref_by_model,omitempty"`
-	Buckets            int              `json:"buckets"`
-	FileBytes          int64            `json:"file_bytes"`
-	Since              string           `json:"since,omitempty"` // LastError/FailedFlushes 落盘健康观测：失败计数与最近一次错误（面板可显示
+	// DeepSeekRefSeries 各参考模型的「100 积分 ≈ 官网价」时序（折线图用，见
+	// deepseek_ref.go）：与 DeepSeekRef.Models 同序，只含有官网价或有积分样本的桶。
+	DeepSeekRefSeries []DeepSeekRefSeries `json:"deepseek_ref_series,omitempty"`
+	// DeepSeekRefDaily 近 30 天（含今天）按本地日历日聚合的官网价折算（用量页
+	// 「官网价折算 时序」近 30 天口径）：不随窗口参数变化，每个参考模型 30 个日点，
+	// 无数据的日期补零点（见 deepseek_ref.go dsRefDaysAcc）。
+	DeepSeekRefDaily []DeepSeekRefSeries `json:"deepseek_ref_daily,omitempty"`
+	// DeepSeekRefYear 近一年（含今天，today-364d ~ today）按本地日历日的官网价折算：
+	// 口径与 DeepSeekRefDaily 相同，每个参考模型 365 个日点，不随窗口参数变化。
+	DeepSeekRefYear []DeepSeekRefSeries `json:"deepseek_ref_year,omitempty"`
+	Buckets         int                 `json:"buckets"`
+	FileBytes       int64               `json:"file_bytes"`
+	Since           string              `json:"since,omitempty"`
 	// 「用量文件已 N 轮没写成功」）；零值省略，健康时不出现。
 	LastError     string `json:"last_error,omitempty"`
 	FailedFlushes int    `json:"failed_flushes,omitempty"`
@@ -563,6 +699,9 @@ type Window struct {
 	Hours int
 	From  time.Time
 	To    time.Time
+	// Day=true 时把所选窗口内的桶按本地日历日再聚合一次（series/tps_by_account
+	// 只出日点）；卡片/分项汇总不受影响。用量页「按小时/按天」切换用。
+	Day bool
 }
 
 // bounds 解析出实际生效的 [from, to]；零值表示该侧不设界。
@@ -640,6 +779,8 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	modelAgg := map[string]*aggAcc{}
 	hourSeries := map[string]*aggAcc{}
 	daySeries := map[string]*aggAcc{}
+	// acctTPS: uid → (scope 原串，如 "h:2026-12-15T14") → 该账号该时段的累计。
+	acctTPS := map[string]map[string]*aggAcc{}
 	creditAcctAgg := map[string]*creditAcc{}
 	creditModelAgg := map[string]*creditAcc{}
 	rateCache := map[string]string{}
@@ -649,6 +790,8 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	since := ""
 	matched := 0
 	dsRef := newDSRefAcc()
+	dsRefSeries := newDSRefSeriesAcc()
+	dsRefDays := newDSRefDaysAcc(time.Now()) // 近 30 天 / 近一年共用一次桶扫描
 	dsModelAgg := map[string]*dsModelAcc{}
 	for i := range bs {
 		b := &bs[i]
@@ -657,6 +800,11 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		}
 		// 一次解析，窗口过滤与官网价折算共用同一个时刻（"d:" 日桶 = 当日 00:00）。
 		bts, btOK := bucketTime(b.Scope)
+		// 近 30 天 / 近一年按天聚合独立于所选窗口：窗口外的桶也要计入（小时桶按
+		// 各自时刻判峰谷，日桶按谷价）；一次扫描同时供两份序列产出。
+		if btOK {
+			dsRefDays.add(b, bts, strings.HasPrefix(b.Scope, "h:"))
+		}
 		if windowed {
 			// 解析失败的脏桶不进窗口聚合（也不该出现在任何口径里）。
 			if !btOK {
@@ -671,9 +819,15 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		}
 		matched++
 		total.add(b)
+		seriesScope := b.Scope
+		if w.Day && btOK {
+			seriesScope = "d:" + bts.Format(dayLayout)
+		}
 		if btOK {
 			// 官网价参考：小时桶按桶起点判峰谷；日桶无小时信息按谷价（下界）。
-			dsRef.add(b, bts, strings.HasPrefix(b.Scope, "h:"))
+			hour := strings.HasPrefix(b.Scope, "h:")
+			dsRef.add(b, bts, hour)
+			dsRefSeries.add(b, bts, hour)
 		}
 
 		if realmAgg[b.Realm] == nil {
@@ -712,19 +866,26 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 			}
 		}
 
-		if strings.HasPrefix(b.Scope, "h:") {
-			scope := strings.TrimPrefix(b.Scope, "h:")
+		if strings.HasPrefix(seriesScope, "h:") {
+			scope := strings.TrimPrefix(seriesScope, "h:")
 			if hourSeries[scope] == nil {
 				hourSeries[scope] = &aggAcc{}
 			}
 			hourSeries[scope].add(b)
 		} else {
-			scope := strings.TrimPrefix(b.Scope, "d:")
+			scope := strings.TrimPrefix(seriesScope, "d:")
 			if daySeries[scope] == nil {
 				daySeries[scope] = &aggAcc{}
 			}
 			daySeries[scope].add(b)
 		}
+		if acctTPS[b.UID] == nil {
+			acctTPS[b.UID] = map[string]*aggAcc{}
+		}
+		if acctTPS[b.UID][seriesScope] == nil {
+			acctTPS[b.UID][seriesScope] = &aggAcc{}
+		}
+		acctTPS[b.UID][seriesScope].add(b)
 		if b.CRN > 0 {
 			ca := creditAcctAgg[b.UID]
 			if ca == nil {
@@ -778,8 +939,11 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 		LastError:       lastErr,
 		FailedFlushes:   failedFlushes,
 	}
-	snap.DeepSeekRef = dsRef.finish(snap.Totals.Credits, snap.Totals.CreditSamples)
+	snap.DeepSeekRef = dsRef.finish(snap.Totals.Credits, snap.Totals.PaidCreditSamples)
 	snap.DeepSeekRefByModel = dsModelRows(dsModelAgg)
+	snap.DeepSeekRefSeries = dsRefSeries.finish()
+	snap.DeepSeekRefDaily = dsRefDays.finish(dsRefDays30)
+	snap.DeepSeekRefYear = dsRefDays.finish(dsRefDays365)
 	for i := range snap.ByAccount {
 		snap.ByAccount[i].Realm = acctRealm[snap.ByAccount[i].Key]
 	}
@@ -800,6 +964,34 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 	sort.Strings(hourKeys)
 	for _, k := range hourKeys {
 		snap.Series = append(snap.Series, Point{T: k, Scope: "hour", Agg: hourSeries[k].finish()})
+	}
+
+	// 按账号的速率时序（uid、scope 均升序，输出稳定）。scope 用原始串排序：
+	// "d:" 字典序小于 "h:"，所以日点恒在小时点之前，与 snap.Series 同序。
+	tpsUids := make([]string, 0, len(acctTPS))
+	for uid := range acctTPS {
+		tpsUids = append(tpsUids, uid)
+	}
+	sort.Strings(tpsUids)
+	for _, uid := range tpsUids {
+		scopes := acctTPS[uid]
+		keys := make([]string, 0, len(scopes))
+		for k := range scopes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		as := AccountTPSSeries{UID: uid}
+		for _, k := range keys {
+			a := scopes[k]
+			scope, t := "hour", strings.TrimPrefix(k, "h:")
+			if strings.HasPrefix(k, "d:") {
+				scope, t = "day", strings.TrimPrefix(k, "d:")
+			}
+			as.Points = append(as.Points, TPSPoint{T: t, Scope: scope, V: a.tpsSum, VN: a.tpsSamples})
+		}
+		if len(as.Points) > 0 {
+			snap.TPSByAccount = append(snap.TPSByAccount, as)
+		}
 	}
 
 	if r.path != "" {

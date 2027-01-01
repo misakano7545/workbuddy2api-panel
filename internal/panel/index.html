@@ -797,6 +797,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
     background: var(--surface-2); }
   .uschart-hd { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
     border-bottom: 1px solid var(--line-soft); font-size: 12px; }
+  /* 卡片头分段按钮不被长 note 挤压 / 折行（「100 积分」会被折成两行）。 */
+  .uschart-hd .vtabs { flex-shrink: 0; white-space: nowrap; }
+  .uschart-hd .vtabs button { white-space: nowrap; }
   /* 图例里的账号名：超长名（如「汪羽杰（工作相关内容不要发v）」）会挤压整个卡头，
    按 12em 截断 + 省略号，完整名放 title 悬浮可见。 */
 .uschart-hd .legend .lg-name { display: inline-block; max-width: 12em; overflow: hidden;
@@ -809,6 +812,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .uschart-hd .sw-c { background: var(--ok); }
   .uschart-hd .sw-hit { background: color-mix(in srgb, var(--accent) 45%, #8899aa); }
   .uschart-hd .sw-spd { background: var(--accent); }
+  .uschart-hd .sw-ttft { background: var(--bh-3); }
+  .uschart-hd button.xs { height: 26px; padding: 0 8px; font-size: 11.5px; }
+  .uschart-hd button.xs[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   /* 均值是虚线参考线：色块用同色虚纹，和实线的「缓存命中率」一眼可分。 */
   .uschart-hd .sw-t { background: repeating-linear-gradient(90deg, var(--warn) 0 4px, transparent 4px 6px); }
   /* 缓存命中率曲线（右轴 50-100%，截断轴）：折线 + 每个数据点一个小圆点。 */
@@ -824,6 +830,18 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .uschart-body .speeddot { fill: var(--accent); opacity: .85; }
   /* 空档虚线：该小时无非流式速率样本，只连端点、不冒充实测值。 */
   .uschart-body .speedgap { stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 3 3; opacity: .4; }
+  .uschart-body .ttftline { fill: none; stroke: var(--bh-3); stroke-width: 1.8; opacity: .9; }
+  .uschart-body .ttftdot { fill: var(--bh-3); opacity: .85; }
+  /* 官网价折算折线（「100 积分 ≈ 官网价」时序）：主色实线 + 小圆点，口吻与吐字速率图一致。 */
+  /* 卡头响应式（截图实踩：长 note + 两个 vtabs 时，label 被挤成竖排、legend 被压成竖列）：
+   title/legend/按钮不缩不折行，note 可换行占满剩余宽度；一行放不下时整项换到下一行。 */
+.uschart-hd { flex-wrap: wrap; row-gap: 6px; }
+.uschart-hd .lb { flex: 0 0 auto; white-space: nowrap; }
+.uschart-hd .note { flex: 1 1 240px; min-width: 0; line-height: 1.5; }
+.uschart-hd .vtabs, .uschart-hd .legend, .uschart-hd button.xs { flex: 0 0 auto; white-space: nowrap; }
+.uschart-hd .sw-dsref { background: var(--accent); }
+  .uschart-body .dsrefline { fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: .9; }
+  .uschart-body .dsrefdot { fill: var(--accent); opacity: .85; }
   .uschart-body { padding: 8px 10px 4px; }
   .uschart-body svg { display: block; width: 100%; height: auto; }
   .uschart-body .ax { stroke: var(--line); stroke-width: 1; }
@@ -1372,11 +1390,93 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 .fl-dim { opacity: .62; }
 .fl-zero { color: var(--ink-3); }
 .fl-na { color: var(--ink-3); }
-  .bh-daylegend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .bh-daylegend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 11.5px; color: var(--ink-3); }
   .bh-daylegend .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
-  .bh-daylegend .lg-key { display: inline-flex; align-items: center; }
+  .bh-daylegend .lg-key { display: inline-flex; align-items: center; gap: 5px; }
   .bh-daylegend .lg-sep { width: 1px; height: 12px; background: var(--line); }
   .bh-daylegend .lg-order { color: var(--ink-3); }
+  .bh-daylegend .bh-k-lg-wick { background: linear-gradient(var(--ink-3), var(--ink-3)) center / 1px 100% no-repeat; }
+  .bh-daylegend .bh-k-lg-partial { background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px), var(--surface-2);
+    border: 1px solid var(--line-soft); }
+
+  /* 每日变化：日 K 线（蜡烛图）+ 当天明细浮层/读数条。 */
+  .bh-daily-focus { margin: 6px 0 2px; padding: 5px 9px; border-radius: 6px;
+    font: 11.5px var(--mono); color: var(--ink-3); border: 1px solid transparent;
+    background: var(--surface-2); min-height: 17px; line-height: 17px;
+    transition: background .12s, border-color .12s, color .12s; }
+  .bh-daily-focus.is-live { color: var(--ink); }
+  .bh-daily-focus.is-pinned { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: var(--accent-soft); }
+  .bh-daily-svg { display: block; width: 100%; height: auto; }
+  .uschart-body .bh-k-wick { stroke-width: 1; }
+  .bh-k-candle { cursor: pointer; }
+  .bh-k-candle.is-partial { opacity: .55; }
+  .bh-k-hit { fill: transparent; stroke: none; }
+  .bh-k-candle.is-hover .bh-k-hit { fill: color-mix(in srgb, var(--accent) 12%, transparent);
+    stroke: color-mix(in srgb, var(--accent) 55%, transparent); stroke-width: 1; }
+  .bh-k-candle.is-pinned .bh-k-hit { fill: color-mix(in srgb, var(--accent) 8%, transparent);
+    stroke: var(--accent); stroke-width: 1.5; }
+  .uschart-body .bh-k-cross { stroke: var(--ink-3); stroke-width: 1; stroke-dasharray: 3 3;
+    opacity: .65; pointer-events: none; }
+  .chart-tooltip.bh-daytip { white-space: normal; max-width: 340px; }
+  .chart-tooltip.bh-daytip .tt-ohlc { font: 10.5px var(--mono); color: var(--ink-2); margin: 2px 0 4px;
+    padding-bottom: 3px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+  .chart-tooltip.bh-daytip .tt-sub { font: 10px var(--mono); color: var(--ink-3); margin: -2px 0 4px;
+    white-space: nowrap; }
+  .chart-tooltip.bh-daytip .tt-label.is-dead { opacity: .55; }
+  .chart-tooltip.bh-daytip .tt-cur { margin-left: 6px; color: var(--ink-3); font-weight: 400;
+    font-size: 10px; font-family: var(--mono); }
+
+  /* 折线 / 时序图悬停：竖向准线 + 自绘 tooltip（可见性由 opacity + .show 控制，不用 display）。 */
+  .uschart { position: relative; overflow: visible; }
+  .uschart-body { position: relative; }
+  .uschart-body .hoverline { stroke: var(--ink-3); stroke-width: 1; stroke-dasharray: 3 3;
+    opacity: .65; pointer-events: none; }
+  .chart-tooltip { position: absolute; z-index: 20; background: var(--surface-2);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
+    font-size: 11.5px; color: var(--ink); box-shadow: 0 8px 24px rgba(0,0,0,.28);
+    pointer-events: none; transform: translate(-50%, -100%); margin-top: -10px;
+    transition: opacity .15s ease, transform .15s ease; white-space: nowrap; opacity: 0; }
+  .chart-tooltip.show { opacity: 1; }
+  .chart-tooltip .tt-time { font-size: 10px; color: var(--ink-3); margin-bottom: 4px;
+    border-bottom: 1px solid var(--line-soft); padding-bottom: 2px; font-family: var(--mono); }
+  .chart-tooltip .tt-row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+  .chart-tooltip .tt-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+  .chart-tooltip .tt-label { color: var(--ink-2); max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+  .chart-tooltip .tt-val { margin-left: auto; font-weight: 700; font-family: var(--mono); color: var(--ink); }
+
+  /* 用量页「使用日历」：GitHub contribution 紧凑 12px 固定小格 + 5 档绿阶 + 悬停明细。 */
+  .us-cal-scroll { overflow-x: auto; padding-bottom: 2px; }
+  .us-cal { display: grid; width: max-content; align-items: center; }
+  .us-cal-month { font: 10px var(--mono); color: var(--ink-3); white-space: nowrap;
+    overflow: visible; align-self: end; justify-self: start; line-height: 1; }
+  .us-cal-dow { display: flex; align-items: center; justify-content: flex-end; padding-right: 4px;
+    font: 10px var(--mono); color: var(--ink-3); box-sizing: border-box; line-height: 1; }
+  .us-cal-cell { position: relative; width: 12px; height: 12px; padding: 0; margin: 0;
+    border: 0; border-radius: 3px; box-sizing: border-box; cursor: pointer;
+    appearance: none; -webkit-appearance: none; background: transparent;
+    transition: box-shadow .08s, opacity .12s; }
+  .us-cal-cell[data-level="0"] { background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+    border: 1px dashed var(--line-soft); }
+  .us-cal-cell[data-level="1"] { background: color-mix(in srgb, var(--ok) 22%, transparent); }
+  .us-cal-cell[data-level="2"] { background: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .us-cal-cell[data-level="3"] { background: color-mix(in srgb, var(--ok) 65%, transparent); }
+  .us-cal-cell[data-level="4"] { background: color-mix(in srgb, var(--ok) 100%, transparent); }
+  .us-cal-cell.is-hover { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent); }
+  .us-cal-cell.is-pinned { box-shadow: 0 0 0 2px var(--accent); z-index: 1; }
+  .us-cal-pad { visibility: hidden; }
+  .us-cal-swset { display: inline-flex; align-items: center; gap: 2px; }
+  .us-cal-sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+  .us-cal-sw[data-level="0"] { background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+    border: 1px dashed var(--line-soft); box-sizing: border-box; }
+  .us-cal-sw[data-level="1"] { background: color-mix(in srgb, var(--ok) 22%, transparent); }
+  .us-cal-sw[data-level="2"] { background: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .us-cal-sw[data-level="3"] { background: color-mix(in srgb, var(--ok) 65%, transparent); }
+  .us-cal-sw[data-level="4"] { background: color-mix(in srgb, var(--ok) 100%, transparent); }
+  #usCalLegend { padding: 2px 14px 10px; }
+  .chart-tooltip.us-cal-tip { white-space: normal; max-width: 320px; }
+  .us-cal-tip-row { margin: 2px 0; font: 11.5px var(--mono); color: var(--ink-2); white-space: nowrap; }
 
 /* 跨账号合计：默认收起的 <details>，summary 当分隔条用（与代理池的分节同款）。 */
 .exp-total { border-top: 1px solid var(--line-soft); }
@@ -1903,10 +2003,11 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 
       <div class="box">
         <header><h3>每日变化</h3><span class="grow"></span>
-          <span class="note" id="bhDailyNote">每账号每天一根：绿=当日净增，红=当日净减；浅色/斜纹 = 该日采样不完整</span>
+          <span class="note" id="bhDailyNote">日 K 线：每根=一天全体账号合计积分水位（实体=开→收，影线=日内最高/最低；绿=收>开 红=收<开）· 斜纹=采样不完整 · 悬停看当天各账号明细</span>
         </header>
         <div class="pad">
           <div id="bhDaily" class="uschart-body"></div>
+          <div class="bh-daily-focus" id="bhDailyFocus" role="status" aria-live="polite">鼠标移到蜡烛上查看当天各账号明细 · 点蜡烛钉住</div>
           <div class="bh-daylegend" id="bhDailyLegend"></div>
         </div>
       </div>
@@ -1960,6 +2061,10 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <span class="grow"></span>
           <span class="note" id="usNote">—</span>
           <span class="trange" id="usRange"></span>
+          <span class="vtabs" id="usGran" title="时序图与时段表按小时 / 按天汇总（记住选择）">
+            <button type="button" data-gran="hour" class="on">按小时</button>
+            <button type="button" data-gran="day">按天</button>
+          </span>
           <button class="xs" id="btnUsage">刷新</button>
         </header>
         <div class="kpis k8" id="usStats"></div>
@@ -1980,9 +2085,44 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <span class="lb">吐字速率 时序</span>
               <span class="note" id="usSpeedNote">—</span>
               <span class="grow"></span>
-              <span class="legend"><i class="sw sw-spd"></i>吐字速率 (tok/s)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
+              <span class="legend" id="usSpeedLegend"><i class="sw sw-spd"></i>吐字速率 (tok/s)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
+              <button type="button" class="xs" id="btnSpeedGroup" aria-pressed="true" title="切换：按账号套餐分组 / 全部账号合计">按套餐：开</button>
             </div>
             <div id="usSpeedChart" class="uschart-body"></div>
+          </div>
+        </div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">首 token 等待 时序</span>
+              <span class="note" id="usTtftNote">—</span>
+              <span class="grow"></span>
+              <span class="legend"><i class="sw sw-ttft"></i>首 token 等待 (TTFT)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
+            </div>
+            <div id="usTtftChart" class="uschart-body"></div>
+          </div>
+        </div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">官网价折算 时序</span>
+              <span class="note" id="usDsRefNote">—</span>
+              <span class="grow"></span>
+              <span class="vtabs" id="usDsRefRange"><button type="button" data-days="30" class="on">近30天</button><button type="button" data-days="365">近一年</button></span>
+              <span class="vtabs" id="usDsRefUnit"><button type="button" data-credits="100" class="on">100 积分</button><button type="button" data-credits="4000">4000 积分</button></span>
+              <span class="legend"><i class="sw sw-dsref"></i><span id="usDsRefLegendLb">100 积分 ≈ 官网价</span> (¥)<span class="sep"></span><i class="sw sw-t"></i>均值</span>
+            </div>
+            <div id="usDsRefChart" class="uschart-body"></div>
+          </div>
+        </div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">使用日历</span>
+              <span class="note" id="usCalNote">—</span>
+            </div>
+            <div id="usCal" class="uschart-body"></div>
+            <div class="bh-daylegend" id="usCalLegend"></div>
           </div>
         </div>
       </div>
@@ -2034,7 +2174,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       </div>
 
       <div class="box">
-        <header><h3>积分与 token 按小时</h3><span class="grow"></span>
+        <header><h3 id="usHourTitle">积分与 token 按小时</h3><span class="grow"></span>
           <span class="note">积分取上游 usage.credit（没观测到的请求不计）；兑换率 = token ÷ 积分</span></header>
         <div class="tbl-wrap">
           <table class="acc">

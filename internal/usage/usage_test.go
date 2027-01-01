@@ -396,3 +396,70 @@ func TestAliasMergeInStats(t *testing.T) {
 		t.Fatalf("ModelWindow=%+v want 单行 glm-5.2", mw)
 	}
 }
+
+// TPSByAccount：按账号×时间桶的吐字速率原值（V=速率累计、VN=样本数），供用量页
+// 「吐字速率」图按套餐分组。同一账号同小时的多次采样要累加（分组均值用 ΣV/ΣVN）；
+// 没有速率样本的桶 VN=0 也要出现（前端据此断线，不画成 0 tok/s）。
+func TestSnapshotTPSByAccount(t *testing.T) {
+	r := New("")
+	now := time.Now()
+	r.Add(now, "cn", "u1", "m", Delta{TokensPerSecond: 100, HasTPS: true}, true)
+	r.Add(now, "cn", "u1", "m", Delta{TokensPerSecond: 300, HasTPS: true}, true)
+	r.Add(now, "cn", "u2", "m", Delta{TokensPerSecond: 200, HasTPS: true}, true)
+	// 另一小时、有请求但没有速率样本（如 sync 请求）→ VN=0 的点仍要在。
+	r.Add(now.Add(-2*time.Hour), "cn", "u2", "m", Delta{PromptTokens: 1, HasPromptTokens: true}, true)
+
+	s := r.Snapshot(24, nil)
+	if len(s.TPSByAccount) != 2 {
+		t.Fatalf("tps_by_account = %d 项, want 2", len(s.TPSByAccount))
+	}
+	if s.TPSByAccount[0].UID != "u1" || s.TPSByAccount[1].UID != "u2" {
+		t.Fatalf("uid 顺序 = %q,%q, want u1,u2", s.TPSByAccount[0].UID, s.TPSByAccount[1].UID)
+	}
+	p1 := s.TPSByAccount[0].Points
+	if len(p1) != 1 || p1[0].V != 400 || p1[0].VN != 2 || p1[0].Scope != "hour" {
+		t.Fatalf("u1 points = %+v, want 1 个 hour 点 V=400 VN=2", p1)
+	}
+	p2 := s.TPSByAccount[1].Points
+	if len(p2) != 2 || p2[0].VN != 0 || p2[1].V != 200 || p2[1].VN != 1 {
+		t.Fatalf("u2 points = %+v, want 2 个点（一个 VN=0、一个 V=200 VN=1）", p2)
+	}
+}
+
+// AvgTTFBMs：首帧等待（TTFT）均值 = ΣTTFB/Σ样本；只统计流式样本（非流式无首帧观测不计）。
+// Rollup 折叠要把 Ttfb 累计一起合并，否则 90 天前的小时桶折成日桶后会丢样本。
+func TestSnapshotAvgTTFB(t *testing.T) {
+	r := New("")
+	now := time.Now()
+	r.Add(now, "cn", "u1", "m", Delta{TTFBMs: 400, HasTTFB: true}, true)
+	r.Add(now, "cn", "u1", "m", Delta{TTFBMs: 600, HasTTFB: true}, true)
+	// 非流式（HasTTFB=false）不计样本
+	r.Add(now, "cn", "u1", "m", Delta{PromptTokens: 1, HasPromptTokens: true}, true)
+
+	s := r.Snapshot(24, nil)
+	if s.Totals.AvgTTFBMs != 500 {
+		t.Fatalf("avg_ttfb_ms = %v, want 500（(400+600)/2）", s.Totals.AvgTTFBMs)
+	}
+	if len(s.Series) != 1 || s.Series[0].AvgTTFBMs != 500 {
+		t.Fatalf("series[0].avg_ttfb_ms = %+v, want 500", s.Series)
+	}
+
+	// Rollup 折叠也要带上 Ttfb 累计
+	old := time.Now().AddDate(0, 0, -100)
+	r2 := New("")
+	r2.Add(old, "cn", "u1", "m", Delta{TTFBMs: 300, HasTTFB: true}, true)
+	r2.Rollup(time.Now())
+	all := r2.Snapshot(0, nil)
+	found := false
+	for _, p := range all.Series {
+		if p.Scope == "day" {
+			found = true
+			if p.AvgTTFBMs != 300 {
+				t.Fatalf("折叠后日桶 avg_ttfb_ms = %v, want 300", p.AvgTTFBMs)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("未找到折叠后的日桶")
+	}
+}

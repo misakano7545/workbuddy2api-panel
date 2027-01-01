@@ -2,6 +2,8 @@ package panel
 
 import (
 	"bytes"
+	"encoding/json"
+	"math"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -903,64 +905,216 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// 「每日变化」柱状图：每根柱子必须自带 <title> 子节点。
-// 挂在 <svg> 根下（兄弟节点）时浏览器把它当整图说明，所有柱子共用第一条 ——
-// 表现是「悬停任意柱子永远是同一行」（issue #289）。故断言标题数 == 柱子数、
-// 互不相同、且全部出现在 <rect> 开闭标签之间。
-func TestAppJSDailyBarsTitlePerBar(t *testing.T) {
+// 「每日变化」日 K 线（蜡烛图）：每根=一天全体账号合计积分水位；悬停/点击看分账号明细。
+// 纯函数 bhDailyAgg / bhDailyTipHtml / bhDailyFocusSummary + VM 渲染/几何/悬停/钉住/空态。
+func TestAppJSDailyHeatmap(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; daily bars test skipped")
+		t.Skip("node not installed; daily K-line test skipped")
 	}
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const escStart = src.indexOf('function esc(');
-const escEnd = src.indexOf('function ago(');
-const deadStart = src.indexOf('function bhIsDead(');
-const deadEnd = src.indexOf('function disabledAge(');
-const mwStart = src.indexOf('function measureWidth(');
-const mwEnd = src.indexOf('function lineWidthFor(');
-const numStart = src.indexOf('function fmtNum(');
-const numEnd = src.indexOf('function fmtTokens(');
-const start = src.indexOf('function renderDailyBars(');
+const start = src.indexOf('function bhDailyAgg(');
 const end = src.indexOf('function dayChangeOf(');
-if ([escStart, escEnd, deadStart, deadEnd, mwStart, mwEnd, numStart, numEnd, start, end].some(v => v < 0)) {
-  throw new Error('daily bars helpers not found');
+if (start < 0 || end < 0 || end <= start) throw new Error('daily K-line helpers not found');
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
 }
-const host = { innerHTML: '', clientWidth: 760 };
+const focusHost = { textContent: '', classList: mkClassList() };
+const tip = { innerHTML: '', style: {}, classList: mkClassList() };
+const cross = { attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; } };
+const svg = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 760, height: 200 }) };
+const fakeGroups = {};
+function groupFor(day) {
+  if (!fakeGroups[day]) {
+    fakeGroups[day] = {
+      day,
+      classList: mkClassList(),
+      getAttribute: k => k === 'data-bh-k-day' ? day : null,
+      parentNode: null,
+    };
+  }
+  return fakeGroups[day];
+}
+const host = {
+  innerHTML: '', clientWidth: 760,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 760, height: 200 }),
+  querySelector: sel => {
+    if (sel === 'svg') return svg;
+    if (sel === '.bh-daytip') return tip;
+    if (sel === '.bh-k-cross') return cross;
+    const m = /data-bh-k-day="([^"]+)"/.exec(sel);
+    if (m) return groupFor(m[1]);
+    return null;
+  },
+};
 const legendHost = { innerHTML: '' };
+const nodes = { bhDaily: host, bhDailyLegend: legendHost, bhDailyFocus: focusHost };
 const ctx = {
   Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON,
-  CHART_FALLBACK_W: 760,
-  BH_COLORS: ['#111', '#222', '#333'],
-  overviewData: { accounts: [] },
-  remarkName: (uid, html) => html,
+  document: { getElementById: id => nodes[id] || null },
+  $: id => nodes[id] || null,
+  esc: s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+  fmtNum: v => { const n = Number(v) || 0; const neg = n < 0; const s = String(Math.abs(Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); return (neg ? '-' : '') + s; },
   remarkText: (uid, name) => name,
-  getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }),
-  document: { getElementById: id => (id === 'bhDailyLegend' ? legendHost : host) },
-  $: id => (id === 'bhDailyLegend' ? legendHost : host),
+  bhIsDead: s => !!(s && s.dead),
+  bhColorOf: (uid, idx, dead) => dead ? 'var(--ink-3)' : 'var(--bh-' + (idx % 8) + ')',
+  measureWidth: () => 760,
 };
 vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(deadStart, deadEnd) +
-  src.slice(mwStart, mwEnd) + src.slice(numStart, numEnd) + src.slice(start, end) +
-  '\nthis.renderDailyBars=renderDailyBars;', ctx);
-ctx.renderDailyBars([
-  { uid: 'a', name: 'A', daily: [{ day: '2026-11-16', change: -455, full: false }, { day: '2026-11-17', change: 0, full: true }] },
-  { uid: 'b', name: 'B', daily: [{ day: '2026-11-16', change: 120, full: true }, { day: '2026-11-17', change: -30, full: true }] },
-]);
-const svg = host.innerHTML;
-const titles = [...svg.matchAll(/<title>([\s\S]*?)<\/title>/g)].map(m => m[1]);
+vm.runInContext("'use strict';\n" + src.slice(start, end) +
+  '\nthis.renderDailyBars=renderDailyBars; this.bhDailyAgg=bhDailyAgg; this.bhDailyTipHtml=bhDailyTipHtml; this.bhDailyFocusSummary=bhDailyFocusSummary;', ctx);
+
+const series = [
+  { uid: 'a', name: 'A账号', current: 1000, daily: [
+    { day: '2024-01-22', first: 1000, last: 1100, change: 100, min: 990, max: 1120, n: 5, full: true, consumed: 10, gained: 20 },
+    { day: '2024-01-23', first: 1100, last: 1050, change: -50, min: 1040, max: 1110, n: 4, full: true, consumed: 5, gained: 0 },
+    { day: '2024-01-25', first: 1050, last: 1050, change: 0, min: 1050, max: 1050, n: 2, full: false, consumed: 0, gained: 1 },
+  ] },
+  { uid: 'b', name: 'B账号', dead: true, current: 500, daily: [
+    { day: '2024-01-22', first: 500, last: 520, change: 20, min: 490, max: 530, n: 3, full: true, consumed: 2, gained: 3 },
+    { day: '2024-01-23', first: 520, last: 510, change: -10, min: 500, max: 525, n: 2, full: true, consumed: 1, gained: 0 },
+  ] },
+];
+const agg = ctx.bhDailyAgg(series);
+const aggByDay = {};
+agg.forEach(e => { aggByDay[e.day] = e; });
+const e22 = aggByDay['2024-01-22'];
+const e23 = aggByDay['2024-01-23'];
+const e25 = aggByDay['2024-01-25'];
+const aggOk = agg.length === 3 && !aggByDay['2024-01-24'] &&
+  e22.open === 1500 && e22.high === 1650 && e22.low === 1480 && e22.close === 1620 &&
+  e22.change === 120 && e22.consumed === 12 && e22.gained === 23 && e22.full === true &&
+  e22.parts.length === 2 && e22.parts[0].value === 100 && e22.parts[1].value === 20 &&
+  e22.parts[1].dead === true && e22.parts[1].current === 500 &&
+  e23.open === 1620 && e23.close === 1560 && e23.change === -60 &&
+  e25.open === 1050 && e25.close === 1050 && e25.change === 0 &&
+  e25.full === false && e25.parts[0].full === false && e25.parts[1].value === null && e25.gained === 1;
+
+const tip22 = ctx.bhDailyTipHtml(e22);
+const tip25 = ctx.bhDailyTipHtml(e25);
+const tipOk = tip22.includes('01-22 周一') && tip22.includes('合计净变化 +120') &&
+  tip22.includes('开 1,500') && tip22.includes('高 1,650') &&
+  tip22.includes('低 1,480') && tip22.includes('收 1,620') &&
+  tip22.includes('消耗 12') && tip22.includes('到账 23') &&
+  tip22.includes('A账号') && tip22.includes('+100') &&
+  tip22.includes('B账号') && tip22.includes('+20') && tip22.includes('·已失效') &&
+  tip22.includes('当前 1,000') && tip22.includes('当前 500');
+const tip25Ok = tip25.includes('01-25 周四') && tip25.includes('合计净变化 0') &&
+  tip25.includes('采样不完整') && tip25.includes('A账号') && tip25.includes('—') &&
+  tip25.includes('当前 500');
+const focusSummaryOk = ctx.bhDailyFocusSummary(e25).includes('收 1,050') &&
+  ctx.bhDailyFocusSummary(e25).includes('净变化 0') && ctx.bhDailyFocusSummary(e25).includes('采样不完整');
+
+ctx.renderDailyBars(series);
+const html = host.innerHTML;
+const legendHtml = legendHost.innerHTML;
+const candles = [...html.matchAll(/<g class="([^"]*)" data-bh-k-day="([^"]+)"[^>]*aria-label="([^"]*)">([\s\S]*?)<\/g>/g)]
+  .map(m => ({ cls: m[1], day: m[2], aria: m[3], inner: m[4] }));
+const byDay = {};
+candles.forEach(c => { byDay[c.day] = c; });
+const c22 = byDay['2024-01-22'], c23 = byDay['2024-01-23'], c25 = byDay['2024-01-25'];
+function wickOf(c) {
+  const m = /class="bh-k-wick" x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"/.exec(c.inner);
+  if (!m) return null;
+  return { x: Number(m[1]), y1: Number(m[2]), y2: Number(m[4]) };
+}
+function bodyOf(c) {
+  const m = /class="bh-k-body" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)" fill="([^"]+)"/.exec(c.inner);
+  if (!m) return null;
+  return { x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]), fill: m[5] };
+}
+const w22 = wickOf(c22 || { inner: '' }), b22 = bodyOf(c22 || { inner: '' });
+const w23 = wickOf(c23 || { inner: '' }), b23 = bodyOf(c23 || { inner: '' });
+const w25 = wickOf(c25 || { inner: '' });
+const gapGeom = !!(w22 && w23 && w25) &&
+  Math.abs((w25.x - w23.x) - 2 * (w23.x - w22.x)) < 0.2;
+const geomOk = !!(b22 && w22 && b22.h >= 1 && b22.h > 10 &&
+  w22.y1 < b22.y && w22.y2 > b22.y + b22.h &&
+  b22.fill === 'var(--ok)' && b23 && b23.fill === 'var(--bad)' &&
+  w22.y2 > w22.y1 && w23.y2 > w23.y1);
+const beforeEmpty = {
+  candleCount: candles.length,
+  gapGeom,
+  geomOk,
+  doji: !!(c25 && /class="bh-k-body bh-k-doji"/.test(c25.inner) && !bodyOf(c25) &&
+    c25.inner.includes('stroke="var(--ink-3)"')),
+  partial: !!(c25 && c25.cls.includes('is-partial') && c25.inner.includes('bh-k-stripe') &&
+    c25.inner.includes('url(#bhKPartial)')),
+  ariaAll: candles.length > 0 && candles.every(c => c.aria.length > 0),
+  ariaDetail: !!(c25 && c25.aria.includes('01-25 周四') && c25.aria.includes('开 1,050') &&
+    c25.aria.includes('收 1,050') && c25.aria.includes('净变化 0') &&
+    c25.aria.includes('采样不完整') && c25.aria.includes('A账号') && c25.aria.includes('B账号') &&
+    c25.aria.includes('—')),
+  noNativeTitle: !/\btitle=/.test(html),
+  legend: legendHtml.includes('绿=收>开') && legendHtml.includes('红=收<开') &&
+    legendHtml.includes('影线=日内高低') && legendHtml.includes('斜纹=采样不完整'),
+  focusHint: focusHost.textContent === '鼠标移到蜡烛上查看当天各账号明细 · 点蜡烛钉住' &&
+    !focusHost.classList.contains('is-pinned'),
+};
+
+host.onmousemove({ clientX: 142.25 });
+const hoverGroup22 = groupFor('2024-01-22');
+const hoverOk = tip.classList.contains('show') &&
+  tip.innerHTML.includes('01-22 周一') && tip.innerHTML.includes('合计净变化 +120') &&
+  tip.innerHTML.includes('开 1,500') && tip.innerHTML.includes('收 1,620') &&
+  tip.innerHTML.includes('A账号') && tip.innerHTML.includes('+100') &&
+  tip.innerHTML.includes('B账号') && tip.innerHTML.includes('当前 500') &&
+  hoverGroup22.classList.contains('is-hover') &&
+  cross.attrs.visibility === 'visible' && Math.abs(Number(cross.attrs.x1) - 142.25) < 0.06 &&
+  !!(tip.style.left && tip.style.top);
+host.onmouseleave();
+const leaveHiddenOk = !tip.classList.contains('show') && !hoverGroup22.classList.contains('is-hover') &&
+  cross.attrs.visibility === 'hidden';
+
+const g23 = groupFor('2024-01-23');
+host.onclick({ target: g23 });
+const pinOk = g23.classList.contains('is-pinned') && tip.classList.contains('show') &&
+  tip.innerHTML.includes('01-23 周二') && tip.innerHTML.includes('收 1,560') &&
+  focusHost.textContent.includes('01-23 周二') && focusHost.textContent.includes('收 1,560') &&
+  focusHost.textContent.includes('净变化 -60') && focusHost.classList.contains('is-pinned');
+host.onmouseleave();
+const pinnedLeaveOk = tip.classList.contains('show') && tip.innerHTML.includes('01-23 周二') &&
+  tip.innerHTML.includes('A账号') && tip.innerHTML.includes('B账号') &&
+  g23.classList.contains('is-pinned') && cross.attrs.visibility === 'hidden' &&
+  focusHost.textContent.includes('01-23 周二');
+host.onclick({ target: g23 });
+const unpinOk = !g23.classList.contains('is-pinned') && !tip.classList.contains('show') &&
+  focusHost.textContent === '鼠标移到蜡烛上查看当天各账号明细 · 点蜡烛钉住' &&
+  !focusHost.classList.contains('is-pinned');
+const g22 = groupFor('2024-01-22');
+host.onclick({ target: g22 });
+host.onclick({ target: { getAttribute: () => null } });
+const blankUnpinOk = !g22.classList.contains('is-pinned') && !focusHost.classList.contains('is-pinned') &&
+  !tip.classList.contains('show');
+
+ctx.renderDailyBars([]);
+const emptyState = host.innerHTML.includes('us-empty');
+const emptyLegend = legendHost.innerHTML === '';
+const emptyFocus = focusHost.textContent === '鼠标移到蜡烛上查看当天各账号明细 · 点蜡烛钉住';
 process.stdout.write(JSON.stringify({
-  barCount: (svg.match(/<rect/g) || []).length,
-  closedRects: (svg.match(/<\/rect>/g) || []).length,
-  titleCount: titles.length,
-  uniqueTitles: new Set(titles).size,
-  aTitles: titles.filter(x => x.startsWith('A ')).length,
-  bTitles: titles.filter(x => x.startsWith('B ')).length,
-  incompleteWarn: titles.filter(x => x.includes('采样不完整')).length,
+  aggOk, tipOk, tip25Ok, focusSummaryOk,
+  candleCount: beforeEmpty.candleCount,
+  gapGeom: beforeEmpty.gapGeom,
+  geomOk: beforeEmpty.geomOk,
+  doji: beforeEmpty.doji,
+  partial: beforeEmpty.partial,
+  ariaAll: beforeEmpty.ariaAll,
+  ariaDetail: beforeEmpty.ariaDetail,
+  noNativeTitle: beforeEmpty.noNativeTitle,
+  legend: beforeEmpty.legend,
+  focusHint: beforeEmpty.focusHint,
+  hoverOk, leaveHiddenOk, pinOk, pinnedLeaveOk, unpinOk, blankUnpinOk,
+  emptyState, emptyLegend, emptyFocus,
 }));`
-	f, err := os.CreateTemp(t.TempDir(), "daily-bars-*.cjs")
+	f, err := os.CreateTemp(t.TempDir(), "daily-kline-*.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,13 +1124,256 @@ process.stdout.write(JSON.stringify({
 	f.Close()
 	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
 	if err != nil {
-		t.Fatalf("daily bars node test failed: %v\n%s", err, out)
+		t.Fatalf("daily K-line node test failed: %v\n%s", err, out)
 	}
-	// 4 根柱（含 A 的零值底痕）各一条自己的标题；不完整日只有 A/11-16 那一条带警告。
-	const want = `{"barCount":4,"closedRects":4,"titleCount":4,"uniqueTitles":4,` +
-		`"aTitles":2,"bTitles":2,"incompleteWarn":1}`
+	const want = `{"aggOk":true,"tipOk":true,"tip25Ok":true,"focusSummaryOk":true,` +
+		`"candleCount":3,"gapGeom":true,"geomOk":true,"doji":true,"partial":true,` +
+		`"ariaAll":true,"ariaDetail":true,"noNativeTitle":true,"legend":true,"focusHint":true,` +
+		`"hoverOk":true,"leaveHiddenOk":true,"pinOk":true,"pinnedLeaveOk":true,` +
+		`"unpinOk":true,"blankUnpinOk":true,"emptyState":true,"emptyLegend":true,"emptyFocus":true}`
 	if strings.TrimSpace(string(out)) != want {
-		t.Fatalf("daily bars=%s\nwant %s", out, want)
+		t.Fatalf("daily K-line=%s\nwant %s", out, want)
+	}
+}
+
+// 折线/时序图公共悬停：按真实 x 最近点（非等距索引）、tooltip .show 切换、
+// 竖向准线可见性、以及 TTFT 真实图表 tipHtml 的内容。
+func TestAppJSChartHoverTooltip(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; chart hover test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const escStart = src.indexOf('function esc(');
+const escEnd = src.indexOf('function ago(');
+const fmtStart = src.indexOf('function fmtTok(');
+const fmtEnd = src.indexOf('function usStat(');
+const start = src.indexOf('function parsePointTime(');
+const end = src.indexOf('function fmtTokTip(');
+if ([escStart, escEnd, fmtStart, fmtEnd, start, end].some(v => v < 0)) {
+  throw new Error('chart hover helpers not found');
+}
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
+}
+const guide = {
+  attrs: {},
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+  getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; },
+};
+const tooltip = { classList: mkClassList(), style: {}, innerHTML: '', className: '' };
+const rect = { left: 0, top: 0, width: 1200, height: 240 };
+const svg = { getBoundingClientRect: () => rect };
+const parent = {
+  querySelector: sel => sel === '.chart-tooltip' ? tooltip : null,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 1200, height: 300 }),
+};
+const host = {
+  innerHTML: '', textContent: '',
+  parentElement: parent,
+  querySelector: sel => sel === 'svg' ? svg : (sel === '.hoverline' ? guide : null),
+  getBoundingClientRect: () => rect,
+};
+const note = { textContent: '' };
+const ctx = {
+  Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON, parseFloat,
+  document: {
+    getElementById: id => id === 'usTtftChart' ? host : note,
+    createElement: () => ({ className: '', classList: mkClassList(), style: {}, innerHTML: '' }),
+  },
+  $: id => id === 'usTtftChart' ? host : note,
+  smoothPath: pts => 'M' + pts.map(p => p.x + ',' + p.y).join(' '),
+};
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(fmtStart, fmtEnd) +
+  src.slice(start, end) +
+  '\nthis.chartNearestX=chartNearestX; this.chartHoverBind=chartHoverBind; this.renderUsageTtftChart=renderUsageTtftChart;', ctx);
+const nearest = ctx.chartNearestX([10, 500, 520, 1190], 480);
+const meta = {
+  W: 1200, H: 240, xs: [10, 500, 1190], guideY: [20, 200],
+  pointY: i => 100 - i * 10,
+  tipHtml: i => '<div class="tt-time">T' + i + '</div><div class="tt-row">V' + i + '</div>',
+};
+ctx.chartHoverBind(host, meta);
+host.onmousemove({ clientX: 500 });
+const afterMove = {
+  show: tooltip.classList.contains('show'),
+  tip: tooltip.innerHTML.includes('T1') && tooltip.innerHTML.includes('V1'),
+  guideVis: guide.attrs.visibility === 'visible',
+  guideX: guide.attrs.x1,
+  guideY1: guide.attrs.y1,
+  left: tooltip.style.left,
+  top: tooltip.style.top,
+};
+host.onmouseleave();
+const afterLeave = {
+  showRemoved: !tooltip.classList.contains('show'),
+  guideHidden: guide.attrs.visibility === 'hidden',
+};
+ctx.renderUsageTtftChart([
+  { t: '2026-09-30T09', scope: 'hour', avg_ttfb_ms: 1200, requests: 7 },
+  { t: '2026-09-30T10', scope: 'hour', avg_ttfb_ms: 350, requests: 3 },
+]);
+const realMeta = host._chartHover;
+const tip0 = realMeta.tipHtml(0);
+const tip1 = realMeta.tipHtml(1);
+host.onmousemove({ clientX: 58 });
+const realHover = tooltip.innerHTML;
+process.stdout.write(JSON.stringify({
+  nearest,
+  show: afterMove.show,
+  tip: afterMove.tip,
+  guideVis: afterMove.guideVis,
+  guideX: afterMove.guideX,
+  guideY1: afterMove.guideY1,
+  left: afterMove.left,
+  top: afterMove.top,
+  showRemoved: afterLeave.showRemoved,
+  guideHidden: afterLeave.guideHidden,
+  hoverlineRendered: host.innerHTML.includes('class="hoverline"'),
+  hasMeta: !!realMeta && realMeta.W === 1200 && realMeta.xs.length === 2,
+  ttftTip0: tip0.includes('2026-09-30T09') && tip0.includes('1.20s') && tip0.includes('7 次'),
+  ttftTip1: tip1.includes('2026-09-30T10') && tip1.includes('350ms') && tip1.includes('3 次'),
+  realHover: realHover.includes('1.20s') && realHover.includes('7 次') && tooltip.classList.contains('show'),
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "chart-hover-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("chart hover node test failed: %v\n%s", err, out)
+	}
+	const want = `{"nearest":1,"show":true,"tip":true,"guideVis":true,"guideX":"500.0","guideY1":"20",` +
+		`"left":"500px","top":"90px","showRemoved":true,"guideHidden":true,"hoverlineRendered":true,` +
+		`"hasMeta":true,"ttftTip0":true,"ttftTip1":true,"realHover":true}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("chart hover=%s\nwant %s", out, want)
+	}
+}
+
+// TestAppJSChartHoverTooltipClamp 公共 tooltip 定位 clamp（所有折线图共用 chartHoverMove）：
+// 用实测 offsetWidth/offsetHeight 代替写死的 40px 半宽，左右/顶部不越过父容器（pad=8）；
+// offsetWidth=0（VM/无布局）时回退旧 40px 行为。
+func TestAppJSChartHoverTooltipClamp(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; chart hover clamp test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const escStart = src.indexOf('function esc(');
+const escEnd = src.indexOf('function ago(');
+const start = src.indexOf('function parsePointTime(');
+const end = src.indexOf('function fmtTokTip(');
+if ([escStart, escEnd, start, end].some(v => v < 0)) throw new Error('chart hover helpers not found');
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
+}
+const guide = { attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; } };
+const tooltip = { classList: mkClassList(), style: {}, innerHTML: '', className: '', offsetWidth: 0, offsetHeight: 0 };
+let parentWidth = 400;
+const rect = { left: 0, top: 0, width: 400, height: 240 };
+const svg = { getBoundingClientRect: () => rect };
+const parent = {
+  querySelector: sel => sel === '.chart-tooltip' ? tooltip : null,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: parentWidth, height: 300 }),
+};
+const host = {
+  innerHTML: '', textContent: '', parentElement: parent,
+  querySelector: sel => sel === 'svg' ? svg : (sel === '.hoverline' ? guide : null),
+};
+const ctx = { Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON, parseFloat, $: () => host };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(escStart, escEnd) + src.slice(start, end) +
+  '\nthis.chartHoverBind=chartHoverBind;', ctx);
+const meta = {
+  W: 1200, H: 240, xs: [100, 600, 1100], guideY: [20, 200],
+  pointY: i => [30, 120, 200][i],
+  tipHtml: i => '<div class="tt-time">T' + i + '</div>',
+};
+ctx.chartHoverBind(host, meta);
+const probe = clientX => {
+  host.onmousemove({ clientX: clientX });
+  return { left: parseFloat(tooltip.style.left), top: parseFloat(tooltip.style.top) };
+};
+const out = {};
+// offsetWidth=0：回退旧 40px clamp（左缘 40 / 右缘 min(360, left0)）。
+tooltip.offsetWidth = 0; tooltip.offsetHeight = 0; parentWidth = 400;
+out.legacyRight = probe(1100);
+out.legacyLeft = probe(100);
+// 实测 260×90，父容器 400：右缘 clamp 到 400-130-8=262；左缘 clamp 到 130+8=138。
+tooltip.offsetWidth = 260; tooltip.offsetHeight = 90; parentWidth = 400;
+out.rightClamp = probe(1100);
+out.leftClamp = probe(100);
+// 比容器还宽（parent 200 < 260+16）：居中。
+parentWidth = 200;
+out.tooWide = probe(1100);
+console.log(JSON.stringify(out));`
+	f, err := os.CreateTemp(t.TempDir(), "chart-hover-clamp-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("chart hover clamp node test failed: %v\n%s", err, out)
+	}
+	type pt struct {
+		Left float64 `json:"left"`
+		Top  float64 `json:"top"`
+	}
+	var got struct {
+		LegacyRight pt `json:"legacyRight"`
+		LegacyLeft  pt `json:"legacyLeft"`
+		RightClamp  pt `json:"rightClamp"`
+		LeftClamp   pt `json:"leftClamp"`
+		TooWide     pt `json:"tooWide"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("解析 node 输出失败: %v\n%s", err, out)
+	}
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
+	// offsetWidth=0：旧行为不变（右缘 360、左缘 40，顶部不过 40 限制）。
+	if !near(got.LegacyRight.Left, 360) || !near(got.LegacyLeft.Left, 40) || !near(got.LegacyRight.Top, 200) {
+		t.Fatalf("offsetWidth=0 应回退旧 40px 行为: %+v", got)
+	}
+	// 右缘：left = pr.width - ttW/2 - pad = 262，右边缘 ≤ 父宽 - pad。
+	if !near(got.RightClamp.Left, 262) || got.RightClamp.Left+130 > 400-8+1e-6 {
+		t.Fatalf("右缘 clamp 不对: %+v（期望 left=262，右边缘≤392）", got.RightClamp)
+	}
+	// 左缘：left = ttW/2 + pad = 138；低数据点顶部被下压到 ttH+10+pad = 108。
+	if !near(got.LeftClamp.Left, 138) || got.LeftClamp.Left-130 < 8-1e-6 {
+		t.Fatalf("左缘 clamp 不对: %+v（期望 left=138，左边缘≥8）", got.LeftClamp)
+	}
+	if got.LeftClamp.Top < 90+10+8-1e-6 || !near(got.LeftClamp.Top, 108) {
+		t.Fatalf("顶部应下压到 ≥ ttH+10+pad=108: %+v", got.LeftClamp)
+	}
+	// tooltip 比容器（200）还宽：居中 left=100。
+	if !near(got.TooWide.Left, 100) {
+		t.Fatalf("tooltip 比容器宽时应居中 left=100: %+v", got.TooWide)
 	}
 }
 
@@ -3182,7 +3579,7 @@ const a = { requests: 1, errors: 0, prompt_tokens: 1, completion_tokens: 1, tota
 const out = {};
 for (const dim of ['account', 'model', 'realm']) {
   const m = ctx.US_DIMS[dim];
-  const row = ctx.usRow('x', '', a, dim === 'account' ? '<td class=\"num\">cn</td>' : '', m.withPerf, '', dim === 'model' ? '<td class=\"num\">¥1</td>' : '');
+  const row = ctx.usRow('x', '', a, dim === 'account' ? '<td class="num">cn</td><td>体验版</td>' : '', m.withPerf, '', dim === 'model' ? '<td class="num">¥1</td>' : '');
   out[dim] = { head: count(ctx.usDimHead(dim)), row: count(row), span: m.span };
 }
 process.stdout.write(JSON.stringify(out));`
@@ -3199,7 +3596,7 @@ process.stdout.write(JSON.stringify(out));`
 		t.Fatalf("usage dim column test failed: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
-	const want = `{"account":{"head":11,"row":11,"span":11},"model":{"head":9,"row":9,"span":9},"realm":{"head":8,"row":8,"span":8}}`
+	const want = `{"account":{"head":12,"row":12,"span":12},"model":{"head":9,"row":9,"span":9},"realm":{"head":8,"row":8,"span":8}}`
 	if got != want {
 		t.Fatalf("usage dim counts=%s want %s", got, want)
 	}
@@ -3636,5 +4033,237 @@ process.stdout.write(JSON.stringify(out));`
 		if !strings.Contains(got, want) {
 			t.Fatalf("token unit 输出缺少 %q: %s", want, got)
 		}
+	}
+}
+
+// TestAppJSSpeedPlanGroups 吐字速率按套餐分组：组内均值 = ΣV/ΣVN（按样本数加权，
+// 不能对均值再平均）；vn=0 → rate=null（断线，不画成 0 tok/s）；无套餐归 unknown(未分类)。
+func TestAppJSSpeedPlanGroups(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; speed plan group test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const g1 = src.indexOf('const SPEED_PLAN_ORDER');
+const g2 = src.indexOf('/* drawSpeedLines');
+const p1 = src.indexOf('function parsePointTime');
+const p2 = src.indexOf('function fmtTokTimeLabel');
+if ([g1, g2, p1, p2].some(v => v < 0)) throw new Error('speed group helpers not found');
+const ctx = { Date, Number, String, Math, RegExp, isNaN, Array, Object, Set };
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(p1, p2) + src.slice(g1, g2) +
+  '\nconst PLAN_LABELS = { free: "免费版", trial: "体验版", activity: "活动号", standard: "标准版" };' +
+  '\nlet usagePlans = { u1: { plan: "standard" }, u2: { plan: "trial" }, u3: { plan: "trial" } };' +
+  '\nlet usageData = { tps_by_account: [' +
+  '{ uid: "u1", points: [{ t: "2026-12-15T10", scope: "hour", v: 100, vn: 1 }] },' +
+  '{ uid: "u2", points: [{ t: "2026-12-15T10", scope: "hour", v: 200, vn: 1 }, { t: "2026-12-15T11", scope: "hour", v: 0, vn: 0 }] },' +
+  '{ uid: "u3", points: [{ t: "2026-12-15T10", scope: "hour", v: 600, vn: 3 }] },' +
+  '{ uid: "ux", points: [{ t: "2026-12-15T10", scope: "hour", v: 50, vn: 1 }] }' +
+  '] };' +
+  '\nthis.speedPlanGroups = speedPlanGroups;', ctx);
+const g = ctx.speedPlanGroups();
+process.stdout.write(JSON.stringify(g.map(x => ({ plan: x.plan, label: x.label, pts: x.pts.map(p => [p.raw, p.rate, p.vn]) }))));`
+	f, err := os.CreateTemp(t.TempDir(), "speedplan-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("speed plan group node test failed: %v\n%s", err, out)
+	}
+	got := strings.TrimSpace(string(out))
+	const want = `[{"plan":"standard","label":"标准版","pts":[["2026-12-15T10",100,1]]},{"plan":"trial","label":"体验版","pts":[["2026-12-15T10",200,4],["2026-12-15T11",null,0]]},{"plan":"unknown","label":"未分类","pts":[["2026-12-15T10",50,1]]}]`
+	if got != want {
+		t.Fatalf("speed plan groups = %s\n want %s", got, want)
+	}
+}
+
+// 用量页「使用日历」：GitHub contribution 风格渲染 + 悬停/钉住浮层。
+func TestAppJSUsageCalendar(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; usage calendar test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function usCalParse(');
+const end = src.indexOf('/* renderUsageChart 画堆叠柱状图。');
+if (start < 0 || end < 0 || end <= start) throw new Error('usage calendar helpers not found');
+function mkClassList() {
+  const on = {};
+  return {
+    add: k => { on[k] = true; },
+    remove: k => { delete on[k]; },
+    contains: k => !!on[k],
+    toggle: (k, v) => { if (v === undefined) { if (on[k]) delete on[k]; else on[k] = true; } else if (v) on[k] = true; else delete on[k]; },
+  };
+}
+const focusHost = { textContent: '' };
+const noteHost = { textContent: '' };
+const legendHost = { innerHTML: '' };
+const tip = { innerHTML: '', style: {}, classList: mkClassList() };
+const host = {
+  innerHTML: '', clientWidth: 760,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 760, height: 220 }),
+  querySelector: sel => sel === '.us-cal-tip' ? tip : null,
+};
+const nodes = { usCal: host, usCalNote: noteHost, usCalLegend: legendHost, usChart: focusHost };
+const ctx = {
+  Date, Number, String, Math, RegExp, isNaN, Set, Map, Array, Object, Infinity, JSON,
+  document: { getElementById: id => nodes[id] || null },
+  $: id => nodes[id] || null,
+  esc: s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+  fmtNum: v => {
+    const n = Number(v) || 0;
+    const parts = String(Math.abs(n)).split('.');
+    let s = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    if (parts[1]) s += '.' + parts[1];
+    return (n < 0 ? '-' : '') + s;
+  },
+  fmtTok: n => {
+    n = Number(n || 0);
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+    return String(n);
+  },
+  measureWidth: () => 760,
+};
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(start, end) +
+  '\nthis.renderUsageCalendar=renderUsageCalendar; this.usCalTipHtml=usCalTipHtml;', ctx);
+
+const data = {
+  from: '2024-01-23', to: '2024-02-03', since: 'h:2023-12-01T10', generated: '2026-12-27T18:00:00+08:00',
+  days: [
+    { day: '2024-01-25', requests: 1234, errors: 3, prompt_tokens: 800000, completion_tokens: 200000, total_tokens: 1000000, cache_hit_tokens: 900000, cache_miss_tokens: 100000, credits: 123.456 },
+    { day: '2024-01-26', requests: 50, errors: 0, prompt_tokens: 400000, completion_tokens: 100000, total_tokens: 500000, cache_hit_tokens: 300000, cache_miss_tokens: 200000, credits: 12.5 },
+    { day: '2024-01-27', requests: 7, errors: 0, prompt_tokens: 80000, completion_tokens: 20000, total_tokens: 100000, cache_hit_tokens: 0, cache_miss_tokens: 0, credits: 0 },
+    { day: '2024-01-28', requests: 3, errors: 1, prompt_tokens: 8000, completion_tokens: 2000, total_tokens: 10000, cache_hit_tokens: 9000, cache_miss_tokens: 1000, credits: 1.25 },
+    { day: '2024-01-29', requests: 2, errors: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0, credits: 0 },
+    { day: '2024-01-31', requests: 0, errors: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cache_hit_tokens: 0, cache_miss_tokens: 0, credits: 0 },
+  ],
+};
+const tip25 = ctx.usCalTipHtml('2024-01-25', data.days[0]);
+const tip27 = ctx.usCalTipHtml('2024-01-27', data.days[2]);
+const tipNo = ctx.usCalTipHtml('2024-01-23', undefined);
+const tipZeroReq = ctx.usCalTipHtml('2024-01-31', data.days[5]);
+const tipOk = tip25.includes('01-25 周四') && tip25.includes('请求 1,234（失败 3）') &&
+  tip25.includes('总 tokens 1.00M') && tip25.includes('输入 800.0k / 输出 200.0k') &&
+  tip25.includes('缓存命中 90%') && tip25.includes('积分 123.46');
+const tipOk2 = tip27.includes('缓存命中 —') && tipNo.includes('无用量') && tipZeroReq.includes('无用量');
+
+ctx.renderUsageCalendar(data);
+const html = host.innerHTML;
+const legendHtml = legendHost.innerHTML;
+const cells = [...html.matchAll(/<button type="button" class="([^"]*)" data-uscal-day="([^"]+)" data-level="(\d)" aria-label="([^"]*)"/g)]
+  .map(m => ({ cls: m[1], day: m[2], level: Number(m[3]), aria: m[4] }));
+const byDay = {};
+cells.forEach(c => { byDay[c.day] = c; });
+const beforeEmpty = {
+  weeks: html.includes('data-weeks="2"') &&
+    html.includes('grid-template-columns:22px repeat(2,12px)') &&
+    html.includes('grid-template-rows:14px repeat(7,12px)') &&
+    html.includes('width:max-content') &&
+    !html.includes('minmax(0,1fr)') && !html.includes('width:100%'),
+  cells: cells.length,
+  pads: (html.match(/class="us-cal-pad"/g) || []).length,
+  months: html.includes('>1月<') && html.includes('>2月<'),
+  dows: html.includes('>一<') && html.includes('>三<') && html.includes('>五<'),
+  levels: byDay['2024-01-25'] && byDay['2024-01-25'].level === 4 &&
+    byDay['2024-01-26'] && byDay['2024-01-26'].level === 3 &&
+    byDay['2024-01-27'] && byDay['2024-01-27'].level === 2 &&
+    byDay['2024-01-28'] && byDay['2024-01-28'].level === 1 &&
+    byDay['2024-01-29'] && byDay['2024-01-29'].level === 1 &&
+    byDay['2024-01-31'] && byDay['2024-01-31'].level === 0 &&
+    byDay['2024-01-31'].cls.includes('is-empty') &&
+    byDay['2024-01-23'] && byDay['2024-01-23'].level === 0 &&
+    byDay['2024-01-23'].cls.includes('is-empty'),
+  ariaAll: cells.length > 0 && cells.every(c => c.aria.length > 0),
+  ariaDetail: !!(byDay['2024-01-25'] && byDay['2024-01-25'].aria.includes('请求 1,234') &&
+    byDay['2024-01-25'].aria.includes('总 tokens 1.00M') &&
+    byDay['2024-01-23'].aria.includes('无用量')),
+  noNativeTitle: !/\btitle=/.test(html),
+  legend: legendHtml.includes('少') && legendHtml.includes('多') &&
+    (legendHtml.match(/class="us-cal-sw"/g) || []).length === 5 &&
+    legendHtml.includes('每格=一天') && legendHtml.includes('颜色=当日总 tokens（分档）') &&
+    legendHtml.includes('空白=无用量'),
+  note: noteHost.textContent.includes('近 ~2 周') && noteHost.textContent.includes('记录自 2023-12-01') &&
+    noteHost.textContent.includes('每格一天，色深=当日总 tokens'),
+};
+function fakeCell(day) {
+  return {
+    classList: mkClassList(),
+    getAttribute: k => k === 'data-uscal-day' ? day : null,
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 12, height: 12 }),
+  };
+}
+const fc25 = fakeCell('2024-01-25');
+host.onmousemove({ target: fc25 });
+const hoverOk = tip.classList.contains('show') &&
+  tip.innerHTML.includes('01-25 周四') && tip.innerHTML.includes('请求 1,234') &&
+  tip.innerHTML.includes('总 tokens 1.00M') && tip.innerHTML.includes('缓存命中 90%') &&
+  tip.innerHTML.includes('积分 123.46') && fc25.classList.contains('is-hover') &&
+  tip.style.left === '106px' && tip.style.top === '50px';
+host.onmouseleave();
+const leaveHiddenOk = !tip.classList.contains('show') && !fc25.classList.contains('is-hover');
+host.onclick({ target: fc25 });
+const pinOk = fc25.classList.contains('is-pinned') && tip.classList.contains('show') &&
+  tip.innerHTML.includes('01-25 周四');
+host.onmouseleave();
+const pinnedLeaveOk = tip.classList.contains('show') && tip.innerHTML.includes('总 tokens 1.00M') &&
+  fc25.classList.contains('is-pinned');
+host.onclick({ target: fc25 });
+const unpinOk = !fc25.classList.contains('is-pinned') && !tip.classList.contains('show');
+host.onclick({ target: fc25 });
+host.onclick({ target: { getAttribute: () => null } });
+const blankUnpinOk = !fc25.classList.contains('is-pinned') && !tip.classList.contains('show');
+
+ctx.renderUsageCalendar({ days: [], from: '2024-01-23', to: '2024-02-03' });
+const emptyState = host.innerHTML.includes('us-empty');
+ctx.renderUsageCalendar({ error: 'boom' });
+const errorState = host.innerHTML.includes('us-empty') && host.innerHTML.includes('读取失败：boom') &&
+  noteHost.textContent === '—' && legendHost.innerHTML === '';
+process.stdout.write(JSON.stringify({
+  tipOk, tipOk2,
+  weeks: beforeEmpty.weeks,
+  cells: beforeEmpty.cells,
+  pads: beforeEmpty.pads,
+  months: beforeEmpty.months,
+  dows: beforeEmpty.dows,
+  levels: beforeEmpty.levels,
+  ariaAll: beforeEmpty.ariaAll,
+  ariaDetail: beforeEmpty.ariaDetail,
+  noNativeTitle: beforeEmpty.noNativeTitle,
+  legend: beforeEmpty.legend,
+  note: beforeEmpty.note,
+  hoverOk, leaveHiddenOk, pinOk, pinnedLeaveOk, unpinOk, blankUnpinOk,
+  emptyState, errorState,
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "usage-calendar-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("usage calendar node test failed: %v\n%s", err, out)
+	}
+	const want = `{"tipOk":true,"tipOk2":true,"weeks":true,"cells":12,"pads":2,"months":true,"dows":true,` +
+		`"levels":true,"ariaAll":true,"ariaDetail":true,"noNativeTitle":true,"legend":true,` +
+		`"note":true,"hoverOk":true,"leaveHiddenOk":true,"pinOk":true,"pinnedLeaveOk":true,` +
+		`"unpinOk":true,"blankUnpinOk":true,"emptyState":true,"errorState":true}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("usage calendar=%s\nwant %s", out, want)
 	}
 }

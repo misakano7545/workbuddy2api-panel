@@ -41,6 +41,13 @@ let usageData = null;
 // usDsRefIdx「100 积分 ≈ 官网价」卡片当前选中的 DeepSeek 参考模型下标
 // （列表由 /panel/api/usage 的 deepseek_ref.models 给；默认第 0 个 = V4 Flash）。
 let usDsRefIdx = 0;
+// usDsRefDays「官网价折算 时序」当前范围（天）：30 = 近 30 天 / 365 = 近一年。
+// usDsRefCredits「官网价折算 时序」展示额度（积分）：100 / 4000（同一份 per_100_cny ×40）。
+// 两者与窗口选择（usRange）、参考模型选择（usDsRefIdx）互相独立。
+let usDsRefDays = 30;
+let usDsRefCredits = 100;
+// usGran 用量页时序图/时段表聚合粒度：'hour'（默认）| 'day'；偏好存 localStorage。
+let usGran = prefGet('usGran') === 'day' ? 'day' : 'hour';
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 
 const $ = id => document.getElementById(id);
@@ -2056,7 +2063,9 @@ function mdCostCell(id) {
   const m = typeof mdUsageCost === 'undefined' ? null : mdUsageCost;
   const r = m && (m[id] || m[String(id).replace(/^(cn|global):/, '')]);
   if (!r || !r.has_price) return '<td class="num">—</td>';
+  const paid = r.paid_cny != null ? Number(r.paid_cny) : Number(r.cny || 0);
   const tip = '近 24h 按 DeepSeek 官网价折算：¥' + Number(r.cny || 0).toFixed(2) +
+    (Math.abs(Number(r.cny || 0) - paid) > 0.005 ? '（计费等效 ¥' + paid.toFixed(2) + '，已剔除免费/限免）' : '') +
     (Number(r.per_100_cny) > 0 ? ' · 100 积分 ≈ ¥' + Number(r.per_100_cny).toFixed(2) : '');
   return '<td class="num" title="' + esc(tip) + '">¥' + Number(r.cny || 0).toFixed(2) + '</td>';
 }
@@ -4407,7 +4416,7 @@ function usRow(name, sub, a, mid, withPerf, nameHtml, tail) {
    账号 / 模型 / 域三张表此前各自占一个 box，页面纵向拉得很长且表头结构几乎一样。
    现在合成一个 box：表头由维度定义生成，行渲染复用 usRow，切换零请求。 */
 const US_DIMS = {
-  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 11 },
+  account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 12 },
   model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 9 },
   realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
 };
@@ -4427,7 +4436,7 @@ function usSortRows(rows, sort) {
 function usDimHead(dim) {
   const m = US_DIMS[dim] || US_DIMS.account;
   return '<tr><th class="mark" aria-hidden="true"></th><th>' + esc(m.title) + '</th>' +
-    (m.withRealm ? '<th>域</th>' : '') +
+    (m.withRealm ? '<th>域</th><th>套餐</th>' : '') +
     '<th class="num">请求</th><th class="num">失败</th>' +
     '<th class="num">Prompt</th><th class="num">缓存命中率</th><th class="num">Completion</th><th class="num">合计</th>' +
     (m.withPerf ? '<th class="num">均延迟</th><th class="num">均速率</th>' : '') +
@@ -4447,6 +4456,13 @@ function usTabsHtml(dims, active, counts) {
 
 const US_DIM_TABS = [['account', '按账号'], ['model', '按模型'], ['realm', '按域']];
 
+// 套餐标签（后端 pool.ClassifyPlan 的 PlanKind）：用量明细的套餐列与积分构成页共用。
+// unknown 不在表里 → 单元格显示「—」，无法判定就不猜。
+const PLAN_LABELS = { free: '免费版', trial: '体验版', activity: '活动号', standard: '标准版' };
+// usagePlans: uid → {plan, evidence}，由 warmUsagePlans（见 loadUsage）从
+// /panel/api/packages 的结果填充；用量明细「按账号」的套餐列从这里 join。
+let usagePlans = {}, usagePlansAt = 0, usagePlansBusy = false;
+
 function renderUsageDim() {
   const d = usageData || {};
   const m = US_DIMS[usDim] || US_DIMS.account;
@@ -4465,10 +4481,19 @@ function renderUsageDim() {
     const key = isAcct ? String(x.key || '').slice(0, 8) : x.key;
     // 账号行：主文本「备注 / 昵称 / uid8」三档回落，另挂 uid8 虚体保证能定位；
     // 副行只在有备注时放昵称——没备注时主文本已经是昵称，副行再写一遍是重复。
+    // 套餐列：从 /panel/api/packages 的分类结果 join（warmUsagePlans 后台填充）。
+    // 还没拿到或无法判定 → 显示「—」，不猜。
+    let planCell = '';
+    if (isAcct) {
+      const p = usagePlans[x.key];
+      const lab = p && PLAN_LABELS[p.plan] ? PLAN_LABELS[p.plan] : '';
+      planCell = '<td' + (p && p.evidence ? ' title="' + esc(p.evidence) + '"' : '') + '>' +
+        (lab ? esc(lab) : '—') + '</td>';
+    }
     return usRow(key,
       isAcct ? (remarkOf(x.key) ? (x.extra || '') : '') : '',
       x,
-      isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
+      isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' + planCell : '',
       m.withPerf,
       isAcct ? remarkNameWithUID(x.key, esc(key)) : '',
       usDim === 'model' ? usModelCostCell(dsRefRows[x.key]) : '');
@@ -4481,9 +4506,22 @@ function renderUsageDim() {
 function usModelCostCell(r) {
   if (!r) return '<td class="num">—</td>';
   if (!r.has_price) return '<td class="num" title="该模型不在 DeepSeek 官价表内，不折算">—</td>';
+  const paid = r.paid_cny != null ? Number(r.paid_cny) : Number(r.cny || 0);
   const tip = 'DeepSeek 官网价折算：本窗口等效 ¥' + Number(r.cny || 0).toFixed(2) +
+    (Math.abs(Number(r.cny || 0) - paid) > 0.005 ? '（计费等效 ¥' + paid.toFixed(2) + '，已剔除免费/限免）' : '') +
     (Number(r.per_100_cny) > 0 ? ' · 100 积分 ≈ ¥' + Number(r.per_100_cny).toFixed(2) : '');
   return '<td class="num" title="' + esc(tip) + '">¥' + Number(r.cny || 0).toFixed(2) + '</td>';
+}
+
+/* 积分效用字段（免费/限免 credit=0 剔除）：优先读后端 paid_*；旧后端缺字段时回退原字段。 */
+function usPaidCreditSamples(row) {
+  return row && row.paid_credit_samples != null ? Number(row.paid_credit_samples) : Number((row && row.credit_samples) || 0);
+}
+function usPaidCreditTok(row) {
+  return row && row.paid_credit_tokens != null ? Number(row.paid_credit_tokens) : Number((row && row.credit_tokens) || 0);
+}
+function usPaidCreditRatio(row) {
+  return row && row.paid_credits_per_1m_tokens != null ? row.paid_credits_per_1m_tokens : ((row && row.credits_per_1m_tokens) || 0);
 }
 
 /* 积分扣除：按账号 / 按模型两个维度共用一张表（同上，两个 box 合成一个）。 */
@@ -4491,7 +4529,7 @@ function usCreditHead(dim) {
   return dim === 'model'
     ? '<tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th>' +
       '<th class="num">请求</th><th class="num">扣除积分</th>' +
-      '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>'
+      '<th class="num">计费样本 Token</th><th class="num">计费积分 / 1M Token</th><th class="num">缓存命中率</th></tr>'
     : '<tr><th class="mark" aria-hidden="true"></th><th>账号</th>' +
       '<th class="num">请求</th><th class="num">扣除积分</th>' +
       '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>';
@@ -4510,8 +4548,8 @@ function renderCreditDim() {
         '<td>' + esc(fmtModelRate(row.rate)) + '</td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
-        '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
-        '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
+        '<td class="num">' + fmtTok(usPaidCreditTok(row)) + '</td>' +
+        '<td class="num">' + fmtCreditRatio(usPaidCreditRatio(row), usPaidCreditSamples(row), usPaidCreditTok(row)) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
       '</tr>'
     ).join('') || '<tr><td colspan="8" class="empty">' + empty + '</td></tr>';
@@ -4525,8 +4563,8 @@ function renderCreditDim() {
         '<td>' + remarkName(uid, esc(account)) + '<div class="note">' + esc(row.realm || '') + ' · ' + esc(uid.slice(0, 8)) + '</div></td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
-        '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
-        '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
+        '<td class="num">' + fmtTok(usPaidCreditTok(row)) + '</td>' +
+        '<td class="num">' + fmtCreditRatio(usPaidCreditRatio(row), usPaidCreditSamples(row), usPaidCreditTok(row)) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
         '</tr>';
     }).join('') || '<tr><td colspan="7" class="empty">' + empty + '</td></tr>';
@@ -4599,15 +4637,25 @@ function renderUsage(d) {
   const drefCur = drefMs[usDsRefIdx] || null;
   const drefVal = drefCur && Number(drefCur.per_100_cny) > 0
     ? '¥' + Number(drefCur.per_100_cny).toFixed(2) : '—';
+  // 积分效用已剔除免费/限免（credit=0）：per_100_cny/paid_cny/paid_tokens 来自计费请求。
+  const paidCnyCur = drefCur
+    ? (drefCur.paid_cny != null ? Number(drefCur.paid_cny) : Number(drefCur.cny || 0)) : 0;
+  const allCnyCur = drefCur ? Number(drefCur.cny || 0) : 0;
   const drefSub = drefCur
-    ? ('DeepSeek ' + drefCur.label + ' 官价 · 本窗口等效 ¥' + Number(drefCur.cny || 0).toFixed(2) +
+    ? ('DeepSeek ' + drefCur.label + ' 官价 · 计费等效 ¥' + paidCnyCur.toFixed(2) +
+       (allCnyCur > paidCnyCur + 0.005 ? '（已剔除免费/限免）' : '') +
        (drefMs.length > 1 ? ' · 点击切模型' : ''))
     : '本窗口无积分 / token 数据';
-  // 1 亿 Token 折算：积分按窗口实测均值（credits / tokens，无积分样本时 —），
-  // 官网价按当前选中参考模型的窗口等效费用 / tokens（同一 token 构成口径）。
-  const per100M = (v) => total > 0 ? v * 1e8 / total : null;
-  const cr100M = (total > 0 && creditSamples > 0) ? per100M(Number(t.credits || 0)) : null;
-  const cny100M = (total > 0 && drefCur && Number(drefCur.cny || 0) > 0) ? per100M(Number(drefCur.cny)) : null;
+  // 1 亿 Token 折算：用计费请求（credit>0）的 token/积分/官网价（免费已剔除）；
+  // 旧后端没有 paid_* 字段时回退原全量口径。
+  const paidCreditSamples = t.paid_credit_samples != null ? Number(t.paid_credit_samples) : creditSamples;
+  const paidCreditTokens = t.paid_credit_tokens != null ? Number(t.paid_credit_tokens) : Number(t.credit_tokens || 0);
+  const paidRatio = t.paid_credits_per_1m_tokens != null ? t.paid_credits_per_1m_tokens : t.credits_per_1m_tokens;
+  const paidTokensAll = dref.paid_tokens != null ? Number(dref.paid_tokens) : null;
+  const payTok = paidTokensAll != null ? paidTokensAll : total;
+  const per100M = (v) => payTok > 0 ? v * 1e8 / payTok : null;
+  const cr100M = (payTok > 0 && paidCreditSamples > 0) ? per100M(Number(t.credits || 0)) : null;
+  const cny100M = (payTok > 0 && paidCnyCur > 0) ? per100M(paidCnyCur) : null;
   const per100MVal = (cr100M == null && cny100M == null) ? '—'
     : (cr100M != null ? trimFixed(cr100M.toFixed(1)) + ' 积分' : '—') + ' ≈ ' +
       (cny100M != null ? '¥' + cny100M.toFixed(2) : '—');
@@ -4622,15 +4670,15 @@ function renderUsage(d) {
     ? ' ' + unitTxt(unitHit) + '/' + unitTxt(unitMiss) + '/' + unitTxt(unitOut) + ' 元/1M（峰×2）'
     : '';
   const per100MSub = (cr100M != null || cny100M != null)
-    ? '按本窗口 token 构成' + (drefCur ? ' · DeepSeek ' + drefCur.label + ' 官价' + unitText : '')
-    : '本窗口无 token 数据';
+    ? '按计费请求 token（已剔除免费/限免）' + (drefCur ? ' · DeepSeek ' + drefCur.label + ' 官价' + unitText : '')
+    : '本窗口无计费 token 数据';
   // 积分扣除的卡片与说明（5 张原有 + 官网价参考 + 1 亿 Token 折算）。
   $('usCreditStats').innerHTML =
     usKpi(fmtCredit(t.credits), '扣除积分', 'c-accent', ' 按上游 usage.credit 累计') +
-    usKpi(fmtTok(t.credit_tokens), '匹配 Token', 'c-mute', '与积分同时观测到的 Token') +
-    usKpi(fmtCreditRatio(t.credits_per_1m_tokens, t.credit_samples, t.credit_tokens),
-      '平均积分 / 1M Token', 'c-ok', '越低越划算') +
-    usKpi(String(t.credit_samples || 0), '有效积分样本', 'c-mute', '缺字段的历史不参与折算') +
+    usKpi(fmtTok(paidCreditTokens), '计费 Token', 'c-mute', '仅 credit>0 的请求（已剔除免费/限免）') +
+    usKpi(fmtCreditRatio(paidRatio, paidCreditSamples, paidCreditTokens),
+      '平均积分 / 1M Token', 'c-ok', '按计费样本（已剔除免费/限免）') +
+    usKpi(String(paidCreditSamples), '计费积分样本', 'c-mute', '免费/限免（credit=0）已剔除') +
     usKpi(cacheRateText(t.cache_hit_tokens, t.cache_miss_tokens), '缓存命中率', 'c-mute',
       '上游前缀缓存命中 / (命中+未命中)；低命中意味着费用数倍放大') +
     usKpi(drefVal, '100 积分 ≈ 官网价', 'c-ok', drefSub, '', 'dsRef',
@@ -4643,12 +4691,16 @@ function renderUsage(d) {
     '</div>';
   $('usCreditNote').textContent =
     (usageData.credit_by_account || []).length + ' 个账号 · ' +
-    (usageData.credit_by_model || []).length + ' 个模型倍率分组 · 仅统计与积分同时观测到的 Token';
+    (usageData.credit_by_model || []).length + ' 个模型倍率分组 · 积分效用已剔除免费/限免（credit=0）';
 
   renderUsageDim();
   renderCreditDim();
   renderUsageChart(usageData.series || []);
   renderUsageSpeedChart(usageData.series || []);
+  renderUsageTtftChart(usageData.series || []);
+  // 官网价折算时序（固定按天，不随窗口）：按 usDsRefDays 取近 30 天 / 近一年数据源，
+  // 旧后端缺 daily/year 字段时退回窗口口径 deepseek_ref_series。
+  renderUsageDeepSeekRefChart(usDsRefRangeSeries(usageData, usDsRefDays), drefCur, usDsRefDays);
   renderUsageHours(usageData.series || []);
 }
 
@@ -4669,6 +4721,286 @@ if ($('usSort')) $('usSort').onchange = () => {
   usSort = $('usSort').value;
   renderUsageDim();
 };
+// 「官网价折算 时序」范围切换：近 30 天 / 近一年（均按天，与窗口、模型选择独立）。
+if ($('usDsRefRange')) $('usDsRefRange').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-days]');
+  if (!b) return;
+  usDsRefApplyRange(Number(b.dataset.days));
+});
+// 「官网价折算 时序」展示额度切换：100 积分 / 4000 积分（同一份数据 ×40 展示，与范围/模型独立）。
+if ($('usDsRefUnit')) $('usDsRefUnit').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-credits]');
+  if (!b) return;
+  usDsRefApplyCredits(Number(b.dataset.credits));
+});
+
+/* ── 用量页「使用日历」（GitHub contribution 风格）──────────────────
+   固定看近 98 天（~14 周）每天的用量：每格=一天，颜色=当日总 tokens（5 档绿阶），
+   空白/无数据=淡虚线槽。悬停/点击出当天明细浮层（与 /api/usage_calendar 配套）。 */
+
+function usCalParse(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day == null ? '' : day));
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+function usCalFmt(ts) {
+  const d = new Date(ts);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' +
+    String(d.getUTCDate()).padStart(2, '0');
+}
+/* usCalDow 周一=0 … 周日=6。 */
+function usCalDow(ts) { return (new Date(ts).getUTCDay() + 6) % 7; }
+function usCalDayLabel(day) {
+  const ts = usCalParse(day);
+  if (ts === null) return String(day == null ? '' : day);
+  const dow = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(ts).getUTCDay()];
+  return usCalFmt(ts).slice(5) + ' ' + dow;
+}
+function usCalIsData(e) {
+  return !!e && ((Number(e.requests) || 0) > 0 || (Number(e.total_tokens) || 0) > 0);
+}
+/* usCalLevel 5 档里的数据档：0 = 无数据（调用方单独标）；有数据按 sqrt(v/max) 分 1~4。 */
+function usCalLevel(v, max) {
+  v = Number(v) || 0;
+  max = Number(max) || 0;
+  if (!(max > 0)) return 1;
+  const ratio = Math.sqrt(Math.max(0, v) / max);
+  if (ratio > 0.75) return 4;
+  if (ratio > 0.5) return 3;
+  if (ratio > 0.25) return 2;
+  return 1;
+}
+function usCalCellLabel(day, e) {
+  if (!usCalIsData(e)) return day + ' 无用量';
+  return day + ' 请求 ' + fmtNum(Number(e.requests) || 0) +
+    ' · 总 tokens ' + fmtTok(Number(e.total_tokens) || 0);
+}
+/* usCalTipHtml 当天用量明细浮层（纯函数，便于单测）。 */
+function usCalTipHtml(day, e) {
+  const head = '<div class="tt-time">' + esc(usCalDayLabel(day)) + '</div>';
+  if (!usCalIsData(e)) return head + '<div class="us-cal-tip-row">无用量</div>';
+  const req = Number(e.requests) || 0;
+  const err = Number(e.errors) || 0;
+  const hit = Number(e.cache_hit_tokens) || 0;
+  const miss = Number(e.cache_miss_tokens) || 0;
+  const den = hit + miss;
+  const hitTxt = den > 0 ? (hit / den * 100).toFixed(1).replace(/\.0$/, '') + '%' : '—';
+  const cr = Math.round((Number(e.credits) || 0) * 100) / 100;
+  return head +
+    '<div class="us-cal-tip-row">请求 ' + esc(fmtNum(req) + '（失败 ' + fmtNum(err) + '）') + '</div>' +
+    '<div class="us-cal-tip-row">总 tokens ' + esc(fmtTok(Number(e.total_tokens) || 0)) + '</div>' +
+    '<div class="us-cal-tip-row">输入 ' + esc(fmtTok(Number(e.prompt_tokens) || 0)) + ' / 输出 ' +
+      esc(fmtTok(Number(e.completion_tokens) || 0)) + '</div>' +
+    '<div class="us-cal-tip-row">缓存命中 ' + esc(hitTxt) + '</div>' +
+    '<div class="us-cal-tip-row">积分 ' + esc(fmtNum(cr)) + '</div>';
+}
+
+function usCalTarget(el, host) {
+  while (el && el !== host) {
+    if (el.getAttribute && el.getAttribute('data-uscal-day')) return el;
+    el = el.parentNode;
+  }
+  return null;
+}
+
+/* renderUsageCalendar 画使用日历网格（GitHub contribution 紧凑小格）。
+   - 行=周一..周日（左侧一/三/五），列=周（周一为列首），顶部按月标 N月；
+   - 范围 = 响应 from..to，首尾补隐形 .us-cal-pad 对齐整周；
+   - 固定 12px×12px 小格、gap 3px、月份标签行高 14px；不按容器宽度拉伸/铺满，
+     容器 width:max-content，窄屏继续由 .us-cal-scroll 横向滚动；
+   - 颜色档位 data-level 0..4：0=无数据空槽，1..4=当日总 tokens 的 sqrt 归一档；
+   - 悬停/点击出 .chart-tooltip.us-cal-tip，点击钉住（host._usCalPin 跨重渲染保留）。 */
+function renderUsageCalendar(data) {
+  const host = $('usCal');
+  if (!host) return;
+  const note = $('usCalNote');
+  const lg = $('usCalLegend');
+  function fail(msg) {
+    host.innerHTML = '<div class="us-empty">' + msg + '</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    host._usCalPin = null;
+    host.onmousemove = null;
+    host.onmouseleave = null;
+    host.onclick = null;
+  }
+  if (!data || data.error) {
+    fail('读取失败：' + esc((data && data.error) || '未知错误'));
+    return;
+  }
+  const days = Array.isArray(data.days) ? data.days : [];
+  const fromDay = data.from || '';
+  const toDay = data.to || '';
+  if (!days.length || !fromDay || !toDay) {
+    fail('暂无用量日历数据');
+    return;
+  }
+  const fromTs = usCalParse(fromDay);
+  const toTs = usCalParse(toDay);
+  if (fromTs === null || toTs === null || toTs < fromTs) {
+    fail('暂无用量日历数据');
+    return;
+  }
+  const DAY = 86400000;
+  const startTs = fromTs - usCalDow(fromTs) * DAY;
+  const endTs = toTs + (6 - usCalDow(toTs)) * DAY;
+  const totalDays = Math.round((endTs - startTs) / DAY) + 1;
+  const nWeeks = totalDays / 7;
+  const byDay = {};
+  let maxTok = 0;
+  days.forEach(d => {
+    if (!d || !d.day) return;
+    byDay[d.day] = d;
+    if (usCalIsData(d)) {
+      const v = Number(d.total_tokens) || 0;
+      if (v > maxTok) maxTok = v;
+    }
+  });
+
+  // 月份标签：进入新月份的第一周列顶标「N月」。
+  const monthLabels = {};
+  let lastMonth = '';
+  for (let ts = startTs; ts <= endTs; ts += DAY) {
+    if (ts < fromTs || ts > toTs) continue;
+    const m = new Date(ts).getUTCMonth() + 1;
+    if (m !== lastMonth) {
+      const wk = Math.floor((ts - startTs) / DAY / 7);
+      if (!monthLabels[wk]) monthLabels[wk] = m + '月';
+      lastMonth = m;
+    }
+  }
+
+  // GitHub contribution 风格：固定 12px 小格 + 3px gap + max-content 宽度；不再按
+  // 容器宽度拉伸铺满（之前 1fr / 36px 行高又高又大），窄屏交给 .us-cal-scroll 横滑。
+  const LABEL_W = 22, GAP = 3, CELL = 12;
+  let out = '<div class="us-cal-scroll"><div class="us-cal" role="grid" aria-rowcount="7" aria-colcount="' +
+    nWeeks + '" data-weeks="' + nWeeks + '" style="grid-template-columns:' + LABEL_W +
+    'px repeat(' + nWeeks + ',' + CELL + 'px);grid-template-rows:14px repeat(7,' + CELL +
+    'px);gap:' + GAP + 'px;width:max-content">';
+  Object.keys(monthLabels).forEach(wk => {
+    out += '<div class="us-cal-month" style="grid-row:1;grid-column:' + (Number(wk) + 2) + '">' +
+      esc(monthLabels[wk]) + '</div>';
+  });
+  [['一', 0], ['三', 2], ['五', 4]].forEach(it => {
+    out += '<div class="us-cal-dow" aria-hidden="true" style="grid-row:' + (it[1] + 2) +
+      ';grid-column:1">' + it[0] + '</div>';
+  });
+  for (let idx = 0; idx < totalDays; idx++) {
+    const ts = startTs + idx * DAY;
+    const rowGrid = (idx % 7) + 2;
+    const colGrid = Math.floor(idx / 7) + 2;
+    if (ts < fromTs || ts > toTs) {
+      out += '<div class="us-cal-pad" aria-hidden="true" style="grid-row:' + rowGrid +
+        ';grid-column:' + colGrid + '"></div>';
+      continue;
+    }
+    const day = usCalFmt(ts);
+    const e = byDay[day];
+    const has = usCalIsData(e);
+    const level = has ? usCalLevel(Number(e.total_tokens) || 0, maxTok) : 0;
+    out += '<button type="button" class="us-cal-cell' + (has ? '' : ' is-empty') +
+      '" data-uscal-day="' + esc(day) + '" data-level="' + level + '" aria-label="' +
+      esc(usCalCellLabel(day, has ? e : null)) +
+      '" style="grid-row:' + rowGrid + ';grid-column:' + colGrid + '"></button>';
+  }
+  out += '</div></div><div class="chart-tooltip us-cal-tip" role="tooltip"></div>';
+  host.innerHTML = out;
+
+  const nDaysSpan = Math.round((toTs - fromTs) / DAY) + 1;
+  const nWeeksSpan = Math.max(1, Math.round(nDaysSpan / 7));
+  if (note) {
+    const sinceTxt = data.since ? String(data.since).replace(/^[hd]:/, '').slice(0, 10) : '—';
+    // GitHub contribution 风格：一年档（>=360 天）直接标「近一年」；短数据保留周数口径。
+    const spanTxt = nDaysSpan >= 360 ? '近一年' : ('近 ~' + nWeeksSpan + ' 周');
+    note.textContent = spanTxt + '（记录自 ' + sinceTxt +
+      '）· 每格一天，色深=当日总 tokens';
+  }
+  if (lg) {
+    let sw = '';
+    for (let l = 0; l <= 4; l++) sw += '<i class="us-cal-sw" data-level="' + l + '" aria-hidden="true"></i>';
+    lg.innerHTML = '<span class="lg-key">少</span><span class="us-cal-swset">' + sw +
+      '</span><span class="lg-key">多</span>' +
+      '<span class="lg-sep"></span><span class="lg-key">每格=一天 · 颜色=当日总 tokens（分档）· 空白=无用量</span>';
+  }
+
+  const tip = host.querySelector ? host.querySelector('.us-cal-tip') : null;
+  function findCell(day) {
+    if (!host.querySelector || !day) return null;
+    try { return host.querySelector('.us-cal-cell[data-uscal-day="' + day + '"]'); }
+    catch (e) { return null; }
+  }
+  let pinnedEl = host._usCalPin ? findCell(host._usCalPin) : null;
+  if (host._usCalPin && !pinnedEl) host._usCalPin = null;
+  let hoverEl = null;
+  function setHover(cellEl) {
+    if (hoverEl && hoverEl.classList) hoverEl.classList.remove('is-hover');
+    hoverEl = cellEl || null;
+    if (hoverEl && hoverEl.classList) hoverEl.classList.add('is-hover');
+  }
+  function showTip(day, cellEl) {
+    if (!tip) return;
+    tip.innerHTML = usCalTipHtml(day, byDay[day]);
+    if (tip.classList) tip.classList.add('show');
+    if (tip.style && host.getBoundingClientRect && cellEl && cellEl.getBoundingClientRect) {
+      const hr = host.getBoundingClientRect();
+      const cr = cellEl.getBoundingClientRect();
+      let left = cr.left - hr.left + cr.width / 2;
+      const w = hr.width || 0;
+      if (w > 0) {
+        const clampPad = Math.min(90, w / 2);
+        left = Math.max(clampPad, Math.min(w - clampPad, left));
+      }
+      tip.style.left = left + 'px';
+      tip.style.top = (cr.top - hr.top) + 'px';
+    }
+  }
+  function hideTip() { if (tip && tip.classList) tip.classList.remove('show'); }
+  function syncPinClass(cellEl) {
+    if (pinnedEl && pinnedEl !== cellEl && pinnedEl.classList) pinnedEl.classList.remove('is-pinned');
+    pinnedEl = cellEl || null;
+    if (pinnedEl && pinnedEl.classList) pinnedEl.classList.add('is-pinned');
+  }
+  if (pinnedEl) {
+    syncPinClass(pinnedEl);
+    showTip(host._usCalPin, pinnedEl);
+  }
+  // 属性赋值（非 addEventListener）：innerHTML 重渲染后天然去重。
+  host.onmousemove = function (ev) {
+    const cellEl = usCalTarget(ev && ev.target, host);
+    if (!cellEl) {
+      setHover(null);
+      if (host._usCalPin && pinnedEl) showTip(host._usCalPin, pinnedEl); else hideTip();
+      return;
+    }
+    setHover(cellEl);
+    showTip(cellEl.getAttribute('data-uscal-day'), cellEl);
+  };
+  host.onmouseleave = function () {
+    setHover(null);
+    if (host._usCalPin && pinnedEl) showTip(host._usCalPin, pinnedEl); else hideTip();
+  };
+  host.onclick = function (ev) {
+    const cellEl = usCalTarget(ev && ev.target, host);
+    if (!cellEl) {
+      if (host._usCalPin) {
+        host._usCalPin = null;
+        syncPinClass(null);
+        hideTip();
+      }
+      return;
+    }
+    const day = cellEl.getAttribute('data-uscal-day');
+    if (host._usCalPin === day) {
+      host._usCalPin = null;
+      syncPinClass(null);
+      hideTip();
+    } else {
+      host._usCalPin = day;
+      syncPinClass(cellEl);
+      showTip(day, cellEl);
+    }
+  };
+}
 
 /* renderUsageChart 画堆叠柱状图。
  *
@@ -4744,6 +5076,125 @@ function fmtTokTimeLabel(p) {
 }
 
 
+/* ── 折线 / 时序图公共悬停：最近点 tooltip + 竖向准线 ─────────────
+   参考 postsup drawPersistLine 的成熟实现：
+   - 指针坐标按「svg 实际显示宽度」映射回 viewBox 坐标；横轴是真实时间，
+     所以按 xs 里每个点的真实 x 找最近点（不能按索引等距反算）。
+   - tooltip 用 host.parentElement 里的 .chart-tooltip（CSS 以 opacity + .show
+     控制可见性，左/上给数据点坐标，transform 负责上移居中）。
+   - 每次渲染后 host._chartHover = meta，并只做 onmousemove/onmouseleave 属性
+     赋值（重渲染天然去重，不会叠加监听）。 */
+function chartNearestX(xs, mx) {
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < xs.length; i++) {
+    const d = Math.abs(Number(xs[i]) - mx);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+function chartTipTime(text) {
+  return '<div class="tt-time">' + esc(text == null ? '' : text) + '</div>';
+}
+function chartTipRow(color, label, val) {
+  return '<div class="tt-row"><span class="tt-dot" style="background:' +
+    esc(color == null ? '' : color) + '"></span><span class="tt-label">' +
+    esc(label == null ? '' : label) + '</span><span class="tt-val">' +
+    esc(val == null ? '' : val) + '</span></div>';
+}
+function chartTooltipOf(host, create) {
+  const parent = host && host.parentElement;
+  if (!parent) return null;
+  let tt = null;
+  if (parent.querySelector) tt = parent.querySelector('.chart-tooltip');
+  if (tt) return tt;
+  if (!create) return null;
+  if (typeof document === 'undefined' || !document || typeof document.createElement !== 'function') return null;
+  tt = document.createElement('div');
+  if (tt) {
+    tt.className = 'chart-tooltip';
+    if (tt.classList && !tt.classList.contains('chart-tooltip')) tt.classList.add('chart-tooltip');
+    if (parent.appendChild) parent.appendChild(tt);
+  }
+  return tt;
+}
+function chartHoverHide(host) {
+  if (!host) return;
+  const st = host._chartHover;
+  const tt = chartTooltipOf(host, false);
+  if (tt && tt.classList) tt.classList.remove('show');
+  const guide = (st && st.guideEl) ||
+    (host.querySelector ? host.querySelector('.hoverline') : null);
+  if (guide && guide.setAttribute) guide.setAttribute('visibility', 'hidden');
+}
+function chartHoverMove(host, ev) {
+  const st = host && host._chartHover;
+  if (!st || !st.xs || !st.xs.length) return;
+  const svg = host.querySelector ? host.querySelector('svg') : null;
+  const rect = (svg && svg.getBoundingClientRect)
+    ? svg.getBoundingClientRect()
+    : (host.getBoundingClientRect ? host.getBoundingClientRect() : null);
+  if (!rect || !rect.width) return;
+  const mx = (ev.clientX - rect.left) / rect.width * st.W;
+  const best = chartNearestX(st.xs, mx);
+  const guide = st.guideEl || (host.querySelector ? host.querySelector('.hoverline') : null);
+  if (guide && guide.setAttribute) {
+    guide.setAttribute('x1', mx.toFixed(1));
+    guide.setAttribute('x2', mx.toFixed(1));
+    if (st.guideY) {
+      guide.setAttribute('y1', String(st.guideY[0]));
+      guide.setAttribute('y2', String(st.guideY[1]));
+    }
+    guide.setAttribute('visibility', 'visible');
+  }
+  const tt = chartTooltipOf(host, true);
+  if (!tt) return;
+  if (typeof st.tipHtml === 'function') tt.innerHTML = st.tipHtml(best);
+  if (tt.classList) tt.classList.add('show');
+  const parent = host.parentElement;
+  if (tt.style && parent && parent.getBoundingClientRect) {
+    const pr = parent.getBoundingClientRect();
+    const xPx = st.xs[best];
+    const py = typeof st.pointY === 'function' ? st.pointY(best)
+      : (st.guideY ? st.guideY[0] : 0);
+    const left0 = (rect.left - pr.left) + (xPx / st.W) * rect.width;
+    let top0 = (rect.top - pr.top) + (py / (st.H || 1)) * rect.height;
+    // tooltip 用 translate(-50%,-100%) 居中悬在 (left, top) 上方（另有 margin-top:-10px）。
+    // 旧实现写死 40px 半宽当活动范围，实际 tooltip 宽 250-300px → 贴近卡片左右缘时
+    // 溢出一半被父容器 overflow 裁掉。改用实测 offsetWidth/offsetHeight 做 clamp；
+    // VM 测试里 offsetWidth=0 → 回退旧的 40px 行为。
+    const ttW = Number(tt.offsetWidth) || 0;
+    const ttH = Number(tt.offsetHeight) || 0;
+    const pad = 8;
+    let left;
+    if (ttW > 0) {
+      if (ttW + 2 * pad <= pr.width) {
+        left = Math.max(ttW / 2 + pad, Math.min(pr.width - ttW / 2 - pad, left0));
+      } else {
+        left = pr.width / 2; // tooltip 比容器还宽：居中，尽量对称裁
+      }
+    } else {
+      left = Math.max(40, Math.min(pr.width - 40, left0));
+    }
+    // 纵向：tooltip 顶部 = top0 - 10 - ttH，要求 ≥ pad（否则下压 top0）。
+    if (ttH > 0) top0 = Math.max(top0, ttH + 10 + pad);
+    tt.style.left = left + 'px';
+    tt.style.top = top0 + 'px';
+  }
+}
+function chartHoverBind(host, meta) {
+  if (!host) return;
+  host._chartHover = meta || null;
+  if (meta && !meta.guideEl && host.querySelector) {
+    try { meta.guideEl = host.querySelector('.hoverline'); } catch (e) { /* 忽略 */ }
+  }
+  host.onmousemove = meta ? function (ev) { chartHoverMove(host, ev); } : null;
+  host.onmouseleave = meta ? function () { chartHoverHide(host); } : null;
+  if (!meta) chartHoverHide(host);
+}
+function chartHoverClear(host) {
+  chartHoverBind(host, null);
+}
+
 function renderUsageChart(series) {
   const host = $('usChart');
 
@@ -4759,6 +5210,7 @@ function renderUsageChart(series) {
                req: p.requests || 0 });
   }
   if (!pts.length) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无用量数据。发起一次对话后再刷新。</div>';
     $('usChartNote').textContent = '—';
     return;
@@ -4912,86 +5364,199 @@ function renderUsageChart(series) {
   // 既浪费垂直空间、又让「60%」看着只有半高（人按容器边界估计位置，会把画面中部
   // 当成均值，从而低估实际值）。截断轴在这里是诚实的——刻度明确写着 50% 起点。
   if (hasHit) {
-    const RATE_MIN = 0.5;
+    // 右轴下限自适应：命中率全部 ≥50% 时仍从 50% 起（0-50% 那半屏不浪费）；一旦存在
+    // 更低的真实样本（夜间零缓存小请求常见 30~50%），下限降到 0 —— 以前固定 50%
+    // 会把它们钳在底线上，看起来像「曲线跌到 0 / 这里没数据」。
+    let rateMin = 1;
+    for (const p of pts) if (p.rate !== null && p.rate < rateMin) rateMin = p.rate;
+    const RATE_MIN = rateMin >= 0.5 ? 0.5 : 0;
     const yRate = r => PT + ih - ih * ((r - RATE_MIN) / (1 - RATE_MIN));
-    for (const pct of [50, 75, 100]) {
+    const tickPcts = RATE_MIN === 0.5 ? [50, 75, 100] : [0, 25, 50, 75, 100];
+    for (const pct of tickPcts) {
       const y = yRate(pct / 100);
       out += '<text class="tk" x="' + (W - PR + 4) + '" y="' + (y + 3.5).toFixed(1) + '">' + pct + '%</text>';
     }
+    // 实线只连「相邻且有数据」的点；遇到无观测点（rate=null）或时间空档（相邻桶
+    // 间隔超过一个步长）都断开，用虚线跨过去 —— 虚线 = 「这段没数据，跳过」。
+    const stepOf = p => (p.scope === 'day' ? 86400e3 : 3600e3);
+    const isGap = (a, b) => (b.t - a.t) > 1.5 * Math.max(stepOf(a), stepOf(b));
     let seg = [];
+    let prev = null;   // 上一个有数据的点 { t, xy }
+    let broken = false; // 上一个有点之后跨过了一个无观测点（rate=null）
     const flush = () => {
       if (seg.length > 1) out += '<polyline class="hitline" points="' + seg.join(' ') + '"/>';
       seg = [];
     };
     for (const p of pts) {
-      if (p.rate === null) { flush(); continue; }
+      if (p.rate === null) {
+        flush();
+        broken = prev !== null;
+        continue;
+      }
       // 低于 50% 的点钳到底边，而不是冲出绘图区（截断轴的必要处理）。
       const clamped = Math.max(RATE_MIN, p.rate);
       const x = xOf(p.t).toFixed(1), y = yRate(clamped).toFixed(1);
+      const xy = x + ',' + y;
+      const gap = prev !== null && isGap(prev, p);
+      if (prev && (broken || gap)) {
+        out += '<polyline class="hitline hitgap" points="' + prev.xy + ' ' + xy + '"/>';
+      }
+      if (gap) seg = []; // 空档之后另起一段实线
+      broken = false;
       out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="1.4"/>';
-      seg.push(x + ',' + y);
+      seg.push(xy);
+      prev = { t: p.t, xy: xy };
     }
     flush();
   }
 
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
   out += '</svg>';
   host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: pts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => yOf(pts[i].tt || 0),
+    tipHtml: i => {
+      const p = pts[i];
+      return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
+        chartTipRow('var(--accent)', 'prompt 输入', fmtTok(p.pt)) +
+        chartTipRow('var(--ok)', 'completion 输出', fmtTok(p.ct)) +
+        chartTipRow('var(--ink-3)', '合计', fmtTok(p.tt)) +
+        chartTipRow('var(--ink-3)', '请求数', p.req + ' 次') +
+        chartTipRow('color-mix(in srgb, var(--accent) 45%, #8899aa)', '缓存命中率',
+          p.rate === null ? '—' : (p.rate * 100).toFixed(1).replace(/\.0$/, '') + '%');
+    }
+  });
 }
 
 
-/* renderUsageSpeedChart 吐字速率（tok/s）时序折线图。
- *
- * 数据：每桶的 avg_tokens_per_second（后端 Agg.AvgTPS）。没观测到速率的桶后端给 0，
- * 这里把 <=0 当「无观测」断线 —— 不画成 0 tok/s：0 是「很慢」，没测是「不知道」，
- * 混同会让人以为模型卡死过。
- *
- * 与 Token 时序共用同一套时间轴口径（真实时间轴 + 同样 6 个刻度），上下两图竖向
- * 对齐，可以对照「某个 token 高峰点的速度」。
- */
-function renderUsageSpeedChart(series) {
-  const host = $('usSpeedChart');
-  if (!host) return;
-  const pts = [];
-  for (const p of series) {
-    const t = parsePointTime(p);
-    if (t === null) continue;
-    const r = Number(p.avg_tokens_per_second || 0);
-    pts.push({ t, scope: p.scope, raw: p.t, rate: r > 0 ? r : null, req: Number(p.requests || 0) });
+/* ── 吐字速率时序图 ───────────────────────────────────────────────
+   两种形态：
+   - 套餐分组（默认）：usageData.tps_by_account（后端按 uid×时间桶的速率原值
+     V/VN）+ usagePlans（uid → 套餐分类）→ 每个套餐一条线。
+     组内均值 = ΣV/ΣVN（按样本数加权，不能把各账号的均值再平均）。
+   - 兜底（套餐未加载 / 后端没给 tps_by_account）：原来的全局单线 +
+     均值虚线 + 峰值。 */
+
+const SPEED_PLAN_ORDER = ['standard', 'trial', 'free', 'activity', 'unknown'];
+const SPEED_PLAN_COLORS = {
+  standard: 'var(--bh-5)',   // 付费订阅（标准版）
+  trial: 'var(--accent)',    // 体验版
+  free: 'var(--ok)',         // 免费版
+  activity: 'var(--bh-4)',   // 活动号
+  unknown: 'var(--ink-3)',   // 未分类 / 套餐未加载
+};
+
+// speedGroupOn 吐字速率图「按套餐分组」开关（按钮 #btnSpeedGroup）：true=按套餐分组，
+// false=全部账号合计（单线）。默认开；偏好存 localStorage（'1'/'0'）。
+let speedGroupOn = !(typeof localStorage !== 'undefined' && localStorage.getItem('wb2api.speedGroup') === '0');
+
+/* speedPlanGroups 把 tps_by_account 按套餐归类、按时间桶加权合并。
+   返回 [{plan, label, color, pts:[{t(ms), raw, scope, rate, vn}]}]，按套餐固定顺序排列。
+   vn=0 的点 rate=null —— 保持断线（不画成 0 tok/s，与单线形态同口径）。 */
+function speedPlanGroups() {
+  // typeof 守卫：切片测试（parsePointTime→fmtTokTip）里没有 usageData 声明，
+  // 直接引用会 ReferenceError；未定义时按无数据返回空（回落单线形态）。
+  const raw = (typeof usageData !== 'undefined' && usageData && usageData.tps_by_account) || [];
+  if (!raw.length) return [];
+  const acc = {};
+  for (const s of raw) {
+    const p = usagePlans[s.uid];
+    const plan = (p && p.plan) || 'unknown';
+    const b = acc[plan] || (acc[plan] = {});
+    for (const q of (s.points || [])) {
+      const ms = parsePointTime({ t: q.t });
+      if (ms === null) continue;
+      const e = b[q.t] || (b[q.t] = { t: ms, raw: q.t, scope: q.scope || 'hour', v: 0, vn: 0 });
+      e.v += Number(q.v || 0);
+      e.vn += Number(q.vn || 0);
+    }
   }
-  const note = $('usSpeedNote');
-  if (!pts.length) {
-    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
-    if (note) note.textContent = '—';
-    return;
+  const out = [];
+  for (const plan of SPEED_PLAN_ORDER) {
+    const b = acc[plan];
+    if (!b) continue;
+    const pts = [];
+    for (const k in b) {
+      const e = b[k];
+      pts.push({ t: e.t, raw: e.raw, scope: e.scope, vn: e.vn,
+                 rate: e.vn > 0 ? e.v / e.vn : null });
+    }
+    pts.sort((a, c) => a.t - c.t);
+    if (pts.length) out.push({ plan: plan, label: PLAN_LABELS[plan] || '未分类',
+      color: SPEED_PLAN_COLORS[plan] || 'var(--ink-3)', pts: pts });
   }
-  const valid = pts.filter(p => p.rate !== null);
-  if (!valid.length) {
+  return out;
+}
+
+/* drawSpeedLines 画吐字速率折线（一或多条）。
+   groups: [{label, color, pts:[{t, raw, scope, rate, vn, req}]}]；
+   grouped=true 表示按套餐分组 → 图例换成组名、不画全局均值线、峰值标所属组。 */
+function drawSpeedLines(host, note, lg, groups, grouped) {
+  const allPts = [];
+  for (const g of groups) for (const p of g.pts) allPts.push(p);
+  allPts.sort((a, b) => a.t - b.t);
+
+  let peak = null, peakGroup = null;
+  for (const g of groups) {
+    for (const p of g.pts) {
+      if (p.rate === null) continue;
+      if (!peak || p.rate > peak.rate) { peak = p; peakGroup = g; }
+    }
+  }
+  if (!peak) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
     if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
     return;
   }
 
   const W = 1200, H = 160, PL = 58, PR = 14, PT = 16, PB = 28;
   const iw = W - PL - PR, ih = H - PT - PB;
-  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const t0 = allPts[0].t, t1 = allPts[allPts.length - 1].t;
   const span = Math.max(1, t1 - t0);
-
-  let peak = valid[0];
-  let sum = 0;
-  for (const p of valid) {
-    sum += p.rate;
-    if (p.rate > peak.rate) peak = p;
-  }
-  const avg = sum / valid.length;
   const max = Math.max(1, peak.rate * 1.08);
+
+  const valid = allPts.filter(p => p.rate !== null);
+  const avg = valid.reduce((s, p) => s + p.rate, 0) / Math.max(1, valid.length);
+  // 分组形态：allPts 是「各组的点」并集，同一个时间桶会被多个组各算一次 ——
+  // 备注要数「去重后的时间桶数」，不能用 allPts.length。
+  const uniqT = new Set(valid.map(p => p.t));
   if (note) {
-    note.textContent =
-      valid.length + ' 个样本点 · 峰值 ' + fmtRate(peak.rate) + ' @ ' + fmtTokTimeLabel(peak) +
-      ' · 均值 ' + fmtRate(avg);
+    note.textContent = grouped
+      ? uniqT.size + ' 个时段 · 按套餐分组 · 峰值 ' + fmtRate(peak.rate) +
+        '（' + peakGroup.label + '） @ ' + fmtTokTimeLabel(peak)
+      : valid.length + ' 个样本点 · 峰值 ' + fmtRate(peak.rate) + ' @ ' +
+        fmtTokTimeLabel(peak) + ' · 均值 ' + fmtRate(avg);
   }
 
   const xOf = t => PL + (t - t0) / span * iw;
   const yOf = v => PT + ih - ih * (v / max);
+
+  // 悬停按 x 最近点：各序列时间桶取并集（去重升序），缺样本的序列读数显示「—」
+  // （保留一行不跳行，便于跨序列对照同一时刻）。
+  const hovByGroup = groups.map(g => {
+    const m = new Map();
+    for (const p of g.pts) m.set(p.t, p);
+    return m;
+  });
+  const hovPts = [];
+  {
+    const seen = new Set();
+    for (const p of allPts) if (!seen.has(p.t)) { seen.add(p.t); hovPts.push(p); }
+  }
+  const hovYs = hovPts.map(hp => {
+    let topRate = null;
+    for (const m of hovByGroup) {
+      const p = m.get(hp.t);
+      if (p && p.rate !== null && (topRate === null || p.rate > topRate)) topRate = p.rate;
+    }
+    return topRate === null ? PT + ih : yOf(topRate);
+  });
 
   let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
 
@@ -5004,8 +5569,9 @@ function renderUsageSpeedChart(series) {
            '" text-anchor="end">' + Math.round(max * i / 4) + '</text>';
   }
 
-  // 均值虚线（与 Token 图同语言：虚线 = 参考线）
-  if (avg > 0 && avg < max) {
+  // 均值虚线（单线形态）：与 Token 图同语言（虚线 = 参考线）。
+  // 分组形态不画 —— 各组均值不同，画一条「总体均值」会把两组差异抹平。
+  if (!grouped && avg > 0 && avg < max) {
     const y = yOf(avg);
     out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
            '" y2="' + y.toFixed(1) + '"/>';
@@ -5016,28 +5582,43 @@ function renderUsageSpeedChart(series) {
   // 折线：无观测处（该小时无非流式请求，后端 AvgTPS=0）不画 0 tok/s，改画淡虚线
   // 连两侧端点——时序未断一眼可见，且虚线 ≠ 实测（不冒充「很慢」）。每点小圆点带 <title> 悬停看明细。
   // 用 smoothPath（Fritsch–Carlson 单调保形，和余额图同一套）而不是 polyline：
-  // 72 个点铺 1200px 每点 16px，折线拐角会看起来"尖"；单调保形保证极值点
+  // 72 个点铺 1200px 每点 16px，折线拐角会看起来「尖」；单调保形保证极值点
   // 切线=0 → 峰值不被削、也不出现过冲（不会把真实跳变画小或画大）。
-  let seg = [], lastValid = null, sawGap = false, gapCount = 0;
-  const flush = () => {
-    if (seg.length > 1) out += '<path class="speedline" d="' + smoothPath(seg) + '"/>';
-    seg = [];
-  };
-  for (const p of pts) {
-    if (p.rate === null) { flush(); if (lastValid) sawGap = true; continue; }
-    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
-    if (sawGap && lastValid) {
-      out += '<line class="speedgap" x1="' + lastValid.x.toFixed(1) + '" y1="' + lastValid.y.toFixed(1) +
-             '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '"/>';
-      gapCount++;
+  // 折线：无观测处断开（rate=null）改画淡虚线连接两侧端点（同 942bfe1 单线口径）；
+  // 分组形态每条线按自己的套餐色（style=stroke）画。每点小圆点带 <title> 悬停看明细。
+  let gapCount = 0;
+  for (const g of groups) {
+    let seg = [];
+    let lastValid = null, sawGap = false;
+    const flush = () => {
+      if (seg.length > 1) {
+        out += '<path class="speedline" d="' + smoothPath(seg) + '"' +
+               (grouped ? ' style="stroke:' + g.color + '"' : '') + '/>';
+      }
+      seg = [];
+    };
+    for (const p of g.pts) {
+      if (p.rate === null) { flush(); if (lastValid) sawGap = true; continue; }
+      const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
+      if (sawGap && lastValid) {
+        out += '<line class="speedgap"' +
+               (grouped ? ' style="stroke:' + g.color + '"' : '') +
+               ' x1="' + lastValid.x.toFixed(1) + '" y1="' + lastValid.y.toFixed(1) +
+               '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '"/>';
+        gapCount++;
+      }
+      sawGap = false;
+      lastValid = { x: x, y: y };
+      seg.push({ x: x, y: y });
+      let tip = esc(p.raw) + '  ' + fmtRate(p.rate);
+      if (grouped) tip = esc(g.label) + ' · ' + tip + '（' + p.vn + ' 样本）';
+      else tip += ' / ' + p.req + ' 次';
+      out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+             '" r="1.8"' + (grouped ? ' style="fill:' + g.color + '"' : '') +
+             '><title>' + tip + '</title></circle>';
     }
-    sawGap = false;
-    lastValid = { x: x, y: y };
-    seg.push({ x: x, y: y });
-    out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.8"><title>' +
-           esc(p.raw) + '  ' + fmtRate(p.rate) + ' / ' + p.req + ' 次</title></circle>';
+    flush();
   }
-  flush();
   if (note && gapCount) {
     note.textContent += ' · 空档 ' + gapCount + ' 段（虚线 = 该小时无非流式速率样本）';
     note.title = note.textContent;
@@ -5049,12 +5630,199 @@ function renderUsageSpeedChart(series) {
     const anchor = px > W - PR - 90 ? 'end' : 'middle';
     out += '<text class="tk-peak" x="' + Math.max(PL, Math.min(W - PR, px)).toFixed(1) +
            '" y="' + Math.max(10, py - 5).toFixed(1) + '" text-anchor="' + anchor + '">峰值 ' +
-           fmtRate(peak.rate) + '</text>';
+           fmtRate(peak.rate) + (grouped ? '（' + esc(peakGroup.label) + '）' : '') + '</text>';
   }
 
   out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
 
   // x 轴刻度：与上图相同口径（6 个位置取最近的实际点）
+  const TICKS = Math.min(6, allPts.length);
+  const usedLabel = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < allPts.length; i++) {
+      const d = Math.abs(allPts[i].t - target);
+      if (d < best) { best = d; bi = i; }
+    }
+    if (usedLabel.has(bi)) continue;
+    usedLabel.add(bi);
+    const p = allPts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+           '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
+  }
+
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
+  out += '</svg>';
+  host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: hovPts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => hovYs[i],
+    tipHtml: i => {
+      const hp = hovPts[i];
+      let html = chartTipTime(hp.raw || fmtTokTimeLabel(hp));
+      groups.forEach((g, gi) => {
+        const p = hovByGroup[gi].get(hp.t);
+        const has = p && p.rate !== null;
+        html += chartTipRow(g.color || 'var(--accent)', g.label || '吐字速率',
+          has ? fmtRate(p.rate) : '—');
+      });
+      return html;
+    }
+  });
+
+  // 图例：分组形态按组名列（顺序同色序），单线形态恢复静态文案。
+  if (lg) {
+    lg.innerHTML = grouped
+      ? groups.map(g => '<i class="sw" style="background:' + g.color + '"></i>' + esc(g.label)).join('')
+      : '<i class="sw sw-spd"></i>吐字速率 (tok/s)<span class="sep"></span><i class="sw sw-t"></i>均值';
+  }
+}
+
+/* renderUsageSpeedChart 吐字速率（tok/s）时序图入口。
+ * 数据：套餐分组走 usageData.tps_by_account（后端按 uid×时间桶的速率原值 V/VN）；
+ * 没有 tps_by_account（或套餐尚未加载）则退回全局 series 的 avg_tokens_per_second
+ * 单线。没观测到速率的桶 rate=null 断线 —— 0 是「很慢」，没测是「不知道」。 */
+function renderUsageSpeedChart(series) {
+  const host = $('usSpeedChart');
+  if (!host) return;
+  const note = $('usSpeedNote');
+  const lg = $('usSpeedLegend');
+
+  const groups = speedGroupOn ? speedPlanGroups() : [];
+  if (groups.length) {
+    drawSpeedLines(host, note, lg, groups, true);
+    return;
+  }
+
+  const pts = [];
+  for (const p of series) {
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const r = Number(p.avg_tokens_per_second || 0);
+    pts.push({ t: t, scope: p.scope, raw: p.t, rate: r > 0 ? r : null, req: Number(p.requests || 0) });
+  }
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    return;
+  }
+  const valid = pts.filter(p => p.rate !== null);
+  if (!valid.length) {
+    host.innerHTML = '<div class="us-empty">暂无速率样本（只有流式且能测到首帧→末帧的请求才计入）。</div>';
+    if (note) note.textContent = '—';
+    if (lg) lg.innerHTML = '';
+    return;
+  }
+  drawSpeedLines(host, note, lg, [{ label: '', color: 'var(--accent)', pts: pts }], false);
+}
+
+/* renderUsageTtftChart 首 token 等待（TTFT）时序折线图。
+ *
+ * 数据：每桶 avg_ttfb_ms（后端 usage 桶的 TtfbMs/TtfbN 平均）。只有流式请求有
+ * 首帧观测 —— 非流式没有「首个 data 帧」→ 该桶无样本 → 断线（不画成 0ms）。
+ *
+ * 越低越好：图上标「最慢」而非「峰值」。与 Token / 吐字速率图共用同一时间轴
+ * 口径；曲线同样走 smoothPath（Fritsch–Carlson 单调保形，不削峰不过冲）。 */
+function renderUsageTtftChart(series) {
+  const host = $('usTtftChart');
+  if (!host) return;
+  const note = $('usTtftNote');
+  const pts = [];
+  for (const p of series) {
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const ms = Number(p.avg_ttfb_ms || 0);
+    pts.push({ t: t, scope: p.scope, raw: p.t, ms: ms > 0 ? ms : null, req: Number(p.requests || 0) });
+  }
+  if (!pts.length) {
+    chartHoverClear(host);
+    host.innerHTML = '<div class="us-empty">暂无用量数据。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+  const valid = pts.filter(p => p.ms !== null);
+  if (!valid.length) {
+    chartHoverClear(host);
+    host.innerHTML = '<div class="us-empty">暂无首 token 等待样本（只有流式请求有首帧观测）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+
+  const W = 1200, H = 160, PL = 58, PR = 14, PT = 16, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+
+  let worst = valid[0];
+  let sum = 0;
+  for (const p of valid) {
+    sum += p.ms;
+    if (p.ms > worst.ms) worst = p;
+  }
+  const avg = sum / valid.length;
+  const max = Math.max(1, worst.ms * 1.08);
+  if (note) {
+    note.textContent = valid.length + ' 个样本点 · 最慢 ' + fmtMs(worst.ms) + ' @ ' +
+      fmtTokTimeLabel(worst) + ' · 均值 ' + fmtMs(avg);
+  }
+
+  const xOf = t => PL + (t - t0) / span * iw;
+  const yOf = v => PT + ih - ih * (v / max);
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+
+  // y 轴网格 + 刻度（单位 ms，标在刻度值上）
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - (ih * i / 4);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+           '" text-anchor="end">' + Math.round(max * i / 4) + '</text>';
+  }
+
+  // 均值虚线（与 Token / 吐字速率图同语言：虚线 = 参考线）
+  if (avg > 0 && avg < max) {
+    const y = yOf(avg);
+    out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
+           '" text-anchor="start">均值 ' + fmtMs(avg) + '</text>';
+  }
+
+  // 折线：无样本处断线；每点小圆点带 <title> 悬停看明细
+  let seg = [];
+  const flush = () => {
+    if (seg.length > 1) out += '<path class="ttftline" d="' + smoothPath(seg) + '"/>';
+    seg = [];
+  };
+  for (const p of pts) {
+    if (p.ms === null) { flush(); continue; }
+    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.ms).toFixed(1));
+    seg.push({ x: x, y: y });
+    out += '<circle class="ttftdot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+           '" r="1.8"><title>' + esc(p.raw) + '  ' + fmtMs(p.ms) + ' / ' + p.req + ' 次</title></circle>';
+  }
+  flush();
+
+  // 最慢标注（越低越好 → 标最大值）
+  {
+    const px = xOf(worst.t), py = yOf(worst.ms);
+    const anchor = px > W - PR - 90 ? 'end' : 'middle';
+    out += '<text class="tk-peak" x="' + Math.max(PL, Math.min(W - PR, px)).toFixed(1) +
+           '" y="' + Math.max(10, py - 5).toFixed(1) + '" text-anchor="' + anchor + '">最慢 ' +
+           fmtMs(worst.ms) + '</text>';
+  }
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
+
+  // x 轴刻度：与上面几张图相同口径（6 个位置取最近的实际点）
   const TICKS = Math.min(6, pts.length);
   const usedLabel = new Set();
   for (let k = 0; k < TICKS; k++) {
@@ -5073,9 +5841,222 @@ function renderUsageSpeedChart(series) {
            '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
   }
 
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
   out += '</svg>';
   host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: pts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => pts[i].ms === null ? PT + ih : yOf(pts[i].ms),
+    tipHtml: i => {
+      const p = pts[i];
+      return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
+        chartTipRow('var(--bh-3)', 'TTFT', p.ms === null ? '—' : fmtMs(p.ms)) +
+        chartTipRow('var(--ink-3)', '请求数', p.req + ' 次');
+    }
+  });
 }
+
+/* renderUsageDeepSeekRefChart 官网价折算时序折线图（「100 积分 ≈ 官网价」的时序版）。
+ *
+ * 数据：usageData.deepseek_ref_series 里与当前选中参考模型（上方卡片的点选状态
+ * usDsRefIdx / drefCur）ID 相同的那条 series 的 points；y = per_100_cny（元/100 积分）
+ * = 该桶 token 按官价折算的人民币 × 100 / 该桶实测积分。峰谷价由后端按桶时刻算好，
+ * 前端只画；无积分样本的桶没有 per_100_cny → 断线（不画成 0 元）。 */
+function renderUsageDeepSeekRefChart(series, model, days) {
+  const host = $('usDsRefChart');
+  if (!host) return;
+  const note = $('usDsRefNote');
+  const list = Array.isArray(series) ? series : [];
+  const wantId = model && model.id ? String(model.id) : '';
+  const sm = wantId ? list.find(s => s && String(s.id) === wantId) : null;
+  const srcPts = sm && Array.isArray(sm.points) ? sm.points : [];
+  const pts = [];
+  for (const p of srcPts) {
+    if (!p) continue;
+    const t = parsePointTime(p);
+    if (t === null) continue;
+    const v = Number(p.per_100_cny || 0);
+    pts.push({
+      t: t, scope: p.scope, raw: p.t,
+      v: v > 0 ? v : null,
+      cny: Number(p.cny || 0),
+      paidCny: p.paid_cny != null ? Number(p.paid_cny) : Number(p.cny || 0),
+      credits: Number(p.credits || 0),
+      samples: Number(p.credit_samples || 0),
+    });
+  }
+  const label = (model && model.label) ? String(model.label) : (sm && sm.label ? String(sm.label) : '');
+  const rangeTxt = Number(days) === 365 ? '近一年' : '近 30 天';
+  // 展示额度：100 / 4000 积分（同一份 per_100_cny 数据，4000 积分 = ×40 展示）。
+  const credits = Number(usDsRefCredits) === 4000 ? 4000 : 100;
+  const mult = credits / 100;
+  const lb = $('usDsRefLegendLb');
+  if (lb) lb.textContent = credits + ' 积分 ≈ 官网价';
+  if (!pts.length) {
+    chartHoverClear(host);
+    host.innerHTML = '<div class="us-empty">暂无计费积分样本（免费/限免请求已剔除）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+  const valid = pts.filter(p => p.v !== null);
+  if (!valid.length) {
+    chartHoverClear(host);
+    host.innerHTML = '<div class="us-empty">暂无计费积分样本（该参考模型本窗口没有可折算的积分记录）。</div>';
+    if (note) note.textContent = '—';
+    return;
+  }
+
+  const W = 1200, H = 160, PL = 64, PR = 14, PT = 16, PB = 28;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+
+  let hi = valid[0];
+  let sum = 0;
+  for (const p of valid) {
+    sum += p.v;
+    if (p.v > hi.v) hi = p;
+  }
+  const avg = sum / valid.length;
+  const max = hi.v * mult * 1.12;
+  // 金额刻度：常规值 2 位小数，小面额自动加位（避免整条轴都是 0.00）。
+  const tickFmt = (v) => v.toFixed(max >= 1 ? 2 : (max >= 0.1 ? 3 : 4));
+  const trimNum = (v) => {
+    const s = Number(v || 0).toFixed(4);
+    return s.indexOf('.') >= 0 ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
+  };
+  if (note) {
+    note.textContent = rangeTxt + ' · 按天 · 已剔除免费/限免 · ' + credits + ' 积分 ≈ 官网价 · ' +
+      (label ? label + ' 官价 · ' : '') + valid.length +
+      ' 个样本点 · 最高 ¥' + (hi.v * mult).toFixed(2) + ' @ ' + fmtTokTimeLabel(hi) +
+      ' · 均值 ¥' + (avg * mult).toFixed(2);
+  }
+
+  const xOf = t => PL + (t - t0) / span * iw;
+  const yOf = v => PT + ih - ih * (v * mult / max);
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + credits +
+            ' 积分 ≈ 官网价 (¥)" preserveAspectRatio="xMidYMid meet">';
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - (ih * i / 4);
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+           '" text-anchor="end">¥' + tickFmt(max * i / 4) + '</text>';
+  }
+  // 均值虚线（与 Token / TTFT 图同语言：虚线 = 参考线）
+  if (avg > 0 && avg * mult < max) {
+    const y = yOf(avg);
+    out += '<line class="avg" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+           '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk-avg" x="' + (PL + 5) + '" y="' + (y - 4).toFixed(1) +
+           '" text-anchor="start">均值 ¥' + (avg * mult).toFixed(2) + '</text>';
+  }
+
+  // 折线：无样本处断线；每点小圆点带 <title>
+  let seg = [];
+  const flush = () => {
+    if (seg.length > 1) out += '<path class="dsrefline" d="' + smoothPath(seg) + '"/>';
+    seg = [];
+  };
+  for (const p of pts) {
+    if (p.v === null) { flush(); continue; }
+    const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.v).toFixed(1));
+    seg.push({ x: x, y: y });
+    // 365 点比 30 点密一个量级：点半径收小，避免糊成一条粗线。
+    out += '<circle class="dsrefdot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+           '" r="' + (pts.length > 120 ? 1 : 1.8) + '"><title>' + esc(p.raw) + '  ¥' +
+           (p.v * mult).toFixed(2) + '</title></circle>';
+  }
+  flush();
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) + '" y2="' + (PT + ih) + '"/>';
+  // x 轴刻度：与上面几张图相同口径（6 个位置取最近的实际点）
+  const TICKS = Math.min(6, pts.length);
+  const usedLabel = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const d = Math.abs(pts[i].t - target);
+      if (d < best) { best = d; bi = i; }
+    }
+    if (usedLabel.has(bi)) continue;
+    usedLabel.add(bi);
+    const p = pts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+           '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' + esc(fmtTokTimeLabel(p)) + '</text>';
+  }
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+         '" visibility="hidden"/>';
+  out += '</svg>';
+  host.innerHTML = out;
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: pts.map(p => xOf(p.t)),
+    guideY: [PT, PT + ih],
+    pointY: i => pts[i].v === null ? PT + ih : yOf(pts[i].v),
+    tipHtml: i => {
+      const p = pts[i];
+      return chartTipTime(p.raw || fmtTokTimeLabel(p)) +
+        chartTipRow('var(--accent)', credits + ' 积分 ≈',
+          p.v === null ? '—' : '¥' + (p.v * mult).toFixed(2)) +
+        chartTipRow('var(--ink-3)', '该桶计费官网价',
+          (p.v === null && p.samples === 0 && p.paidCny === 0) ? '—' : '¥' + p.paidCny.toFixed(2)) +
+        chartTipRow('var(--ink-3)', '该桶积分', trimNum(p.credits) + '（' + p.samples + ' 条计费样本）');
+    }
+  });
+}
+
+/* usDsRefRangeSeries 按范围（365 = 近一年 / 其他 = 近 30 天）取「官网价折算 时序」数据源：
+   近一年用 deepseek_ref_year，近 30 天用 deepseek_ref_daily，旧后端缺字段时都退回
+   窗口口径 deepseek_ref_series。 */
+function usDsRefRangeSeries(d, days) {
+  const data = d || {};
+  if (Number(days) === 365) {
+    return data.deepseek_ref_year || data.deepseek_ref_daily || data.deepseek_ref_series || [];
+  }
+  return data.deepseek_ref_daily || data.deepseek_ref_series || [];
+}
+
+/* usDsRefApplyRange 切「官网价折算 时序」范围（30 / 365）：同步 usDsRefDays 与按钮
+   on 态，并用缓存 usageData 重画（不发网络请求；模型下标 usDsRefIdx 保持不变）。 */
+function usDsRefApplyRange(days) {
+  const next = Number(days) === 365 ? 365 : 30;
+  const changed = next !== usDsRefDays;
+  usDsRefDays = next;
+  const tabs = $('usDsRefRange');
+  if (tabs && tabs.querySelectorAll) {
+    for (const el of tabs.querySelectorAll('button[data-days]')) {
+      if (el.classList) el.classList.toggle('on', Number(el.dataset.days) === usDsRefDays);
+    }
+  }
+  if (changed && usageData) renderUsage(usageData);
+}
+
+/* usDsRefApplyCredits 切「官网价折算 时序」展示额度（100 / 4000 积分）：同步
+   usDsRefCredits、按钮 on 态与 legend 文案，并用缓存 usageData 重画（不发网络请求；
+   范围 usDsRefDays 与模型 usDsRefIdx 保持不变）。 */
+function usDsRefApplyCredits(credits) {
+  const next = Number(credits) === 4000 ? 4000 : 100;
+  const changed = next !== usDsRefCredits;
+  usDsRefCredits = next;
+  const tabs = $('usDsRefUnit');
+  if (tabs && tabs.querySelectorAll) {
+    for (const el of tabs.querySelectorAll('button[data-credits]')) {
+      if (el.classList) el.classList.toggle('on', Number(el.dataset.credits) === usDsRefCredits);
+    }
+  }
+  const lb = $('usDsRefLegendLb');
+  if (lb) lb.textContent = usDsRefCredits + ' 积分 ≈ 官网价';
+  if (changed && usageData) renderUsage(usageData);
+}
+
 // fmtTokTip 图表 tooltip 的数值格式（与柱体标签同口径；前端测试以此为切片标记）。
 function fmtTokTip(v) { return fmtTok(v); }
 
@@ -5111,17 +6092,45 @@ async function warmUsageModelRates() {
 
 async function loadUsage() {
   const q = trangeQuery('usRange', true);
+  if (usGran === 'day') {
+    q.set('granularity', 'day');
+    // 近7天/近30天的小时窗口会跨 8/31 个自然日（首尾都是半天）；按天视图改发
+    // 日历日对齐的 from（今天零点往前推 days-1 天），正好 7/30 个日点。
+    const h = q.get('hours');
+    if (h === '168' || h === '720') {
+      const days = h === '720' ? 30 : 7;
+      const d = trangeMidnight();
+      d.setDate(d.getDate() - (days - 1));
+      q.delete('hours');
+      q.set('from', String(Math.floor(d.getTime() / 1000)));
+    }
+  }
   try {
     // 备注取自 overview 快照；深链直接进用量页时先补一次，否则备注列全空。
     if (!overviewData) { try { await loadOverview(true); } catch (e) { /* 备注缺失不影响用量数字 */ } }
     await warmUsageModelRates();
-    const d = await api('usage?' + q.toString());
+    // 使用日历固定近 98 天、不随窗口筛选变；与主用量请求并行，失败只落日历卡。
+    const [d, cal] = await Promise.all([
+      api('usage?' + q.toString()),
+      api('usage_calendar?days=365').catch(ce => ({ error: (ce && ce.message) || String(ce) })),
+    ]);
     renderUsage(d);
+    renderUsageCalendar(cal);
+    // 套餐列增强：不 await（/panel/api/packages 逐账号查上游较慢），
+    // 数据回来后自己重绘按账号表。
+    warmUsagePlans();
   } catch (e) {
     // 失败时三块都要清干净：只改图表会留下上一次窗口的数字，看起来像"刷新成功"。
     usageData = null;
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
     $('usChartNote').textContent = '—';
+    $('usSpeedChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usSpeedNote').textContent = '—';
+    $('usTtftChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usTtftNote').textContent = '—';
+    $('usCal').innerHTML = '<div class="us-empty">读取用量失败：' + esc(e.message) + '</div>';
+    $('usCalNote').textContent = '—';
+    $('usCalLegend').innerHTML = '';
     $('usStats').innerHTML = '';
     $('usCreditStats').innerHTML = '';
     $('usNote').textContent = '—';
@@ -5131,19 +6140,113 @@ async function loadUsage() {
     $('usCreditHead').innerHTML = '';
     $('usDimTabs').innerHTML = usTabsHtml(US_DIM_TABS, usDim, null);
     $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, null);
-    $('usDimBody').innerHTML = '<tr><td colspan="11" class="empty">读取用量失败</td></tr>';
+    $('usDimBody').innerHTML = '<tr><td colspan="' + (US_DIMS[usDim] || US_DIMS.account).span + '" class="empty">读取用量失败</td></tr>';
     $('usCreditBody').innerHTML = '<tr><td colspan="7" class="empty">读取用量失败</td></tr>';
     $('usHourBody').innerHTML = '<tr><td colspan="8" class="empty">读取用量失败</td></tr>';
   }
 }
 
+
+/* warmUsagePlans 拉账号套餐分类，给用量明细「按账号」的套餐列 join。
+   /panel/api/packages 是逐账号实时查上游（一次 60 个包 × N 个号，较慢），所以：
+   - 10 分钟节流（Date.now() - usagePlansAt）；并发去重（usagePlansBusy）；
+   - 不阻塞用量页渲染：表格先出，数据回来后再重绘一次按账号表；
+   - 失败静默保留旧映射 —— 套餐列是增强信息，不能因为它让用量页报错。 */
+async function warmUsagePlans() {
+  if (usagePlansBusy) return;
+  if (Date.now() - usagePlansAt < 10 * 60 * 1000) return;
+  usagePlansBusy = true;
+  try {
+    const d = await api('packages');
+    const m = {};
+    for (const a of (d.accounts || [])) {
+      if (a.uid) m[a.uid] = { plan: a.plan || '', evidence: a.plan_evidence || '' };
+    }
+    usagePlans = m;
+    if (usageData) {
+      if (usDim === 'account') renderUsageDim();
+      // 速率图也按新套餐信息重画：分组形态依赖 usagePlans。
+      renderUsageSpeedChart(usageData.series || []);
+    }
+  } catch (e) {
+    // 失败静默：保留旧映射，等下一轮节流窗口再试。
+  }
+  usagePlansBusy = false;
+  usagePlansAt = Date.now();
+}
+
 if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
+
+/* 用量页「按小时 / 按天」视图切换：写回 localStorage 偏好（prefSet），
+   切换后重新拉一次用量（后端按天再聚合，权重均值才准确）。 */
+function usGranSync() {
+  const host = $('usGran');
+  if (host && host.querySelectorAll) {
+    for (const b of host.querySelectorAll('button[data-gran]')) {
+      const on = b.dataset.gran === usGran;
+      if (b.classList) b.classList.toggle('on', on);
+      if (b.setAttribute) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+  const t = $('usHourTitle');
+  if (t) t.textContent = '积分与 token 按' + (usGran === 'day' ? '天' : '小时');
+}
+// 按天视图的窗口下限：今天/24h/3天 太短，按天只有 1~4 个点；自动切近 7 天。
+// 近 7 天 / 近 30 天 / 全部历史 / 自定义 保持用户所选。
+const US_DAY_MIN_PRESETS = ['today', '24', '72'];
+function usDayRangeFix() {
+  if (usGran !== 'day') return false;
+  const st = trangeState('usRange');
+  if (US_DAY_MIN_PRESETS.indexOf(st.preset) >= 0) {
+    st.preset = '168';
+    trangeRender('usRange');
+    return true;
+  }
+  return false;
+}
+function usGranSet(v) {
+  const next = v === 'day' ? 'day' : 'hour';
+  if (next === usGran) return;
+  usGran = next;
+  prefSet('usGran', next === 'day' ? 'day' : '');
+  usGranSync();
+  usDayRangeFix();
+  loadUsage();
+}
+if ($('usGran')) {
+  $('usGran').addEventListener('click', ev => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('button[data-gran]') : null;
+    if (b) usGranSet(b.dataset.gran);
+  });
+  usGranSync();
+  usDayRangeFix();
+}
+
+// 吐字速率图「按套餐」开关：切换「按账号套餐分组 / 全部账号合计」两种形态。
+// 只重绘（用缓存 usageData，不重新请求）；偏好存 localStorage。
+if ($('btnSpeedGroup')) {
+  const syncSpeedGroupBtn = () => {
+    const b = $('btnSpeedGroup');
+    if (!b) return;
+    b.setAttribute('aria-pressed', speedGroupOn ? 'true' : 'false');
+    b.textContent = speedGroupOn ? '按套餐：开' : '按套餐：关';
+    b.title = speedGroupOn ? '当前按账号套餐分组（点击切回全部账号合计）' : '当前全部账号合计（点击切换为按账号套餐分组）';
+  };
+  syncSpeedGroupBtn();
+  $('btnSpeedGroup').onclick = () => {
+    speedGroupOn = !speedGroupOn;
+    try { localStorage.setItem('wb2api.speedGroup', speedGroupOn ? '1' : '0'); } catch (_) {}
+    syncSpeedGroupBtn();
+    if (usageData) renderUsageSpeedChart(usageData.series || []);
+  };
+}
 // 时间范围控件绑定：任何改动（预设切换 / 自定义起止）都重新拉一次用量。
+// 时间范围控件绑定：用户手动选的窗口一律尊重，不在这里偷偷改成近 7 天
+//（否则按天视图里点「近 24 小时/近 3 天」会被改回近 7 天，看起来像点了没反应）。
+// 仅在切到按天（usGranSet）和首次载入时，才把短窗口兜底到近 7 天。
 if ($('usRange')) trangeBind('usRange', loadUsage);
 
 /* ── 积分构成 ─────────────────────────────────────────────────────── */
-// 套餐标签（后端 pool.ClassifyPlan 判定，unknown 不显示）：一眼看出该指望哪个号。
-const PLAN_LABELS = { free: '免费版', trial: '体验版', activity: '活动号', standard: '标准版' };
 /* 一个账号的余额是若干积分包之和。包按来源命名（「国内运营裂变包」「拉新权益包」
    「个人体验版」…），面额从 6 到 1500 不等，且**按次发放**。所以两个任务完成度
    完全一致的账号，余额可能差上千——差别只在包里。这里把逐包明细摊开，并给每个
@@ -6644,6 +7747,7 @@ function renderBalanceChart(series) {
   const host = $('bhChart');
   const rows = (series || []).filter(s => (s.points || []).length >= 1);
   if (!rows.length) {
+    chartHoverClear(host);
     host.innerHTML = '<div class="us-empty">暂无余额采样。服务每 30 分钟自动记录一点，' +
       '余额刷新后即出现（也可点上方「刷新」立即采样一次）。</div>';
     return;
@@ -6725,9 +7829,11 @@ function renderBalanceChart(series) {
 
   // 色板序号只按**健康系列**推进：失效号用灰线但不占号，避免健康号换色。
   let liveIdx = 0;
+  const rowColors = [];
   rows.forEach((s, si) => {
     const dead = bhIsDead(s);
     const color = bhColorOf(s.uid, dead ? 0 : liveIdx++, dead);
+    rowColors[si] = color;
     // 先降采样再算坐标/画曲线：1434 点铺在 ~1700px 上每点仅 1.19px，
     // 控制点比像素还密，平滑展不开。每 3px 一个点既保留形状又让曲线成形
     // （保留桶内极值，尖峰不丢 —— 见 decimate 注释）。
@@ -6778,8 +7884,42 @@ function renderBalanceChart(series) {
     out += '<circle cx="' + last.x.toFixed(1) + '" cy="' + last.y.toFixed(1) + '" r="9" fill="transparent">' +
       '<title>' + esc(remarkText(s.uid, s.name || s.uid.slice(0, 8))) + '  当前 ' + fmtNum(last.c) + '</title></circle>';
   });
+  out += '<line class="hoverline" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+           '" visibility="hidden"/>';
   out += '</svg>';
   host.innerHTML = out;
+
+  // 悬停：按真实时间最近点（各账号采样时间并集）；某账号该时刻无采样显示「—」。
+  const hMs = new Set();
+  rows.forEach(s => (s.points || []).forEach(p => hMs.add(Number(p.t) * 1000)));
+  const hovTs = [...hMs].sort((a, b) => a - b);
+  const hovMaps = rows.map(s => {
+    const m = new Map();
+    (s.points || []).forEach(p => m.set(Number(p.t) * 1000, Number(p.c)));
+    return m;
+  });
+  const hovYs = hovTs.map(t => {
+    for (let i = 0; i < rows.length; i++) {
+      if (hovMaps[i].has(t)) return Y(hovMaps[i].get(t));
+    }
+    return PT + ih;
+  });
+  chartHoverBind(host, {
+    W: W, H: H,
+    xs: hovTs.map(t => X(t)),
+    guideY: [PT, PT + ih],
+    pointY: i => hovYs[i],
+    tipHtml: i => {
+      const t = hovTs[i];
+      let html = chartTipTime(fmtT(t));
+      rows.forEach((s, si) => {
+        const val = hovMaps[si].has(t) ? fmtNum(hovMaps[si].get(t)) : '—';
+        const nm = remarkText(s.uid, s.name || s.uid.slice(0, 8));
+        html += chartTipRow(rowColors[si] || 'var(--ink-3)', nm, val);
+      });
+      return html;
+    }
+  });
 
   const lg = $('bhLegend');
   // 账号名加 truncate 包装：超长名（如「汪羽杰（工作相关内容不要发v）」）会挤压卡头，
@@ -6790,164 +7930,434 @@ function renderBalanceChart(series) {
       '<span class="lg-name" title="' + esc(remarkText(s.uid, nm)) + '">' + remarkName(s.uid, esc(nm)) + '</span>';
   }).join(' ');
 }
-/* renderDailyBars 画「每日变化」分组柱状图：x = 日期，每账号一根。
-   与余额折线的区别：折线看"水位随时间"，这里看"每天的净变化量"（涨跌方向 + 幅度）。
-   不完整日（今日 / 服务中途启用那天）用低透明度 + 虚线描边标出 —— 否则
-   「今天只涨了一点」会被误读成「今天赚得少」，其实是当天还没采完。 */
+/* ── 「每日变化」日 K 线（蜡烛图）─────────────────────────────────
+   用户口径（20261227 二次调整）：每天一根蜡烛，看全体账号合计积分水位的日内
+   开/高/低/收；悬停/点蜡烛看当天各账号明细（浮层卡片 + 下方读数条）。
+
+   OHLC 聚合（见 bhDailyAgg）：
+     open = Σ first、close = Σ last、high = Σ max、low = Σ min（只累加当天有
+     daily 记录的账号）。⚠️ high/low 是各账号日内极值之和（上下包络，不是同一
+     时刻的合计水位）；change = close - open（= Σ change）；consumed/gained 同口径。
+
+   颜色：收>开 绿 var(--ok)、收<开 红 var(--bad)、收==开 中性细横线 var(--ink-3)。
+   不完整日（任一有记录账号 full=false）：低透明度 + 斜纹。无原生 <title>，
+   每根蜡烛带 aria-label；悬停显示最近蜡烛 + 竖向准线 + .bh-daytip 浮层；点击
+   钉住（host._bhPin 跨重渲染保留），再点同蜡烛/空白取消。 */
+
+/* bhDailyAgg 按 day 聚合所有账号：返回按日期升序的
+   {day, open, high, low, close, change, consumed, gained, full,
+    parts:[{uid,name,value,full,dead,current}]}。
+   - open/close/high/low = 当天有记录账号的 first/last/max/min 之和；
+   - change = close - open；full = 当天所有有记录账号 full!==false；
+   - parts 始终包含全部 series（保持传入顺序），当天无记录账号 value=null，
+     这样 tip 能逐账号显示 —；当天所有账号都没记录时该 day 不在聚合里。 */
+function bhDailyAgg(series) {
+  series = series || [];
+  const daySet = new Set();
+  series.forEach(s => (s.daily || []).forEach(d => { if (d && d.day) daySet.add(d.day); }));
+  const days = [...daySet].sort();
+  const accByDay = new Map();
+  days.forEach(day => accByDay.set(day, {
+    open: 0, high: 0, low: 0, close: 0, consumed: 0, gained: 0, full: true, parts: [],
+  }));
+  series.forEach(s => {
+    const dm = new Map();
+    (s.daily || []).forEach(d => { if (d && d.day) dm.set(d.day, d); });
+    const dead = bhIsDead(s);
+    const name = s.name || String(s.uid || '').slice(0, 8);
+    const current = s.current == null ? null : Number(s.current);
+    days.forEach(day => {
+      const a = accByDay.get(day);
+      const rec = dm.get(day);
+      if (rec) {
+        const value = Number(rec.change) || 0;
+        const partFull = rec.full !== false;
+        a.parts.push({
+          uid: s.uid, name: name, value: value,
+          full: partFull, dead: dead, current: current,
+        });
+        a.open += Number(rec.first) || 0;
+        a.high += Number(rec.max) || 0;
+        a.low += Number(rec.min) || 0;
+        a.close += Number(rec.last) || 0;
+        a.consumed += Number(rec.consumed) || 0;
+        a.gained += Number(rec.gained) || 0;
+        if (!partFull) a.full = false;
+      } else {
+        a.parts.push({
+          uid: s.uid, name: name, value: null,
+          full: true, dead: dead, current: current,
+        });
+      }
+    });
+  });
+  return days.map(day => {
+    const a = accByDay.get(day);
+    return {
+      day: day,
+      open: a.open, high: a.high, low: a.low, close: a.close,
+      change: a.close - a.open,
+      consumed: a.consumed, gained: a.gained,
+      full: a.full, parts: a.parts,
+    };
+  });
+}
+
+/* 日期工具：统一走 UTC 计算日历日，避免本地时区 DST 让加减一天漂移。 */
+function bhDayParse(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day == null ? '' : day));
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+function bhDayFmt(ts) {
+  const d = new Date(ts);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' +
+    String(d.getUTCDate()).padStart(2, '0');
+}
+
+/* bhDailyDayLabel 把 YYYY-MM-DD 转成「MM-DD 周X」（tip/读数条共用）。 */
+function bhDailyDayLabel(day) {
+  const ts = bhDayParse(day);
+  if (ts === null) return String(day == null ? '' : day);
+  const dow = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(ts).getUTCDay()];
+  return bhDayFmt(ts).slice(5) + ' ' + dow;
+}
+function bhDailySigned(v) { return (v > 0 ? '+' : '') + fmtNum(v); }
+
+/* bhDailyTipHtml 生成当天分账号明细浮层（纯函数）：
+   标题=日期 + 合计净变化（±号，不完整提示）；一行开高低收；可附消耗/到账；
+   每账号一行：色点 + 名称(+·已失效) + 当日 change（无数据 —）+ 当前余额小字。 */
+function bhDailyTipHtml(e) {
+  if (!e) return '';
+  let head = '<div class="tt-time">' + esc(bhDailyDayLabel(e.day)) + ' · 合计净变化 ' +
+    esc(bhDailySigned(Number(e.change) || 0));
+  if (!e.full) head += ' · ⚠ 采样不完整';
+  head += '</div>';
+  let ohlc = '<div class="tt-ohlc">开 ' + esc(fmtNum(e.open)) +
+    ' · 高 ' + esc(fmtNum(e.high)) +
+    ' · 低 ' + esc(fmtNum(e.low)) +
+    ' · 收 ' + esc(fmtNum(e.close)) + '</div>';
+  const hasFlow = (Number(e.consumed) || 0) !== 0 || (Number(e.gained) || 0) !== 0;
+  if (hasFlow) {
+    ohlc += '<div class="tt-sub">消耗 ' + esc(fmtNum(e.consumed)) +
+      ' · 到账 ' + esc(fmtNum(e.gained)) + '</div>';
+  }
+  let liveIdx = 0;
+  let rows = '';
+  (e.parts || []).forEach(p => {
+    const color = bhColorOf(p.uid, p.dead ? 0 : liveIdx++, p.dead);
+    const showName = remarkText(p.uid, p.name || String(p.uid || '').slice(0, 8)) +
+      (p.dead ? '·已失效' : '');
+    const hasVal = p.value !== null && p.value !== undefined;
+    const valTxt = hasVal ? bhDailySigned(Number(p.value) || 0) : '—';
+    let cur = '';
+    if (p.current !== null && p.current !== undefined) {
+      cur = '<span class="tt-cur">当前 ' + esc(fmtNum(p.current)) + '</span>';
+    }
+    rows += '<div class="tt-row"><span class="tt-dot" style="background:' + esc(color) + '"></span>' +
+      '<span class="tt-label' + (p.dead ? ' is-dead' : '') + '">' + esc(showName) + '</span>' +
+      '<span class="tt-val">' + esc(valTxt) + cur + '</span></div>';
+  });
+  return head + ohlc + rows;
+}
+
+function bhDailyHintText() { return '鼠标移到蜡烛上查看当天各账号明细 · 点蜡烛钉住'; }
+
+/* bhDailyFocusSummary 钉住时下方读数条摘要。 */
+function bhDailyFocusSummary(e) {
+  if (!e) return bhDailyHintText();
+  let txt = bhDailyDayLabel(e.day) + ' · 收 ' + fmtNum(e.close) +
+    ' · 净变化 ' + bhDailySigned(Number(e.change) || 0);
+  if (!e.full) txt += ' · 采样不完整';
+  return txt;
+}
+
+/* bhDailyAria 蜡烛 aria-label：日期、OHLC、净变化、是否不完整 + 各账号明细。 */
+function bhDailyAria(e) {
+  if (!e) return '';
+  let txt = bhDailyDayLabel(e.day) + ' 开 ' + fmtNum(e.open) + ' 高 ' + fmtNum(e.high) +
+    ' 低 ' + fmtNum(e.low) + ' 收 ' + fmtNum(e.close) +
+    ' 净变化 ' + bhDailySigned(Number(e.change) || 0);
+  if (!e.full) txt += ' 采样不完整';
+  (e.parts || []).forEach(p => {
+    const nm = remarkText(p.uid, p.name || String(p.uid || '').slice(0, 8)) + (p.dead ? '·已失效' : '');
+    const val = (p.value === null || p.value === undefined) ? '—' : bhDailySigned(Number(p.value) || 0);
+    txt += '；' + nm + ' ' + val;
+  });
+  return txt;
+}
+
+function bhDailySetFocus(focus, text, pinned) {
+  if (!focus) return;
+  focus.textContent = text;
+  if (focus.classList) {
+    if (pinned) focus.classList.add('is-pinned'); else focus.classList.remove('is-pinned');
+  }
+}
+function bhKTarget(el, host) {
+  while (el && el !== host) {
+    if (el.getAttribute && el.getAttribute('data-bh-k-day')) return el;
+    el = el.parentNode;
+  }
+  return null;
+}
+function bhKNearestX(xs, mx) {
+  let best = -1, bestD = Infinity;
+  for (let i = 0; i < xs.length; i++) {
+    const d = Math.abs(xs[i] - mx);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
+/* renderDailyBars 画「每日变化」单序列日 K 线 SVG（全宽，measureWidth 自适应）。
+   x = min..max 的连续日期序号（无数据日留空位、不画蜡烛）；y = min(low)..max(high)
+   留 6% 余量（不做 P90 裁剪，影线要真实）。悬停最近蜡烛 + 准线 + 浮层；点击钉住。 */
 function renderDailyBars(series) {
   const host = $('bhDaily');
   if (!host) return;
-  // 收集所有日期（并集，升序）
-  const daySet = new Set();
-  series.forEach(s => (s.daily || []).forEach(d => daySet.add(d.day)));
-  const days = [...daySet].sort();
-  if (!days.length) {
+  series = series || [];
+  const agg = bhDailyAgg(series);
+  if (!agg.length) {
     host.innerHTML = '<div class="us-empty">暂无按日数据（需跨过零点后才出现第一天）。</div>';
-    const lg = $('bhDailyLegend');
-    if (lg) lg.innerHTML = '';
+    const lg0 = $('bhDailyLegend');
+    if (lg0) lg0.innerHTML = '';
+    host._bhPin = null;
+    bhDailySetFocus($('bhDailyFocus'), bhDailyHintText(), false);
+    host.onmousemove = null;
+    host.onmouseleave = null;
+    host.onclick = null;
     return;
   }
-  // 每个账号每天的变化值，以及是否有任一不完整
-  const map = new Map(); // uid -> {day: {change, full}}
-  const fullMap = new Map();
-  series.forEach(s => {
-    const m = {};
-    (s.daily || []).forEach(d => { m[d.day] = d.change; if (!d.full) fullMap.set(s.uid + '|' + d.day, true); });
-    map.set(s.uid, m);
+  const byDay = {};
+  const validTs = [];
+  agg.forEach(e => {
+    byDay[e.day] = e;
+    const ts = bhDayParse(e.day);
+    if (ts !== null) validTs.push(ts);
   });
-  // y 轴范围：正负分开，零轴居中
-  let hi = 0, lo = 0;
-  series.forEach(s => (s.daily || []).forEach(d => {
-    if (d.change > hi) hi = d.change;
-    if (d.change < lo) lo = d.change;
-  }));
-  // ⭐ 离群点裁剪（20261021）：纵轴用 P95 分位而非极值，超出者单独标记。
-  // 为什么：一次 +4414 的到账（如新手礼包）会把轴拉到 ±4414，其余日常 ±500
-  // 的波动被压成 2px 短线 —— 韦伯-费希纳定律：人读的是**比例**，轴被离群值
-  // 撑开后，真正想看的「今天比昨天多赚多少」在视觉上消失，80% 的像素在
-  // 表达「接近零」（数据墨水比极低）。
-  // 做法：把 |change| 排序取 P95 作为轴范围，超出者画成贴顶的三角标记 +
-  // title 标注真实值 —— 既保留离群点的存在感，又让主体数据可读。
-  const absVals = [];
-  series.forEach(sr => (sr.daily || []).forEach(d => {
-    if (!d || typeof d.change !== 'number') return;
-    if (!days.includes(d.day)) return;
-    absVals.push(Math.abs(d.change));
-  }));
-  if (absVals.length >= 8) {
-    absVals.sort((a, b) => a - b);
-    const p95 = absVals[Math.floor(absVals.length * 0.95)];
-    // 只用 P95 收窄「明显比主体大一个量级」的离群点；不无条件裁剪，
-    // 否则数据本身就在高位时会被误裁。判据：极值 > P95 的 3 倍才启用。
-    const curMax = Math.max(Math.abs(hi), Math.abs(lo));
-    if (p95 > 0 && curMax > p95 * 3) {
-      hi = Math.min(hi, p95 * 1.12);
-      lo = Math.max(lo, -p95 * 1.12);
-    }
+  if (!validTs.length) {
+    host.innerHTML = '<div class="us-empty">暂无按日数据（需跨过零点后才出现第一天）。</div>';
+    const lgBad = $('bhDailyLegend');
+    if (lgBad) lgBad.innerHTML = '';
+    host._bhPin = null;
+    bhDailySetFocus($('bhDailyFocus'), bhDailyHintText(), false);
+    return;
   }
+  let minTs = Infinity, maxTs = -Infinity;
+  validTs.forEach(ts => { if (ts < minTs) minTs = ts; if (ts > maxTs) maxTs = ts; });
+  const DAY = 86400000;
+  const totalDays = Math.round((maxTs - minTs) / DAY) + 1;
 
-  // 上下独立缩放 + 各留 12% 余量（不再强制对称）。
-  // 为什么：强制对称（hi=lo=-span）在"几乎只涨"的数据上会把下半区留成
-  // 5 倍空白（实测 +1998/-393 → 轴 ±1998），视觉上又空又怪，且正柱贴顶。
-  // 独立缩放让柱高比例真实反映数值比例。
-  // 边界断言（§十：不得产出物理上不可能的值）：日变化可正可负，故只在
-  // 该侧确有数据时才外扩；两侧都无数据时兜底 ±1 避免除零。
-  if (hi > 0) hi *= 1.12;
-  if (lo < 0) lo *= 1.12;
-  // 单侧有数据时，给另一侧留一点呼吸空间，否则零轴贴边、柱子像被裁掉。
-  if (hi > 0 && lo === 0) lo = -Math.max(1, hi * 0.15);
-  if (lo < 0 && hi === 0) hi = Math.max(1, -lo * 0.15);
-  if (hi === 0 && lo === 0) { hi = 1; lo = -1; }
+  // y 轴范围 = min(low)..max(high) 留 6% 余量；单值/水平时给最小跨度避免除零。
+  let lo = Infinity, hi = -Infinity;
+  agg.forEach(e => {
+    if (e.low < lo) lo = e.low;
+    if (e.high > hi) hi = e.high;
+    if (e.open < lo) lo = e.open;
+    if (e.open > hi) hi = e.open;
+    if (e.close < lo) lo = e.close;
+    if (e.close > hi) hi = e.close;
+  });
+  if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 1; }
+  const baseSpan = hi > lo ? hi - lo : Math.max(1, Math.abs(hi) * 0.01);
+  const pad = baseSpan * 0.06;
+  lo -= pad;
+  hi += pad;
 
-  // 坐标系 1:1（同余额折线，见 measureWidth 注释）。
-  const W = measureWidth(host), H = 180, PL = 56, PR = 12, PT = 14, PB = 34;
+  const W = measureWidth(host), H = 200, PL = 56, PR = 14, PT = 16, PB = 30;
   const iw = W - PL - PR, ih = H - PT - PB;
+  const slot = iw / Math.max(1, totalDays);
+  const bw = Math.min(14, Math.max(3, slot * 0.62));
   const Y = v => PT + ih - ih * ((v - lo) / (hi - lo));
-  const zeroY = Y(0);
+  const xOfIdx = idx => PL + slot * (idx + 0.5);
 
-  const nAcc = Math.max(1, series.length);
-  const groupW = iw / days.length;
-  const bw = Math.max(2, Math.min(14, (groupW - 8 - Math.max(0, nAcc - 1)) / nAcc));
+  let out = '<svg class="bh-daily-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" preserveAspectRatio="xMidYMid meet">';
+  out += '<defs><pattern id="bhKPartial" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+    '<line x1="0" y1="0" x2="0" y2="4" style="stroke:var(--ink);stroke-width:1" opacity=".6"/></pattern></defs>';
 
-  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img">';
-  // 网格（4 档）+ 零轴加粗
+  // y 轴网格 + 刻度（5 档）
   for (let i = 0; i <= 4; i++) {
     const v = lo + (hi - lo) * i / 4;
     const y = Y(v);
-    const isZero = Math.abs(v) < Math.max(hi, -lo) / 8;
-    out += '<line class="' + (isZero ? 'ax' : 'gl') + '" x1="' + PL + '" y1="' + y.toFixed(1) +
-      '" x2="' + (W - PR) + '" y2="' + y.toFixed(1) + '"/>';
-    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' +
-      (v > 0 ? '+' : '') + fmtNum(Math.round(v)) + '</text>';
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+      '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+      '" text-anchor="end">' + esc(fmtNum(Math.round(v))) + '</text>';
   }
-  // 色板序号只按健康系列推进，与折线同一口径（见 bhColorOf 注释）——
-  // 否则同一账号在两张图上颜色不同。
-  const barColor = new Map();
-  let barLive = 0;
-  series.forEach(s => {
-    const dead = bhIsDead(s);
-    barColor.set(s.uid, bhColorOf(s.uid, dead ? 0 : barLive++, dead));
-  });
-  // 每日一组柱
-  days.forEach((day, di) => {
-    const gx = PL + di * groupW;
-    series.forEach((s, si) => {
-      const v = (map.get(s.uid) || {})[day];
-      if (v === undefined) return;
-      const color = barColor.get(s.uid) || 'var(--ink-3)';
-      // 组内柱之间留 1px 缝：无缝隙时相邻两柱会被知觉成一个整体
-      // （格式塔共边界效应），看不出"两根独立的柱"。
-      const gap = nAcc > 1 ? 1 : 0;
-      const x = gx + (groupW - (bw * nAcc + gap * (nAcc - 1))) / 2 + si * (bw + gap);
-      const y0 = Math.min(zeroY, Y(v)), h = Math.max(1, Math.abs(Y(v) - zeroY));
-      const incomplete = fullMap.get(s.uid + '|' + day);
-      // <title> 必须挂在柱子自己身上：作为 <svg> 根的直接子节点时浏览器把它当整图
-      // 说明，于是**所有柱子共用第一条**（issue #289；token 图同理，见 renderUsageChart）。
-      const tip = '<title>' + esc(remarkText(s.uid, s.name || s.uid.slice(0, 8))) + '  ' + esc(day) + '\n' +
-        (v > 0 ? '+' : '') + fmtNum(v) + (incomplete ? '\n⚠️ 该日采样不完整（当天未结束或中途启用）' : '') + '</title>';
-      // 零值画一条中性底痕（与 buka 规范一致：0 值也要可见）
-      if (v === 0) {
-        out += '<rect x="' + x.toFixed(1) + '" y="' + (zeroY - 1).toFixed(1) + '" width="' + bw.toFixed(1) +
-          '" height="2" fill="var(--line)" rx="1">' + tip + '</rect>';
-      } else {
-        // 离群点（超出裁剪后的轴范围）：柱子贴边 + 顶部三角标记，
-        // 让读者一眼看出「这根比轴还高」，而不是误以为它只有这么高。
-        const clippedHi = v > hi, clippedLo = v < lo;
-        out += '<rect x="' + x.toFixed(1) + '" y="' + y0.toFixed(1) + '" width="' + bw.toFixed(1) +
-          '" height="' + h.toFixed(1) + '" fill="' + (v > 0 ? 'var(--ok)' : 'var(--bad)') + '"' +
-          (incomplete ? ' opacity=".38" stroke="' + color + '" stroke-width="1" stroke-dasharray="2 2"' : '') +
-          ' rx="1.5">' + tip + '</rect>';
-        if (clippedHi || clippedLo) {
-          const ty = clippedHi ? PT : PT + ih;
-          out += '<path d="M' + (x + bw / 2).toFixed(1) + ' ' + (clippedHi ? ty : ty - 5).toFixed(1) +
-            ' l-3.5 ' + (clippedHi ? 5 : -5) + ' h7 z" fill="var(--ink-2)" opacity=".9">' +
-            '<title>超出纵轴范围（已裁剪），实际 ' + (v > 0 ? '+' : '') + fmtNum(v) + '</title></path>';
-        }
-      }
-    });
-    // x 轴日期标签（稀疏）
-    // 与上方「积分水位」图同一口径（天数 / 3 + 1，夹在 2~10 之间），保证可纵向对照。
-    const every = Math.max(1, Math.ceil(days.length / Math.max(2, Math.min(10, Math.ceil(days.length / 3) + 1))));
-    if (di % every === 0) {
-      out += '<text class="tk" x="' + (gx + groupW / 2).toFixed(1) + '" y="' + (H - 12) +
-        '" text-anchor="middle">' + esc(day.slice(5)) + '</text>';
+  out += '<line class="ax" x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - PR) +
+    '" y2="' + (PT + ih) + '"/>';
+
+  const xs = [], xsDays = [], dayPos = {};
+  agg.forEach(e => {
+    const ts = bhDayParse(e.day);
+    if (ts === null) return;
+    const idx = Math.round((ts - minTs) / DAY);
+    const cx = xOfIdx(idx);
+    const color = e.close > e.open ? 'var(--ok)' : (e.close < e.open ? 'var(--bad)' : 'var(--ink-3)');
+    const yHigh = Y(e.high), yLow = Y(e.low), yOpen = Y(e.open), yClose = Y(e.close);
+    xs.push(cx);
+    xsDays.push(e.day);
+    dayPos[e.day] = { x: cx, y: yHigh };
+    let cls = 'bh-k-candle';
+    if (e.close > e.open) cls += ' is-up';
+    else if (e.close < e.open) cls += ' is-down';
+    else cls += ' is-doji';
+    if (!e.full) cls += ' is-partial';
+    out += '<g class="' + cls + '" data-bh-k-day="' + esc(e.day) + '" role="img" aria-label="' +
+      esc(bhDailyAria(e)) + '">';
+    out += '<rect class="bh-k-hit" x="' + (cx - slot / 2).toFixed(2) + '" y="' + PT +
+      '" width="' + slot.toFixed(2) + '" height="' + ih + '"/>';
+    out += '<line class="bh-k-wick" x1="' + cx.toFixed(1) + '" y1="' + yHigh.toFixed(1) +
+      '" x2="' + cx.toFixed(1) + '" y2="' + yLow.toFixed(1) + '" stroke="' + color + '" stroke-width="1"/>';
+    if (e.close !== e.open) {
+      const yTop = Math.min(yOpen, yClose);
+      const bodyH = Math.max(1, Math.abs(yOpen - yClose));
+      out += '<rect class="bh-k-body" x="' + (cx - bw / 2).toFixed(2) + '" y="' + yTop.toFixed(2) +
+        '" width="' + bw.toFixed(2) + '" height="' + bodyH.toFixed(2) + '" fill="' + color + '" rx="0.6"/>';
+    } else {
+      out += '<line class="bh-k-body bh-k-doji" x1="' + (cx - bw / 2).toFixed(2) + '" x2="' +
+        (cx + bw / 2).toFixed(2) + '" y1="' + yClose.toFixed(1) + '" y2="' + yClose.toFixed(1) +
+        '" stroke="var(--ink-3)" stroke-width="1.2"/>';
     }
+    if (!e.full) {
+      const sy = Math.min(yHigh, yLow);
+      const sh = Math.max(1, Math.abs(yLow - yHigh));
+      out += '<rect class="bh-k-stripe" x="' + (cx - bw / 2).toFixed(2) + '" y="' + sy.toFixed(2) +
+        '" width="' + bw.toFixed(2) + '" height="' + sh.toFixed(2) + '" fill="url(#bhKPartial)"/>';
+    }
+    out += '</g>';
   });
-  out += '</svg>';
+
+  // x 轴稀疏日期标签（MM-DD）
+  const every = Math.max(1,
+    Math.ceil(totalDays / Math.max(2, Math.min(10, Math.ceil(totalDays / 3) + 1))));
+  for (let idx = 0; idx < totalDays; idx++) {
+    if (idx % every !== 0) continue;
+    const day = bhDayFmt(minTs + idx * DAY);
+    const cx = xOfIdx(idx);
+    const anchor = cx < PL + 16 ? 'start' : (cx > W - PR - 16 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + cx.toFixed(1) + '" y="' + (H - 10) +
+      '" text-anchor="' + anchor + '">' + esc(day.slice(5)) + '</text>';
+  }
+  out += '<line class="bh-k-cross" x1="0" y1="' + PT + '" x2="0" y2="' + (PT + ih) +
+    '" visibility="hidden"/>';
+  out += '</svg><div class="chart-tooltip bh-daytip" role="tooltip"></div>';
   host.innerHTML = out;
 
-  // 图例：柱色表示**涨跌**（绿=净增、红=净减），不表示账号——账号由组内
-  // 左→右的位置区分（与下方表格行序一致）。故这里只说明颜色语义，
-  // 再按位置列出账号顺序，避免"颜色=账号"的错误暗示。
   const lg = $('bhDailyLegend');
   if (lg) lg.innerHTML =
-    '<span class="lg-key"><i class="sw" style="background:var(--ok)"></i>净增</span>' +
-    '<span class="lg-key"><i class="sw" style="background:var(--bad)"></i>净减</span>' +
-    '<span class="lg-sep"></span>' +
-    '<span class="lg-order">组内左→右：' +
-    series.map((s, i) => (i + 1) + '. ' + remarkName(s.uid, esc(s.name || s.uid.slice(0, 8)))).join('　') +
-    '</span>';
+    '<span class="lg-key"><i class="sw" style="background:var(--ok)"></i>绿=收>开</span>' +
+    '<span class="lg-key"><i class="sw" style="background:var(--bad)"></i>红=收<开</span>' +
+    '<span class="lg-key"><i class="sw bh-k-lg-wick" aria-hidden="true"></i>— 影线=日内高低</span>' +
+    '<span class="lg-key"><i class="sw bh-k-lg-partial" aria-hidden="true"></i>斜纹=采样不完整</span>';
+
+  const focus = $('bhDailyFocus');
+  const svg = host.querySelector ? host.querySelector('svg') : null;
+  const tip = host.querySelector ? host.querySelector('.bh-daytip') : null;
+  const cross = host.querySelector ? host.querySelector('.bh-k-cross') : null;
+  if (host._bhPin && !byDay[host._bhPin]) host._bhPin = null;
+  function findCandle(day) {
+    if (!host.querySelector || !day) return null;
+    try { return host.querySelector('.bh-k-candle[data-bh-k-day="' + day + '"]'); }
+    catch (e) { return null; }
+  }
+  let pinnedEl = null;
+  if (host._bhPin) pinnedEl = findCandle(host._bhPin);
+  let hoverEl = null;
+  function setHover(day) {
+    if (hoverEl && hoverEl.classList) hoverEl.classList.remove('is-hover');
+    hoverEl = day ? findCandle(day) : null;
+    if (hoverEl && hoverEl.classList) hoverEl.classList.add('is-hover');
+  }
+  function setCross(x) {
+    if (!cross || !cross.setAttribute) return;
+    if (x == null) { cross.setAttribute('visibility', 'hidden'); return; }
+    cross.setAttribute('x1', x.toFixed(1));
+    cross.setAttribute('x2', x.toFixed(1));
+    cross.setAttribute('visibility', 'visible');
+  }
+  function showTip(day) {
+    const e = byDay[day], pos = dayPos[day];
+    if (!tip || !e || !pos) return;
+    tip.innerHTML = bhDailyTipHtml(e);
+    if (tip.classList) tip.classList.add('show');
+    const r = svg && svg.getBoundingClientRect ? svg.getBoundingClientRect()
+      : (host.getBoundingClientRect ? host.getBoundingClientRect() : null);
+    if (tip.style && r && host.getBoundingClientRect) {
+      const hr = host.getBoundingClientRect();
+      let left = (r.left - hr.left) + (pos.x / W) * r.width;
+      const w = hr.width || 0;
+      if (w > 0) {
+        const clampPad = Math.min(80, w / 2);
+        left = Math.max(clampPad, Math.min(w - clampPad, left));
+      }
+      const top = (r.top - hr.top) + (pos.y / H) * r.height;
+      tip.style.left = left + 'px';
+      tip.style.top = top + 'px';
+    }
+  }
+  function hideTip() { if (tip && tip.classList) tip.classList.remove('show'); }
+  function syncFocus() {
+    const e = host._bhPin ? byDay[host._bhPin] : null;
+    bhDailySetFocus(focus, e ? bhDailyFocusSummary(e) : bhDailyHintText(), !!host._bhPin);
+  }
+  function syncPinClass(cell) {
+    if (pinnedEl && pinnedEl !== cell && pinnedEl.classList) pinnedEl.classList.remove('is-pinned');
+    pinnedEl = cell || null;
+    if (pinnedEl && pinnedEl.classList) pinnedEl.classList.add('is-pinned');
+  }
+  syncFocus();
+  if (host._bhPin && pinnedEl) {
+    syncPinClass(pinnedEl);
+    showTip(host._bhPin);
+  }
+  // 属性赋值（非 addEventListener）：innerHTML 重渲染后天然去重。
+  host.onmousemove = function (ev) {
+    const r = svg && svg.getBoundingClientRect ? svg.getBoundingClientRect()
+      : (host.getBoundingClientRect ? host.getBoundingClientRect() : null);
+    if (!r || !r.width) return;
+    const mx = ((ev && ev.clientX != null ? ev.clientX : 0) - r.left) / r.width * W;
+    const idx = bhKNearestX(xs, mx);
+    if (idx < 0) return;
+    const day = xsDays[idx];
+    setHover(day);
+    setCross(xs[idx]);
+    showTip(day);
+  };
+  host.onmouseleave = function () {
+    setHover(null);
+    setCross(null);
+    if (host._bhPin && byDay[host._bhPin]) showTip(host._bhPin);
+    else hideTip();
+  };
+  host.onclick = function (ev) {
+    const g = bhKTarget(ev && ev.target, host);
+    if (!g) {
+      if (host._bhPin) {
+        host._bhPin = null;
+        syncPinClass(null);
+        syncFocus();
+        hideTip();
+      }
+      return;
+    }
+    const day = g.getAttribute('data-bh-k-day');
+    if (!day || !byDay[day]) return;
+    if (host._bhPin === day) {
+      host._bhPin = null;
+      syncPinClass(null);
+      syncFocus();
+      hideTip();
+    } else {
+      host._bhPin = day;
+      syncPinClass(g);
+      syncFocus();
+      showTip(day);
+    }
+  };
 }
+
 /* 取某账号的「今日/昨日」变化（用于表格列）。 */
 function dayChangeOf(s, which) {
   const d = s.daily || [];
@@ -7155,7 +8565,7 @@ async function loadBalance() {
     const rows = inRealm.filter(s => !isDead(s));
     const deadRows = inRealm.filter(isDead);
     renderBalanceChart(inRealm);  // 折线画全部：失效号用灰线保留历史轨迹（表格才做统计剔除）
-    renderDailyBars(inRealm);    // 同上：柱子也画全，灰线/灰柱表示已失效
+    renderDailyBars(inRealm);    // 同上：热力图行也画全，失效号整行降透明度并标「·已失效」
     // 分域小计：同域内可加（语义成立）；**不做跨域总计**——cn 与 global 的
     // 积分不同源、不可互换，相加得出的数没有意义（见 BH_REALMS 注释）。
     let total = 0, delta = 0;
