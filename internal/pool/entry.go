@@ -92,13 +92,14 @@ type Status struct {
 	// DailyCreditSpent / DailyCreditLimit / DailyCreditCapped 每账号每日积分预算
 	// （config pool.daily_credit_limit）。Spent = 当日累计实扣 usage.credit（跨模型
 	// 求和，CST 自然日切日）；Limit = 配置值（0 = 未启用）；Capped = Limit > 0 且
-	// Spent >= Limit——此时该号不参与选号（粘性路径解绑换号），次日 0 点恢复。
+	// Spent >= Limit。
 	// 上游插件 dsh-free-egg-credits 直接读这三个键渲染「已用/上限」，别改名。
 	// 不加 omitempty：与 credits / consecutive_fails 同口径，零值也要显式出现，
 	// 否则消费方分不清「0」与「这个网关没这个功能」。
-	DailyCreditSpent  float64 `json:"daily_credit_spent"`
-	DailyCreditLimit  float64 `json:"daily_credit_limit"`
-	DailyCreditCapped bool    `json:"daily_credit_capped"`
+	DailyCreditSpent      float64 `json:"daily_credit_spent"`
+	DailyCreditLimit      float64 `json:"daily_credit_limit"`
+	DailyCreditCapped     bool    `json:"daily_credit_capped"`
+	DailyCreditExemptFree bool    `json:"daily_credit_exempt_free,omitempty"`
 	// LatencyEWMA 账号级首字节耗时指数加权平均（毫秒，0 = 尚无样本）。
 	// 只为可观测：选号降权用的是内部值，这里透出便于验证「慢号是否真被压下去」。
 	LatencyEWMA int64 `json:"latency_ewma,omitempty"`

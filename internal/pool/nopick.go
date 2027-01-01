@@ -70,7 +70,7 @@ func (p *Pool) NoPickForRealm(model, realm string, tried map[string]bool) NoPick
 			n.Cooling++
 		case p.floorBlockedForRealmModel(e, model, realm, now):
 			n.Floor++
-		case p.dailyCapped(e, now):
+		case p.dailyBlocked(e, model, now):
 			// 满额不是冷却：混进 Cooling 会让运维按「号挂了」去查（同 RulesBlocked 口径）。
 			n.DailyCapped++
 		default:

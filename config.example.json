@@ -195,6 +195,7 @@
     "credit_floor": 100,
     "credit_floor_max_rate": 0,
     "daily_credit_limit": 0,
+    "daily_credit_exempt_free": false,
     "min_dispatch_interval": "0",
     "min_dispatch_jitter": "0",
     "dispatch_max_wait": "2s",

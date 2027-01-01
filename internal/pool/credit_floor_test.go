@@ -444,6 +444,70 @@ func TestDailyCreditLimitDefaultOff(t *testing.T) {
 	}
 }
 
+func TestDailyCreditExemptFree(t *testing.T) {
+	withNoPickGap(t)
+	p := New("")
+	a := &auth.Auth{UID: "u"}
+	auth.BackfillRealmFor(a, "global")
+	p.Add(a)
+	p.SetCredits("u", 1000, 1000)
+	p.SetModelRateOf(rates(map[string]map[string]string{
+		"global": {"free": "0.00", "paid": "0.1", "bad": "?", "limited": "0"},
+		"cn":     {"free": "1", "paid": "0"},
+	}))
+	p.SetDailyCreditLimit(10)
+	p.NoteModelCost("u", "paid", 10, 1000)
+	check := func(model string, want bool) {
+		t.Helper()
+		available, _ := p.CapacityForModel(model, "global")
+		noPick := p.NoPickForRealm(model, "global", nil)
+		normal := p.PickExcludingForRealm(nil, model, "global") != nil
+		sticky := p.PickByUIDForModel("u", model) != nil
+		if normal != want || sticky != want || (available == 1) != want || (noPick.DailyCapped == 0) != want {
+			t.Fatalf("%q: normal=%v sticky=%v available=%d capped=%d want eligible=%v", model, normal, sticky, available, noPick.DailyCapped, want)
+		}
+	}
+	check("free", false)
+	p.SetDailyCreditPolicy(10, true)
+	check("free", true)
+	for _, model := range []string{"paid", "bad", "unknown", ""} {
+		check(model, false)
+	}
+	p.NoteModelCost("u", "free", 0.5, 1000)
+	if s := p.List()[0]; !s.DailyCreditExemptFree || !s.DailyCreditCapped || s.DailyCreditSpent != 10.5 || p.ServableNow() {
+		t.Fatal("exemption changed accounting or model-less availability")
+	}
+	p.SetDailyCreditPolicy(10, false)
+	check("free", false)
+	p.SetDailyCreditPolicy(10, true)
+	p.SetMaxInFlight(1)
+	if !p.Acquire("u") || !p.SlotWaitForRealm("free", "global") || p.SlotWaitForRealm("paid", "global") {
+		t.Fatal("slot wait must follow model eligibility")
+	}
+	p.Release("u")
+	p.SetExpiringFirst(true, 4)
+	p.SetExpiringFirstPolicy(50, false)
+	p.SetCreditsSnapshot("u", expFirstSnapshot(990, expFirstBucket(time.Now(), 120, 1)))
+	if !p.HasExpiringFirstCandidate("free", "global") || p.HasExpiringFirstCandidate("paid", "global") {
+		t.Fatal("expiry priority must follow model eligibility")
+	}
+	pick := func(m string) bool { return p.PickExcludingForRealm(nil, m, "global") != nil }
+	p.Pause("u")
+	if pick("free") {
+		t.Fatal("paused account selected")
+	}
+	p.Resume("u")
+	p.Cooldown("u", CoolSoft, time.Minute, "test")
+	p.BlockModelBackoff("u", "limited", "test")
+	if !pick("free") || pick("paid") || pick("limited") {
+		t.Fatal("cooldown fallback ignored model eligibility")
+	}
+	p.Cooldown("u", CoolHard, time.Minute, "test")
+	if pick("free") {
+		t.Fatal("hard cooldown bypassed")
+	}
+}
+
 // TestDailyCreditLimitBlocksSpentAccount 单账号到线即退出选号，其他号照常接单。
 // 判据与上游一致：spent >= limit（等于上限也算满）。
 func TestDailyCreditLimitBlocksSpentAccount(t *testing.T) {
