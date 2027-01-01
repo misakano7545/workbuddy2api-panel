@@ -1522,8 +1522,10 @@ function renderRealmCreditTile(valId, metaId, expId, info) {
 // 用独立监听而不是塞进 accBody 的委托：它在 thead 里，不在表格体的事件流上。
 // 同时绑 keydown，让它对键盘用户等价于一个按钮（role=button + tabindex 已给）。
 const whHelp = $('whHelp');
-if (whHelp) {
-  whHelp.addEventListener('click', showWeightHelp);
+// 切片测试只截取一部分 app.js：showWeightHelp 可能不在切片内，typeof 守卫避免顶层
+// 立即求值 ReferenceError（真实页面 showWeightHelp 已声明，正常绑定）。
+if (whHelp && typeof showWeightHelp === 'function') {
+  whHelp.addEventListener('click', () => showWeightHelp());
   whHelp.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); showWeightHelp(); }
   });
