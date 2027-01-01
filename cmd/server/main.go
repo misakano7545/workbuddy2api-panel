@@ -304,7 +304,14 @@ func main() {
 	up.UserAgent = cfg.Upstream.UserAgent
 	up.ClientVersion = cfg.Upstream.ClientVersion
 	up.CliVersion = cfg.Upstream.CliVersion
-	up.ClientPlatform = cfg.Upstream.ClientPlatform
+	// CN 协议档显式落到上游 Client：codebuddy（默认）/ workbuddy（桌面回退）。
+	up.CNProtocol = cfg.Upstream.CNProtocol
+	if up.CNProtocol == "workbuddy" || cfg.Upstream.ClientPlatform == "linux" {
+		up.ClientPlatform = cfg.Upstream.ClientPlatform
+	} else {
+		up.ClientPlatform = "codebuddy"
+	}
+	panel.SetCNProtocolDefault(cfg.Upstream.CNProtocol)
 	up.ClientName = cfg.Upstream.ClientName
 	up.SetDeviceTokenConfig(cfg.Upstream.DeviceToken, cfg.Upstream.DeviceTokenFile, cfg.Upstream.DeviceTokenIntl)
 	up.SetDeviceTokenMaxLen(cfg.Upstream.DeviceTokenMaxLen)
@@ -1396,6 +1403,7 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("upstream.client_version", current.Upstream.ClientVersion, next.Upstream.ClientVersion)
 	changed("upstream.cli_version", current.Upstream.CliVersion, next.Upstream.CliVersion)
 	changed("upstream.client_platform", current.Upstream.ClientPlatform, next.Upstream.ClientPlatform)
+	changed("upstream.cn_protocol", current.Upstream.CNProtocol, next.Upstream.CNProtocol)
 	changed("upstream.client_name", current.Upstream.ClientName, next.Upstream.ClientName)
 	changed("upstream.passthrough_ip", current.Upstream.PassthroughIP, next.Upstream.PassthroughIP)
 	changed("features.three_d_auto_token", current.Features.ThreeDAutoToken, next.Features.ThreeDAutoToken)

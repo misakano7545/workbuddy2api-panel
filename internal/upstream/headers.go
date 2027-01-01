@@ -3,6 +3,7 @@
 package upstream
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -113,11 +114,34 @@ const (
 	linuxDeviceTokenError     = "Turing SDK is only supported on desktop macOS and Windows (curre"
 	// linuxClientSDKVersion Linux 5.11.8 内置 CLI 的 openai-node 版本（Windows 5.13.2 是 7.39.0）。
 	linuxClientSDKVersion = "6.25.0"
+	// codebuddy CN 协议档（默认）对齐 @tencent-ai/codebuddy-code@2.191.3 Linux CLI。
+	codeBuddyCLIVersion        = "2.191.3"
+	codeBuddyCLIUA             = "CLI/" + codeBuddyCLIVersion + " CodeBuddy/" + codeBuddyCLIVersion
+	codeBuddyClientNodeVersion = "v24.21.0"
+	codeBuddyAgentRuntime      = "other"
+	codeBuddyFeatureModule     = "cli_local"
 )
+
+// codeBuddyCLIFor 是否按 CN codebuddy 协议档（默认 Linux CLI 2.191.3）出站：仅 CN 号。
+func (c *Client) codeBuddyCLIFor(a *auth.Auth) bool {
+	if c == nil || a == nil || a.IsGlobal() || c.CNProtocol != "codebuddy" {
+		return false
+	}
+	return c.ClientPlatform != "workbuddy" && c.ClientPlatform != "linux"
+}
 
 // linuxClientFor 是否按实验性 Linux 客户端身份出站：仅 CN 号（国际版无 Linux 抓包，保持 Windows）。
 func (c *Client) linuxClientFor(a *auth.Auth) bool {
 	return c != nil && c.ClientPlatform == "linux" && a != nil && !a.IsGlobal()
+}
+
+// cliUAFor 返回 5 个变更接口的生效 User-Agent：CN codebuddy 档恒为 CLI UA，
+// 其余保持显式配置或默认桌面形态。
+func (c *Client) cliUAFor(a *auth.Auth) string {
+	if c.codeBuddyCLIFor(a) {
+		return codeBuddyCLIUA
+	}
+	return c.userAgent(a)
 }
 
 // acpConnectionID 官方 Linux 5.11.8 chat 带 acp-connection-id（一个 CLI 进程一条 ACP
@@ -201,6 +225,12 @@ func (c *Client) injectClientIdentityHeaders(req *http.Request, a *auth.Auth) {
 	// 真机侧该头由 origin 拦截器注入、与登录态无关，但网关没有匿名出站的真实样本，
 	// 不在这里凭空扩面。
 	if a == nil {
+		return
+	}
+	if c.codeBuddyCLIFor(a) {
+		req.Header.Set("X-Client-Version", codeBuddyCLIVersion)
+		req.Header.Set("X-Client-Platform", "linux")
+		req.Header.Set("X-Client-Product", "CodeBuddy")
 		return
 	}
 	req.Header.Set("X-Client-Version", c.clientVersion(a))
@@ -326,6 +356,9 @@ func (c *Client) v3ProbeUALite(a *auth.Auth) string {
 // CN 下与 userAgent() 同值（品牌段本来就是驼峰），只有 global 会分叉——旧实现让
 // global 的 RPC 请求也发 `WorkBuddy/…` 首段，与真机不符。
 func (c *Client) rpcUAFor(a *auth.Auth) string {
+	if c.codeBuddyCLIFor(a) {
+		return codeBuddyCLIUA
+	}
 	if c != nil && c.UserAgent != "" {
 		return c.UserAgent
 	}
@@ -396,6 +429,10 @@ func (c *Client) checkinUA(a *auth.Auth) string {
 
 // injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空 token）。
 func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
+	if c.codeBuddyCLIFor(a) {
+		// codebuddy Linux CLI 不加载 Turing SDK，绝不带 X-Device-Token / X-Device-Token-Error。
+		return
+	}
 	if c.linuxClientFor(a) {
 		// Linux 官方客户端没有可用 SDK（turing-sdk 只编 darwin/win32）：不报
 		// TURING_UNAVAILABLE，而是 SDK 平台报错原文；不带令牌（抓包）。
@@ -480,7 +517,7 @@ func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	// （refresh idx 556、/v3/config idx 558 逐头确认）。旧实现在 CommonHeaders 里塞
 	// Origin+Referer，等于给每个 RPC 请求盖一个浏览器痕迹——反而不是客户端形态。
 	// 需要浏览器语义的调用方（登录页 / web 层）自行设置 originRefererFor。
-	req.Header.Set("User-Agent", c.rpcUAFor(a))
+	req.Header.Set("User-Agent", c.cliUAFor(a))
 	// 5.11.3 的 X-Client-* 身份头：按 realm 隔离注入（国际版不发），见
 	// injectClientIdentityHeaders。放在这里是因为 chat / refresh / v3-config /
 	// console 各族都从 CommonHeaders 起头，一处覆盖 RPC 层全部路径。
@@ -617,7 +654,8 @@ type ChatMeta struct {
 // clientIP 为本次请求的客户端 IP（按参数传递，不读共享字段——避免并发串扰）；
 // PassthroughIP=false 或 clientIP 为空时不注入 IP 头。
 // meta 为会话头族元数据（纯新增，不改既有头），见 injectConversationHeaders。
-func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
+// body 为本次出站请求体（可选，用于 custom 模型判定：meta.Model 为空时回落 body.model）。
+func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta, body ...[]byte) {
 	c.CommonHeaders(req, a)
 	// chat 出站头剥离：CommonHeaders 是 REST 层通用形态，桌面端 chat 并不发这几个
 	// （两版客户端真机实测，见 capture/raw3 + capture/raw8 的逐头对照）：
@@ -662,7 +700,7 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	//
 	// 2026-10-30 双版本真机 /v2/chat/completions 实测即上式（同一会话里 RPC 族
 	// 首段是 slug，两族并存本身就是官方形态）。
-	req.Header.Set("User-Agent", c.userAgent(a))
+	req.Header.Set("User-Agent", c.cliUAFor(a))
 	// AccessToken 加锁快照：keepalive 定时刷新会在 a.mu 内改写它，锁外直读构成数据竞争
 	// （见 auth.AccessTokenValue 注释）。
 	if at := a.AccessTokenValue(); at != "" {
@@ -709,7 +747,18 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	// （含 main 与 auxiliary 两条链）。旧实现写死 "true"，与客户端默认态相反。
 	// 2026-10-28 补：值不再写死 false —— privateDataHeaderValue 按账号形态二选一
 	// （企业版默认关模型优化 → true；个人号 → false）。
-	req.Header.Set("X-Private-Data", privateDataHeaderValue(a))
+	if c.codeBuddyCLIFor(a) && !a.IsEnterprise() {
+		// codebuddy CLI 档：个人号 false（企业号保持 true）。
+		req.Header.Set("X-Private-Data", "false")
+	} else {
+		req.Header.Set("X-Private-Data", privateDataHeaderValue(a))
+	}
+	// custom 模型（网关自定义模型名，如 cn:custom-* / custom-* / 带 custom 前缀的
+	// 别名）不带 X-Private-Data：该头按官方模型策略注入，自定义模型没有对应策略。
+	// 仅在 CN codebuddy 协议档生效，切到 workbuddy 时完整恢复桌面行为。
+	if c.codeBuddyCLIFor(a) && (isCustomModel(meta.Model) || (len(body) > 0 && bodyModelIsCustom(body[0]))) {
+		req.Header.Del("X-Private-Data")
+	}
 	// 身份头族（X-Auth-Method / X-Userinfo）：按账号形态条件注入，见
 	// injectIdentityHeaders——个人号三头全不发才是官方形态。
 	// 实验性 Linux 5.11.8 抓包两者都没有（无 X-Auth-Method / X-Userinfo）。
@@ -735,7 +784,11 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	// X-Agent-Runtime: local-agent —— 5.9.3 真机 chat 必带（本地 agent 运行时）。
 	// 值是枚举 ["local-agent","cloud-agent","agent-agent"] 之一，桌面端本地对话取
 	// local-agent；客户端常量表 hK.AGENT_RUNTIME 与 cli resolveAgentRuntime 同源。
-	req.Header.Set("X-Agent-Runtime", agentRuntimeLocal)
+	if c.codeBuddyCLIFor(a) {
+		req.Header.Set("X-Agent-Runtime", codeBuddyAgentRuntime)
+	} else {
+		req.Header.Set("X-Agent-Runtime", agentRuntimeLocal)
+	}
 	// baggage：W3C 传播头，客户端把会话/轮次 ID 以逗号分隔的 k=v 列表塞进去
 	// （真机：buddyId=,buddyName=,codebuddy.session_id=<conv>,codebuddy.conversation_request_id=<req>）。
 	// 注意空值也发（`buddyId=`），是与 OTel baggage 序列化一致的形态，不是漏填。
@@ -773,6 +826,38 @@ func privateDataHeaderValue(a *auth.Auth) string {
 		return "true"
 	}
 	return "false"
+}
+
+// isCustomModel 报告本轮出站模型名是否为自定义模型（meta.Model 为空时回落到
+// 本次出站 body 的 model 字段；ChatHeaders 直接调用方无 meta.Model 时同样覆盖）。
+// 只识别明确的 custom 语义（cn:custom-* / global:custom-* / custom-* / *-custom），
+// 避免误伤官方模型（含混合名）。
+func isCustomModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.IndexByte(m, ':'); i >= 0 {
+		m = m[i+1:]
+	}
+	return m == "custom" || strings.HasPrefix(m, "custom-") ||
+		strings.HasPrefix(m, "custom/") || strings.HasSuffix(m, "-custom")
+}
+
+// bodyModelIsCustom 从出站 chat body 的 model 字段判定自定义模型。
+// 只扫描首个 JSON 对象、上限 64 KiB，失败一律 false（不因解析问题改头）。
+func bodyModelIsCustom(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 64<<10 {
+		trimmed = trimmed[:64<<10]
+	}
+	var obj struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return false
+	}
+	return isCustomModel(obj.Model)
 }
 
 // injectGlobalChatHeaders global 账号的 chat 专属域声明头。
@@ -852,6 +937,10 @@ func (c *Client) injectConversationHeaders(req *http.Request, a *auth.Auth, meta
 	rootReqID := meta.RootRequestID
 	if rootReqID == "" || linux {
 		// Linux 5.11.8 抓包：X-Root-Request-ID 恒等于轮级 X-Conversation-Request-ID。
+		rootReqID = convReqID
+	}
+	if c.codeBuddyCLIFor(a) {
+		// codebuddy CLI 档：X-Root-Request-ID = X-Conversation-Request-ID（32 hex）。
 		rootReqID = convReqID
 	}
 	req.Header.Set("X-Root-Request-ID", rootReqID)
@@ -968,6 +1057,7 @@ const (
 //	X-Parent-Conversation-ID            仅子会话/分叉会话带
 func (c *Client) injectClientSDKHeaders(req *http.Request, a *auth.Auth, agentType string) {
 	linux := c.linuxClientFor(a)
+	codebuddy := c.codeBuddyCLIFor(a)
 	// X-Agent-Type 按场景取（ChatMeta.AgentType）：空 = 用户主对话 main；
 	// auxiliary = 网关自发/辅助链。真机还会出 compaction/subagent/team，网关无对应
 	// 路径，不臆造。旧实现恒发 main，等于让面板任务、夜猫子都自称用户主对话。
@@ -978,24 +1068,32 @@ func (c *Client) injectClientSDKHeaders(req *http.Request, a *auth.Auth, agentTy
 	req.Header.Set("X-Agent-Intent", agentIntentCrf)
 	if !linux {
 		// Linux 5.11.8 抓包没有这两个头（5.13.x 才新增）。
-		req.Header.Set("X-Agent-Core", agentCoreValue)
-		// X-Feature-Module：主对话（本地任务）→ "local-task"；辅助链 → 空串（真机抓包）。
-		fm := featureModuleValue
-		if agentType == agentTypeMain {
-			fm = featureModuleLocalTask
+		if codebuddy {
+			req.Header.Set("X-Agent-Core", "agent-cli")
+			req.Header.Set("X-Feature-Module", codeBuddyFeatureModule)
+		} else {
+			req.Header.Set("X-Agent-Core", agentCoreValue)
+			// X-Feature-Module：主对话（本地任务）→ "local-task"；辅助链 → 空串（真机抓包）。
+			fm := featureModuleValue
+			if agentType == agentTypeMain {
+				fm = featureModuleLocalTask
+			}
+			req.Header.Set("X-Feature-Module", fm)
 		}
-		req.Header.Set("X-Feature-Module", fm)
 	}
 	osName, sdkVer := clientOS, clientSDKVer
+	nodeVer := clientNodeVer
 	if linux {
 		osName, sdkVer = "Linux", linuxClientSDKVersion
+	} else if codebuddy {
+		osName, nodeVer = "Linux", codeBuddyClientNodeVersion
 	}
 	req.Header.Set("X-Stainless-Lang", clientLang)
 	req.Header.Set("X-Stainless-Package-Version", sdkVer)
 	req.Header.Set("X-Stainless-OS", osName)
 	req.Header.Set("X-Stainless-Arch", clientArch)
 	req.Header.Set("X-Stainless-Runtime", clientRuntime)
-	req.Header.Set("X-Stainless-Runtime-Version", clientNodeVer)
+	req.Header.Set("X-Stainless-Runtime-Version", nodeVer)
 	req.Header.Set("X-Stainless-Retry-Count", "0")
 }
 
@@ -1093,6 +1191,9 @@ func (c *Client) attributionClientName() string {
 // ——「同名不同值」比多一个头更容易被规则命中。X-IDE-* 才是承载产品名的地方。
 func (c *Client) injectAttribution(req *http.Request, a *auth.Auth, agentType string) {
 	name := c.attributionClientName()
+	if c.codeBuddyCLIFor(a) {
+		name = "CLI"
+	}
 	// X-Product 是 SKU 段，恒 SaaS：官方两版实测都不是产品名。
 	req.Header.Set("X-Product", "SaaS")
 	if name == "SaaS" {
@@ -1109,7 +1210,11 @@ func (c *Client) injectAttribution(req *http.Request, a *auth.Auth, agentType st
 	req.Header.Set("X-Agent-Purpose", purpose)
 	req.Header.Set("X-IDE-Name", name)
 	req.Header.Set("X-IDE-Type", name)
-	req.Header.Set("X-IDE-Version", c.clientVersion(a))
+	if c.codeBuddyCLIFor(a) {
+		req.Header.Set("X-IDE-Version", codeBuddyCLIVersion)
+	} else {
+		req.Header.Set("X-IDE-Version", c.clientVersion(a))
+	}
 }
 
 // injectClientIP 在 PassthroughIP 开启时把 clientIP 参数透传给上游（三等价头）。

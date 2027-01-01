@@ -27,16 +27,19 @@ func TestVersionConstantsPinShippedDistro(t *testing.T) {
 }
 
 // TestSiteUserAgentLiteral 三条端点 UA 的最终串，同样用字面量钉住。
+// CN 默认档为 CLI 2.191.3，桌面 5.13.2 仅作 workbuddy 回退档。
 func TestSiteUserAgentLiteral(t *testing.T) {
 	const (
-		cnUA = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
-		glUA = "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"
+		cnUA    = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
+		cliCNUA = "CLI/2.191.3 CodeBuddy/2.191.3"
+		glUA    = "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"
 	)
 	for _, c := range []struct {
 		site Site
 		want string
 	}{
-		{For(SiteCN), cnUA},
+		{For(SiteCN), cliCNUA},
+		{ForCNProtocol("workbuddy"), cnUA},
 		{For(SiteIntl), glUA},
 		{For(SiteWorkBuddy), glUA},
 	} {
@@ -53,7 +56,8 @@ func TestAuthURLVersionLiteral(t *testing.T) {
 		site Site
 		want string
 	}{
-		{For(SiteCN), "5.13.2"},
+		{For(SiteCN), "2.191.3"},
+		{ForCNProtocol("workbuddy"), "5.13.2"},
 		{For(SiteIntl), "5.13.4"},
 		{For(SiteWorkBuddy), "5.13.4"},
 	} {

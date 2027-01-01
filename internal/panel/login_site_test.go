@@ -21,7 +21,10 @@ import (
 func withTestSite(t *testing.T, base string, id string) {
 	t.Helper()
 	orig := siteResolver
-	site := loginsite.For(id)
+	site := loginsite.ForCNProtocol(cnProtocolDefault)
+	if id != "" && !strings.EqualFold(id, loginsite.SiteCN) && !strings.EqualFold(id, loginsite.SiteCodeBuddy) {
+		site = loginsite.For(id)
+	}
 	site.API = base
 	site.Origin = base
 	siteResolver = func(want string) loginsite.Site {
@@ -30,7 +33,10 @@ func withTestSite(t *testing.T, base string, id string) {
 		}
 		if loginsite.ValidID(want) {
 			// 其它站点也指向同一测试服务器（handler 只看是否命中测试 host）。
-			other := loginsite.For(want)
+			other := site
+			if !strings.EqualFold(want, loginsite.SiteCN) && !strings.EqualFold(want, loginsite.SiteCodeBuddy) {
+				other = loginsite.For(want)
+			}
 			other.API = base
 			other.Origin = base
 			return other
@@ -40,19 +46,23 @@ func withTestSite(t *testing.T, base string, id string) {
 	t.Cleanup(func() { siteResolver = orig })
 }
 
-// TestLoginSiteFollowsClientPlatform 覆盖 #462 的不一致：client_platform=linux 时
-// 登录链路的授权页 version 与设备码 UA 必须跟运行期同一个版本身份（5.11.8 /
-// CLI 2.176.0），国际版没有 Linux 包保持原样。
+// TestLoginSiteFollowsClientPlatform 覆盖 #462 与 CN 协议档叠加：
+// client_platform=linux 时，workbuddy 桌面回退档的授权页 version 与设备码 UA
+// 必须跟运行期同一个版本身份（5.11.8 / CLI 2.176.0），国际版没有 Linux 包保持原样；
+// 默认 codebuddy 协议档使用 Linux CLI 2.191.3，不受桌面包版本覆盖。
 func TestLoginSiteFollowsClientPlatform(t *testing.T) {
+	origProtocol := cnProtocolDefault
+	SetCNProtocolDefault("workbuddy")
+	defer SetCNProtocolDefault(origProtocol)
 	linux := New(Config{Upstream: &upstream.Client{ClientPlatform: "linux"}})
 	if s := linux.loginSite(loginsite.SiteCN); s.Version != loginsite.ClientVersionLinuxCN ||
 		s.UserAgent != "WorkBuddy/5.11.8 WorkBuddy/5.11.8 CLI/2.176.0" {
-		t.Errorf("linux 下 CN 站点 = {%q %q}，want 5.11.8 / CLI 2.176.0", s.Version, s.UserAgent)
+		t.Errorf("linux 下 workbuddy 回退档 = {%q %q}，want 5.11.8 / CLI 2.176.0", s.Version, s.UserAgent)
 	}
 	if s := linux.loginSite(loginsite.SiteIntl); s.Version != loginsite.ClientVersionWorkBuddyGL {
 		t.Errorf("linux 下国际版 version=%q，want 保持 %q（无 Linux 包）", s.Version, loginsite.ClientVersionWorkBuddyGL)
 	}
-	// 缺省（非 linux）必须零变化，否则所有 Windows 部署的登录身份都被改。
+	// 缺省（非 linux）workbuddy 回退档保留桌面包版本。
 	plain := New(Config{})
 	if s := plain.loginSite(loginsite.SiteCN); s.Version != loginsite.ClientVersionWorkBuddyCN {
 		t.Errorf("缺省 CN version=%q，want %q", s.Version, loginsite.ClientVersionWorkBuddyCN)
@@ -62,6 +72,12 @@ func TestLoginSiteFollowsClientPlatform(t *testing.T) {
 		linux.loginSite(loginsite.SiteCN), "", "")
 	if !strings.Contains(u, "version=5.11.8") {
 		t.Errorf("linux 授权链接 = %q，want version=5.11.8", u)
+	}
+	// 默认 codebuddy 协议档走 Linux CLI 2.191.3，与桌面包无关。
+	SetCNProtocolDefault("codebuddy")
+	if s := New(Config{}).loginSite(loginsite.SiteCN); s.Version != loginsite.ClientVersionCodeBuddyCLI ||
+		s.UserAgent != loginsite.ClientUACodeBuddyCLI {
+		t.Errorf("默认 codebuddy 档 = {%q %q}，want 2.191.3 / CLI 2.191.3 CodeBuddy 2.191.3", s.Version, s.UserAgent)
 	}
 }
 

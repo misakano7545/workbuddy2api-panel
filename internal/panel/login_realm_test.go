@@ -8,11 +8,10 @@ import (
 )
 
 // TestLoginEndpoints realm→端点映射：global 保持历史语义（workbuddy.ai），
-// cn/空/非法值 → copilot.tencent.com（零回归兜底）。
+// cn/空/非法值 → copilot.tencent.com 的 codebuddy 默认协议档（platform=CLI）。
 //
 // platform 取各站点的官方口径（product.json 的 authentication.attributes.platform，
-// 2026-10-30 真机实测）：global(workbuddy.ai)=workbuddy-ai、cn=workbuddy。
-// 旧期望是硬编码的 CLI —— 那是 product.json 的**顶层** platform 字段，不是授权用的那个。
+// 2026-10-30 真机实测）：global(workbuddy.ai)=workbuddy-ai、CN codebuddy CLI=CLI。
 func TestLoginEndpoints(t *testing.T) {
 	cases := []struct {
 		realm      string
@@ -20,9 +19,9 @@ func TestLoginEndpoints(t *testing.T) {
 		wantOrigin string
 	}{
 		{"global", "https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai", "https://www.workbuddy.ai"},
-		{"cn", "https://copilot.tencent.com/v2/plugin/auth/state?platform=workbuddy", "https://www.codebuddy.cn"},
-		{"", "https://copilot.tencent.com/v2/plugin/auth/state?platform=workbuddy", "https://www.codebuddy.cn"},
-		{"weird", "https://copilot.tencent.com/v2/plugin/auth/state?platform=workbuddy", "https://www.codebuddy.cn"},
+		{"cn", "https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI", "https://www.codebuddy.cn"},
+		{"", "https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI", "https://www.codebuddy.cn"},
+		{"weird", "https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI", "https://www.codebuddy.cn"},
 	}
 	for _, c := range cases {
 		t.Run(c.realm, func(t *testing.T) {
@@ -49,8 +48,8 @@ func TestLoginEndpoints(t *testing.T) {
 	}
 }
 
-// TestSiteOrDefault 覆盖面板侧站点归一化：空/未知回落 cn；intl 指向官方国际站
-// （product.json externalDomain），workbuddy 指向旧桌面端。
+// TestSiteOrDefault 覆盖面板侧站点归一化：空/未知回落 codebuddy 默认协议档；
+// intl 指向官方国际站（product.json externalDomain），workbuddy 指向旧桌面端。
 func TestSiteOrDefault(t *testing.T) {
 	cases := []struct {
 		id        string
@@ -58,12 +57,12 @@ func TestSiteOrDefault(t *testing.T) {
 		wantRealm string
 		wantAPI   string
 	}{
-		{id: "", wantID: siteCN, wantRealm: "cn", wantAPI: "https://copilot.tencent.com"},
-		{id: "cn", wantID: siteCN, wantRealm: "cn", wantAPI: "https://copilot.tencent.com"},
+		{id: "", wantID: loginsite.SiteCodeBuddy, wantRealm: "cn", wantAPI: "https://copilot.tencent.com"},
+		{id: "cn", wantID: loginsite.SiteCodeBuddy, wantRealm: "cn", wantAPI: "https://copilot.tencent.com"},
 		{id: "intl", wantID: siteIntl, wantRealm: "global", wantAPI: "https://www.codebuddy.ai"},
 		{id: "workbuddy", wantID: siteWorkBuddy, wantRealm: "global", wantAPI: "https://www.workbuddy.ai"},
 		// 未知值不猜域。
-		{id: "global", wantID: siteCN, wantRealm: "cn", wantAPI: "https://copilot.tencent.com"},
+		{id: "global", wantID: loginsite.SiteCodeBuddy, wantRealm: "cn", wantAPI: "https://copilot.tencent.com"},
 	}
 	for _, c := range cases {
 		s := siteOrDefault(c.id)

@@ -14,14 +14,15 @@ func TestFor(t *testing.T) {
 		wantRealm string
 		wantAPI   string
 	}{
-		{id: "", wantID: SiteCN, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
-		{id: "cn", wantID: SiteCN, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
-		{id: "CN", wantID: SiteCN, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
+		{id: "", wantID: SiteCodeBuddy, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
+		{id: "cn", wantID: SiteCodeBuddy, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
+		{id: "CN", wantID: SiteCodeBuddy, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
+		{id: "codebuddy", wantID: SiteCodeBuddy, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
 		{id: "intl", wantID: SiteIntl, wantRealm: RealmGlobal, wantAPI: "https://www.codebuddy.ai"},
 		{id: "workbuddy", wantID: SiteWorkBuddy, wantRealm: RealmGlobal, wantAPI: "https://www.workbuddy.ai"},
 		// 未知值不猜域，回落国内站。
-		{id: "global", wantID: SiteCN, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
-		{id: "codebuddy.ai", wantID: SiteCN, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
+		{id: "global", wantID: SiteCodeBuddy, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
+		{id: "codebuddy.ai", wantID: SiteCodeBuddy, wantRealm: RealmCN, wantAPI: "https://copilot.tencent.com"},
 	}
 	for _, c := range cases {
 		s := For(c.id)
@@ -40,10 +41,10 @@ func TestForRealm(t *testing.T) {
 		wantID  string
 		wantAPI string
 	}{
-		{realm: "", wantID: SiteCN, wantAPI: "https://copilot.tencent.com"},
-		{realm: "cn", wantID: SiteCN, wantAPI: "https://copilot.tencent.com"},
+		{realm: "", wantID: SiteCodeBuddy, wantAPI: "https://copilot.tencent.com"},
+		{realm: "cn", wantID: SiteCodeBuddy, wantAPI: "https://copilot.tencent.com"},
 		{realm: "global", wantID: SiteWorkBuddy, wantAPI: "https://www.workbuddy.ai"},
-		{realm: "GLOBAL", wantID: SiteCN, wantAPI: "https://copilot.tencent.com"}, // 大小写不敏感未覆盖：按未知回落
+		{realm: "GLOBAL", wantID: SiteCodeBuddy, wantAPI: "https://copilot.tencent.com"}, // 大小写不敏感未覆盖：按未知回落
 	}
 	for _, c := range cases {
 		s := ForRealm(c.realm)
@@ -138,13 +139,18 @@ func TestDecorateAuthURL(t *testing.T) {
 	const base = "https://example.com/login?platform=CLI&state=abc"
 	const sid = "caf6af35-8aa2-4037-89e8-c8a70ffbda5a"
 
-	// CN 补 version + loginSessionId；原有参数一律不动。
+	// CN 默认 codebuddy 档补 version；原有参数一律不动。
 	got := DecorateAuthURL(base, For(SiteCN), "", sid)
-	if !containsParam(t, got, "version", ClientVersionWorkBuddyCN) {
+	if !containsParam(t, got, "version", ClientVersionCodeBuddyCLI) {
 		t.Errorf("cn 站未补 version: %s", got)
 	}
-	if !containsParam(t, got, "loginSessionId", sid) {
-		t.Errorf("cn 站未补 loginSessionId: %s", got)
+	if containsParam(t, got, "loginSessionId", "") {
+		t.Errorf("codebuddy 档不该补 loginSessionId: %s", got)
+	}
+	// 桌面回退档（platform=workbuddy）补 version + loginSessionId。
+	gotDesktop := DecorateAuthURL(base, ForCNProtocol("workbuddy"), "", sid)
+	if !containsParam(t, gotDesktop, "version", ClientVersionWorkBuddyCN) || !containsParam(t, gotDesktop, "loginSessionId", sid) {
+		t.Errorf("cn 桌面回退档未补 version/loginSessionId: %s", gotDesktop)
 	}
 	// 国际版：补 version（当前分发包 5.13.4），但不补 loginSessionId（真机链接里没有）。
 	for _, id := range []string{SiteIntl, SiteWorkBuddy} {
@@ -168,8 +174,8 @@ func TestDecorateAuthURL(t *testing.T) {
 	}
 
 	// platform=workbuddy 的站点（= 国内桌面端）带 nonce。
-	if got := DecorateAuthURL(base, For(SiteCN), "nonce-1", ""); !containsParam(t, got, "ww_device_nonce", "nonce-1") {
-		t.Errorf("cn 站（platform=workbuddy）未补 ww_device_nonce: %s", got)
+	if got := DecorateAuthURL(base, ForCNProtocol("workbuddy"), "nonce-1", ""); !containsParam(t, got, "ww_device_nonce", "nonce-1") {
+		t.Errorf("cn 站桌面回退档（platform=workbuddy）未补 ww_device_nonce: %s", got)
 	}
 	for _, id := range []string{SiteIntl, SiteWorkBuddy} {
 		if got := DecorateAuthURL(base, For(id), "nonce-1", ""); containsParam(t, got, "ww_device_nonce", "") {
@@ -177,7 +183,7 @@ func TestDecorateAuthURL(t *testing.T) {
 		}
 	}
 	// nonce 为空时一律不补（不伪造设备指纹）。
-	if got := DecorateAuthURL(base, For(SiteCN), "", ""); containsParam(t, got, "ww_device_nonce", "") {
+	if got := DecorateAuthURL(base, ForCNProtocol("workbuddy"), "", ""); containsParam(t, got, "ww_device_nonce", "") {
 		t.Errorf("nonce 为空时不该补 ww_device_nonce: %s", got)
 	}
 
@@ -245,12 +251,12 @@ func TestBaseForDomain(t *testing.T) {
 
 // TestValidID 覆盖站点标识校验（CLI flag 解析用）。
 func TestValidID(t *testing.T) {
-	for _, ok := range []string{"cn", "intl", "workbuddy", "CN", " Intl "} {
+	for _, ok := range []string{"cn", "codebuddy", "intl", "workbuddy", "CN", " Intl "} {
 		if !ValidID(ok) {
 			t.Errorf("ValidID(%q)=false want true", ok)
 		}
 	}
-	for _, bad := range []string{"", "global", "codebuddy", "www.codebuddy.ai"} {
+	for _, bad := range []string{"", "global", "www.codebuddy.ai"} {
 		if ValidID(bad) {
 			t.Errorf("ValidID(%q)=true want false", bad)
 		}
@@ -275,13 +281,14 @@ func TestClientUA(t *testing.T) {
 // 三条端点的差异（x-domain / x-no-* / x-device-token / Bearer）见下面各自的子测试。
 func TestEndpointHeaders(t *testing.T) {
 	wantGLUA := "workbuddy-ai/" + ClientVersionWorkBuddyGL + " workbuddy-ai/" + ClientVersionWorkBuddyGL + " CLI/" + ClientVersionBuiltinCLIGL
-	wantCNUA := "WorkBuddy/" + ClientVersionWorkBuddyCN + " WorkBuddy/" + ClientVersionWorkBuddyCN + " CLI/" + ClientVersionBuiltinCLICN
+	wantCNUA := ClientUACodeBuddyCLI
 
 	cases := []struct {
 		site   Site
 		wantUA string
 	}{
-		{For(SiteCN), wantCNUA},
+		{For(SiteCodeBuddy), wantCNUA},
+		{ForCNProtocol("workbuddy"), "WorkBuddy/" + ClientVersionWorkBuddyCN + " WorkBuddy/" + ClientVersionWorkBuddyCN + " CLI/" + ClientVersionBuiltinCLICN},
 		{For(SiteIntl), wantGLUA},
 		{For(SiteWorkBuddy), wantGLUA},
 	}
@@ -309,11 +316,11 @@ func TestEndpointHeaders(t *testing.T) {
 
 // TestLoginEndpointHeaderVariants 三条端点的差异头（真机逐条核对）。
 //
-//	auth/state       x-domain + 4 个 x-no-* + x-custom-channel-id + x-device-token
+//	auth/state       x-domain + 4 个 x-no-* + x-custom-channel-id + x-device-token（workbuddy 回退档）
 //	auth/token       4 个 x-no-*（**唯一没有 x-domain 的端点**）
 //	login/account    x-domain + Bearer + 3 个 x-no-*（无 x-no-authorization）
 func TestLoginEndpointHeaderVariants(t *testing.T) {
-	s := For(SiteCN)
+	s := ForCNProtocol("workbuddy")
 
 	st := s.HeadersForState("v3:abc")
 	for _, k := range []string{"X-Domain", "X-No-Authorization", "X-No-User-Id",
@@ -362,7 +369,7 @@ func TestLoginEndpointHeaderVariants(t *testing.T) {
 
 // TestAuthStateDeviceHeadersCNOnly 国内版 5.13.1 起 /auth/state 带设备头；国际版 5.12.4 尚未引入。
 func TestAuthStateDeviceHeadersCNOnly(t *testing.T) {
-	cn := For(SiteCN).HeadersForState("tok")
+	cn := ForCNProtocol("workbuddy").HeadersForState("tok")
 	id := cn["X-Device-Id"]
 	if id == "" || cn["X-Channel-Device-Id"] != id {
 		t.Fatalf("CN auth/state 设备头缺失或两 id 不一致: id=%q chan=%q", id, cn["X-Channel-Device-Id"])

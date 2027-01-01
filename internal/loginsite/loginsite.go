@@ -25,6 +25,13 @@ import (
 // 上游 CLI 日更，这个常量要跟着 dist-tag latest 走。
 const ClientVersion = "2.176.0"
 
+// ClientVersionCodeBuddyCLI / ClientUACodeBuddyCLI 国内站 CN 协议档 codebuddy
+// （默认）对齐的 @tencent-ai/codebuddy-code@2.191.3 Linux CLI 身份。
+const (
+	ClientVersionCodeBuddyCLI = "2.191.3"
+	ClientUACodeBuddyCLI      = "CLI/" + ClientVersionCodeBuddyCLI + " CodeBuddy/" + ClientVersionCodeBuddyCLI
+)
+
 // ClientUA 设备授权链路的 User-Agent（CodeBuddy CLI 家族形态）。
 //
 // 仅作**未复核站点**的兜底：WorkBuddy 桌面端（5.13.2 国内 / 5.13.4 国际）的设备码
@@ -64,6 +71,7 @@ const (
 
 // 站点标识（对外 API 取值）。
 const (
+	SiteCodeBuddy = "codebuddy" // CN 协议档：Linux CLI 2.191.3（默认）
 	SiteCN        = "cn"        // 国内站：API copilot.tencent.com，Origin www.codebuddy.cn
 	SiteIntl      = "intl"      // 官方国际站：www.codebuddy.ai（product.json externalDomain）
 	SiteWorkBuddy = "workbuddy" // 旧桌面端国际版：www.workbuddy.ai
@@ -115,6 +123,9 @@ type Site struct {
 	// 复现登录流程），但「写自己的包版本」这条规则在 CN 侧已被风险上下文读取验证，
 	// 故按包版本跟到 5.13.4，而不是停在旧包号。
 	Version string
+	// Protocol 国内站协议档：codebuddy（默认，Linux CLI 2.191.3）/ workbuddy（桌面协议回退）。
+	// 非 CN 站点为空。
+	Protocol string
 }
 
 // 官方域表。两个国际站实测是同一后端（2026-10-24：同一 token 打两域，
@@ -130,6 +141,15 @@ type Site struct {
 //
 // 旧实现一律发 platform=CLI —— 取了顶层字段，两个真机形态都不符。
 var (
+	siteCodeBuddy = Site{
+		ID: SiteCodeBuddy, Realm: RealmCN,
+		API: "https://copilot.tencent.com", Origin: "https://www.codebuddy.cn",
+		Platform:  "CLI",
+		UserAgent: ClientUACodeBuddyCLI,
+		Domain:    "www.workbuddy.cn",
+		Version:   ClientVersionCodeBuddyCLI,
+		Protocol:  "codebuddy",
+	}
 	siteCN = Site{
 		ID: SiteCN, Realm: RealmCN,
 		API: "https://copilot.tencent.com", Origin: "https://www.codebuddy.cn",
@@ -137,6 +157,7 @@ var (
 		UserAgent: "WorkBuddy/" + ClientVersionWorkBuddyCN + " WorkBuddy/" + ClientVersionWorkBuddyCN + " CLI/" + ClientVersionBuiltinCLICN,
 		Domain:    "www.workbuddy.cn",
 		Version:   ClientVersionWorkBuddyCN,
+		Protocol:  "workbuddy",
 	}
 	siteIntl = Site{
 		ID: SiteIntl, Realm: RealmGlobal,
@@ -160,29 +181,40 @@ var (
 	}
 )
 
-// For 按站点标识返回站点定义；空/未知 → 国内站（零回归）。
+// For 按站点标识返回站点定义；空/未知 → 国内站默认协议档 codebuddy（Linux CLI 2.191.3）。
 func For(id string) Site {
 	switch strings.ToLower(strings.TrimSpace(id)) {
 	case SiteIntl:
 		return siteIntl
 	case SiteWorkBuddy:
 		return siteWorkBuddy
+	case SiteCN, SiteCodeBuddy:
+		return siteCodeBuddy
 	}
-	return siteCN
+	return siteCodeBuddy
 }
 
-// Default 缺省站点（国内站）。
-func Default() Site { return siteCN }
+// Default 缺省站点（国内站 codebuddy 协议档）。
+func Default() Site { return siteCodeBuddy }
+
+// ForCNProtocol 按国内站协议档返回站点定义：codebuddy（默认）/ workbuddy（桌面回退）。
+func ForCNProtocol(protocol string) Site {
+	if strings.EqualFold(strings.TrimSpace(protocol), "workbuddy") {
+		return siteCN
+	}
+	return siteCodeBuddy
+}
 
 // AsLinuxClient 返回版本身份换成官方 Linux 桌面包的副本：授权页 version 与设备码
 // UA 都取 5.11.8 / CLI 2.176.0，UA 形态不变（与 GL 版「形态照抓包、版本段照分发包」
 // 同一规则）。国际版没有 Linux 包，原样返回。
 func (s Site) AsLinuxClient() Site {
-	if s.ID != SiteCN {
+	if s.Realm != RealmCN || s.Protocol == "codebuddy" {
 		return s
 	}
 	s.Version = ClientVersionLinuxCN
 	s.UserAgent = "WorkBuddy/" + ClientVersionLinuxCN + " WorkBuddy/" + ClientVersionLinuxCN + " CLI/" + ClientVersionBuiltinCLILinux
+	s.Protocol = "linux"
 	return s
 }
 
@@ -194,13 +226,13 @@ func ForRealm(realm string) Site {
 	if strings.TrimSpace(realm) == RealmGlobal {
 		return siteWorkBuddy
 	}
-	return siteCN
+	return siteCodeBuddy
 }
 
 // ValidID 报告 id 是否是已知站点标识。
 func ValidID(id string) bool {
 	switch strings.ToLower(strings.TrimSpace(id)) {
-	case SiteCN, SiteIntl, SiteWorkBuddy:
+	case SiteCN, SiteCodeBuddy, SiteIntl, SiteWorkBuddy:
 		return true
 	}
 	return false
@@ -246,6 +278,16 @@ func (s Site) EndpointHeaders() map[string]string {
 		// X-Request-ID：真机三端点恒带（每条一个，纯随机 32 hex，无毫秒前缀）。
 		"X-Request-ID": newTraceID(),
 	}
+}
+
+// cliClientHeaders 国内站 codebuddy 协议档的 CLI 客户端身份头。
+func (s Site) cliClientHeaders(h map[string]string) map[string]string {
+	if s.Protocol == "codebuddy" {
+		h["X-Client-Version"] = ClientVersionCodeBuddyCLI
+		h["X-Client-Platform"] = "linux"
+		h["X-Client-Product"] = "CodeBuddy"
+	}
+	return h
 }
 
 // newTraceID 生成 32 hex 纯随机请求 ID（真机 X-Request-ID 形态：无毫秒前缀）。
@@ -307,6 +349,7 @@ func sentinelNo(noAuth bool) map[string]string {
 //	+ x-device-token（取到才发；空则不发，不伪造）
 func (s Site) HeadersForState(deviceToken string) map[string]string {
 	h := s.EndpointHeaders()
+	s.cliClientHeaders(h)
 	// 只有 POST 带 Content-Type（真机两条 GET 都没有）。
 	h["Content-Type"] = "application/json"
 	h["X-Domain"] = s.host()
@@ -315,18 +358,24 @@ func (s Site) HeadersForState(deviceToken string) map[string]string {
 	for k, v := range sentinelNo(true) {
 		h[k] = v
 	}
-	if deviceToken != "" {
+	if deviceToken != "" && s.Protocol != "codebuddy" {
 		h["X-Device-Token"] = deviceToken
 	}
 	// 国内版 5.13.1 起 /v2/plugin/auth/state 附加的设备头（国际版 5.12.4 尚未引入，不发）。
 	// X-Device-Id / X-Channel-Device-Id 官方是持久化的随机 UUID v4；网关没有可持久化的
 	// 设备身份，按请求随机生成一个 v4 形态的小写 UUID 即可（同为合法形态）。
-	if s.Realm == RealmCN {
+	if s.Realm == RealmCN && s.Protocol != "codebuddy" {
 		if id := NewLoginSessionID(); id != "" {
 			h["X-Device-Id"] = id
 			h["X-Channel-Device-Id"] = id
 		}
 		h["X-Device-Name"] = "MacBook%20Pro"
+	} else if s.Protocol == "codebuddy" {
+		if id := NewLoginSessionID(); id != "" {
+			h["X-Device-Id"] = id
+			h["X-Channel-Device-Id"] = id
+		}
+		h["X-Device-Name"] = "CodeBuddy%20CLI"
 	}
 	return h
 }
@@ -337,6 +386,7 @@ func (s Site) HeadersForState(deviceToken string) map[string]string {
 // 公共头 + 四个 x-no-*，无 x-device-token、无 x-custom-channel-id。
 func (s Site) HeadersForToken() map[string]string {
 	h := s.EndpointHeaders()
+	s.cliClientHeaders(h)
 	for k, v := range sentinelNo(true) {
 		h[k] = v
 	}
@@ -349,9 +399,13 @@ func (s Site) HeadersForToken() map[string]string {
 // 但仍有 x-no-user-id —— token 已发、uid 还没落库，这正是该端点的语义）。
 func (s Site) HeadersForAccount(accessToken string) map[string]string {
 	h := s.EndpointHeaders()
+	s.cliClientHeaders(h)
 	h["X-Domain"] = s.host()
 	for k, v := range sentinelNo(false) {
 		h[k] = v
+	}
+	if s.Protocol == "codebuddy" {
+		h["X-No-Department-Info"] = "true"
 	}
 	if accessToken != "" {
 		h["Authorization"] = "Bearer " + accessToken

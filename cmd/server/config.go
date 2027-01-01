@@ -353,6 +353,9 @@ type Config struct {
 		// X-Device-Token-Error 报 SDK 平台不支持原文、不发设备令牌）；留空 = Windows
 		// 桌面端（默认，5.13.x）。仅装配期生效，改后需重启。
 		ClientPlatform string `json:"client_platform"`
+		// CNProtocol 国内站协议档："codebuddy"（默认，@tencent-ai/codebuddy-code@2.191.3
+		// Linux CLI）/ "workbuddy"（桌面协议回退）。仅装配期生效，改后需重启。
+		CNProtocol string `json:"cn_protocol"`
 		// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。
 		ClientName string `json:"client_name"`
@@ -1431,6 +1434,9 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_CLIENT_PLATFORM"); v != "" {
 		c.Upstream.ClientPlatform = v
 	}
+	if v := os.Getenv("WB2A_CN_PROTOCOL"); v != "" {
+		c.Upstream.CNProtocol = v
+	}
 	if v := os.Getenv("WB2A_CLIENT_NAME"); v != "" {
 		c.Upstream.ClientName = v
 	}
@@ -1604,7 +1610,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_IDLE_TIMEOUT_SECONDS", "upstream.idle_timeout_seconds", "int"}, {"WB2A_USER_AGENT", "upstream.user_agent", ""},
 		{"WB2A_TLS_FINGERPRINT", "upstream.tls_fingerprint", ""},
 		{"WB2A_CLIENT_VERSION", "upstream.client_version", ""}, {"WB2A_CLI_VERSION", "upstream.cli_version", ""},
-		{"WB2A_CLIENT_PLATFORM", "upstream.client_platform", ""},
+		{"WB2A_CLIENT_PLATFORM", "upstream.client_platform", ""}, {"WB2A_CN_PROTOCOL", "upstream.cn_protocol", ""},
 		{"WB2A_CLIENT_NAME", "upstream.client_name", ""}, {"WB2A_DEVICE_TOKEN", "upstream.device_token", ""},
 		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_DEVICE_TOKEN_INTL", "upstream.device_token_intl", "bool"}, {"WB2A_DEVICE_TOKEN_SDK_DIR", "upstream.device_token_sdk_dir", ""}, {"WB2A_DEVICE_TOKEN_NODE", "upstream.device_token_node", ""}, {"WB2A_DEVICE_TOKEN_MAX_LEN", "upstream.device_token_max_len", "int"}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
 		{"WB2A_SANITIZE_FINGERPRINTS", "features.sanitize_blacklist_fingerprints", "bool"},
@@ -1754,10 +1760,18 @@ func (c *Config) normalize() error {
 	switch v := strings.ToLower(strings.TrimSpace(c.Upstream.ClientPlatform)); v {
 	case "", "windows":
 		c.Upstream.ClientPlatform = ""
-	case "linux":
+	case "linux", "workbuddy":
 		c.Upstream.ClientPlatform = v
 	default:
-		return fmt.Errorf("upstream.client_platform: %q 不是合法平台（留空 / windows / linux）", c.Upstream.ClientPlatform)
+		return fmt.Errorf("upstream.client_platform: %q 不是合法平台（留空 / windows / workbuddy / linux）", c.Upstream.ClientPlatform)
+	}
+	switch v := strings.ToLower(strings.TrimSpace(c.Upstream.CNProtocol)); v {
+	case "", "codebuddy":
+		c.Upstream.CNProtocol = "codebuddy"
+	case "workbuddy":
+		c.Upstream.CNProtocol = v
+	default:
+		return fmt.Errorf("upstream.cn_protocol: %q 不是合法协议档（codebuddy / workbuddy）", c.Upstream.CNProtocol)
 	}
 	if err = c.normalizeModelRoutes(); err != nil {
 		return err

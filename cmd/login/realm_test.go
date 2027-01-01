@@ -67,7 +67,7 @@ func TestParseSiteArgs(t *testing.T) {
 		wantRest []string
 		wantErr  bool
 	}{
-		{name: "缺省 cn", args: []string{"url"}, wantID: "cn", wantRest: []string{"url"}},
+		{name: "缺省 cn", args: []string{"url"}, wantID: "codebuddy", wantRest: []string{"url"}},
 		{name: "site=intl", args: []string{"--site=intl", "url"}, wantID: "intl", wantRest: []string{"url"}},
 		{name: "site=workbuddy 分离式", args: []string{"--site", "workbuddy", "poll"}, wantID: "workbuddy", wantRest: []string{"poll"}},
 		{name: "site 大小写归一", args: []string{"--site=INTL", "url"}, wantID: "intl", wantRest: []string{"url"}},
@@ -75,7 +75,7 @@ func TestParseSiteArgs(t *testing.T) {
 		{name: "site 优先于 realm", args: []string{"--site=intl", "--realm=cn", "url"}, wantID: "intl", wantRest: []string{"url"}},
 		// 只传 realm 时保持历史语义（global → workbuddy 旧桌面端）。
 		{name: "realm=global 映射旧桌面端", args: []string{"--realm=global", "url"}, wantID: "workbuddy", wantRest: []string{"url"}},
-		{name: "realm=cn", args: []string{"--realm=cn", "url"}, wantID: "cn", wantRest: []string{"url"}},
+		{name: "realm=cn", args: []string{"--realm=cn", "url"}, wantID: "codebuddy", wantRest: []string{"url"}},
 		{name: "未知 site 报错", args: []string{"--site=global", "url"}, wantErr: true},
 		{name: "site 缺值报错", args: []string{"--site"}, wantErr: true},
 	}

@@ -18,10 +18,14 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
-// TestLoginSendsAndStoresDeviceToken issue #438：配置了设备令牌（环境变量或
-// upstream.device_token_file）时，登录三端点都要带 X-Device-Token，且新号落盘
-// 带 device_token，避免「从签发那一刻就是无设备 session」。
+// TestLoginSendsAndStoresDeviceToken issue #438：在 workbuddy 桌面回退档配置了
+// 设备令牌（环境变量或 upstream.device_token_file）时，登录三端点都要带
+// X-Device-Token，且新号落盘带 device_token，避免「从签发那一刻就是无设备 session」。
+// codebuddy 默认协议档（Linux CLI）按协议规范不发送该头。
 func TestLoginSendsAndStoresDeviceToken(t *testing.T) {
+	origProtocol := cnProtocolDefault
+	SetCNProtocolDefault("workbuddy")
+	defer SetCNProtocolDefault(origProtocol)
 	for _, tc := range []struct {
 		name     string
 		envTok   string

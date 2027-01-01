@@ -48,7 +48,19 @@ const (
 
 // siteResolver 站点表查询入口（测试可替换为指向 httptest 服务器的站点，
 // 否则 loginStart/loginPoll 的单测必须打真实上游）。
-var siteResolver = loginsite.For
+// CN 默认走 codebuddy 协议档；配置 upstream.cn_protocol=workbuddy 可回退桌面协议。
+var siteResolver = func(id string) loginSite {
+	if v := strings.ToLower(strings.TrimSpace(id)); v == "" || v == loginsite.SiteCN || v == loginsite.SiteCodeBuddy {
+		return loginsite.ForCNProtocol(cnProtocolDefault)
+	}
+	return loginsite.For(id)
+}
+
+// SetCNProtocolDefault 由 main 装配期按配置设置（""/"codebuddy" → 默认，
+// "workbuddy" → 桌面回退）。
+func SetCNProtocolDefault(protocol string) { cnProtocolDefault = protocol }
+
+var cnProtocolDefault string
 
 // siteOrDefault 归一化站点标识：空/非法 → cn（老调用零回归）。
 func siteOrDefault(id string) loginSite { return siteResolver(id) }
@@ -66,6 +78,16 @@ func (p *Panel) loginSite(id string) loginSite {
 	s := siteResolver(id)
 	if p.cfg.Upstream != nil && p.cfg.Upstream.ClientPlatform == "linux" {
 		return s.AsLinuxClient()
+	}
+	if s.Protocol == "codebuddy" && !strings.EqualFold(strings.TrimSpace(cnProtocolDefault), "workbuddy") {
+		// 保留 siteResolver 注入的 API/Origin（单测假上游），只替换协议头身份。
+		proto := loginsite.ForCNProtocol("codebuddy")
+		s.Protocol = proto.Protocol
+		s.Platform = proto.Platform
+		s.Version = proto.Version
+		s.UserAgent = proto.UserAgent
+		s.Domain = proto.Domain
+		s.ID = proto.ID
 	}
 	return s
 }
@@ -172,7 +194,7 @@ func stateHeaders(site loginSite, deviceToken string) map[string]string {
 // 那一刻就带设备证明，避免登录后仍被判成无设备 session（issue #438 对照样本）。
 func tokenHeaders(site loginSite, deviceToken string) map[string]string {
 	h := site.HeadersForToken()
-	if deviceToken != "" {
+	if deviceToken != "" && site.Protocol != "codebuddy" {
 		h["X-Device-Token"] = deviceToken
 	}
 	return h

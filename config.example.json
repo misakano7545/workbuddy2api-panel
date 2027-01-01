@@ -111,6 +111,7 @@
     "client_version": "",
     "cli_version": "",
     "client_platform": "",
+    "cn_protocol": "codebuddy",
     "client_name": "",
     "device_token": "",
     "device_token_file": "",

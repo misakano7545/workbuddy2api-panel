@@ -1115,10 +1115,15 @@ type Client struct {
 	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（CN / GL 分发包内置 CLI 都是 2.185.0）。
 	CliVersion string
 
-	// ClientPlatform 出站客户端平台身份（实验，upstream.client_platform）："linux" =
-	// 按官方 Linux 桌面端出站（仅 CN 号，见 headers.go linuxClientFor）；空 = Windows 桌面端。
+	// ClientPlatform 出站客户端平台身份：
+	//   - "" → CN 默认 codebuddy 协议档（@tencent-ai/codebuddy-code@2.191.3 Linux CLI）；
+	//   - "workbuddy" → CN 桌面协议回退（5.13.2）；
+	//   - "linux" → 实验性官方 Linux 桌面端（5.11.8，仅 CN）。
 	// 仅装配期写入（改后需重启），请求路径只读。
 	ClientPlatform string
+
+	// CNProtocol 国内站协议档："" / "codebuddy" → 默认 Linux CLI 2.191.3；"workbuddy" → 桌面回退。
+	CNProtocol string
 
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 	// 空 = 旧行为：X-Product="SaaS"，不设 X-IDE-*（向后兼容，不突变归因）。
@@ -1986,7 +1991,7 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		c.ChatHeaders(req, a, clientIP, meta)
+		c.ChatHeaders(req, a, clientIP, meta, outBody)
 		if gzipped {
 			req.Header.Set("Content-Encoding", "gzip")
 		}
