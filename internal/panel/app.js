@@ -5398,10 +5398,15 @@ function renderUsageChart(series) {
       const x = xOf(p.t).toFixed(1), y = yRate(clamped).toFixed(1);
       const xy = x + ',' + y;
       const gap = prev !== null && isGap(prev, p);
+      if (gap) {
+        // 先把空档之前的实线段 flush 出去，再清空 seg 另起一段——否则整段实线会被丢掉，
+        // 图上只剩散点和虚线跨空档（表现为「命中率不连线」）。
+        flush();
+        seg = [];
+      }
       if (prev && (broken || gap)) {
         out += '<polyline class="hitline hitgap" points="' + prev.xy + ' ' + xy + '"/>';
       }
-      if (gap) seg = []; // 空档之后另起一段实线
       broken = false;
       out += '<circle class="hitdot" cx="' + x + '" cy="' + y + '" r="1.4"/>';
       seg.push(xy);

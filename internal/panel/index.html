@@ -824,6 +824,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
      改成淡青/灰蓝后，它是「背景参考信息」而不是竞争焦点。
      点半径同步缩小（2→1.4）：1682 个点铺满画布时，点太大就糊成色块。 */
   .uschart-body .hitline { fill: none; stroke: color-mix(in srgb, var(--accent) 45%, #8899aa); stroke-width: 1; opacity: .75; }
+  .uschart-body .hitline.hitgap { stroke-dasharray: 3 3; opacity: .55; }
   .uschart-body .hitdot { fill: color-mix(in srgb, var(--accent) 45%, #8899aa); opacity: .55; }
   /* 吐字速率折线：独立一张图，主色实线 + 小圆点（悬停看该桶明细）。 */
   .uschart-body .speedline { fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: .9; }
