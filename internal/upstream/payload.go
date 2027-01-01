@@ -201,10 +201,10 @@ func prepareBodyOpt(src []byte, sanitize, brandGlobal bool, efforts map[string][
 	// client_priority=true 时这里只在「客户端没发档位」时补默认档。
 	policyEffort := applyEffortPolicy(obj, modelName, efforts[modelName], policy, realm)
 	// DeepSeek 思维链开关（见 thinking.go）：注入 thinking.type=enabled + 缺档补默认档。
-	// 先于 normalizeReasoningEffort 执行：补入的默认档也要走既有降级管线，
-	// 模型不支持默认档时自动落到 ≤ 默认档的最高支持档（不出站不合规档位）。
+	// 先于档位对齐执行：补入的默认档同样走 normalizeReasoningEffortWithPolicy
+	// （客户端档位在支持列表内保留；对不上时改用网关目标档）。
 	injectThinking(obj, lookupDefaultEffort(defaultEfforts, modelName))
-	effort := normalizeReasoningEffort(obj, efforts, defaultEfforts)
+	effort := normalizeReasoningEffortWithPolicy(obj, efforts, defaultEfforts, policy, realm)
 	if policyEffort != "" {
 		// 网关写入的目标档已是「解析到支持列表」的结果；降级管线不会再改它，
 		// 但 effective 以实际写入值为准（off/disabled 被改写的场景 normalize
@@ -404,16 +404,27 @@ func requestedEffort(obj map[string]any) string {
 	return ""
 }
 
-// normalizeReasoningEffort 把请求档位对齐到模型支持的档位（snake/camel 双字段兼容），
-// 返回本次最终生效的档位（未携带字段/未知模型/未知档位/模型未缓存 → ""）。
-//   - 请求档位模型支持 → 原样透传
-//   - 不支持 → 取**最近**的支持档；距离相同优先模型声明的默认档，其次偏高的一档
-//   - 未知模型/未知档位/未携带字段/模型未缓存 → 一律透传
+// normalizeReasoningEffort 是 normalizeReasoningEffortWithPolicy 的无策略版本：
+// 未启用网关档位策略（policy=nil）时保持旧的「最近档」降级行为。
+func normalizeReasoningEffort(obj map[string]any, efforts map[string][]string, defaultEfforts map[string]string) string {
+	return normalizeReasoningEffortWithPolicy(obj, efforts, defaultEfforts, nil, "")
+}
+
+// normalizeReasoningEffortWithPolicy 把请求档位对齐到模型支持的档位（snake/camel 双字段兼容），
+// 返回本次最终生效的档位（未携带字段/未知模型/模型未缓存 → ""）。
+// 客户端档位优先：
+//   - 请求档位在模型支持列表内（大小写不敏感）→ 原样保留，不改写；
+//   - 对不上（不在支持列表内，含未知档位）且网关档位策略启用 → 改用网关为该模型解析出的
+//     目标档（ResolveGatewayEffort(DefaultEffortFor(realm, model), supported)；目标为 off 时
+//     改写为关闭思考），不再就近降级；
+//   - 策略未启用或解析不出目标档 → 退回旧的「最近档」逻辑：距离相同优先模型声明的默认档，
+//     其次偏高的一档；未知档位透传；
+//   - 未携带字段/模型未缓存 → 不改写。
 //
 // 为什么不一律降级：Codex 等客户端默认发 medium，而 CN 模型常见档位是 low/high/max
 // （没有 medium）——一律取「≤ 请求档的最高档」会降到 low，比**不携带该字段**时的模型
 // 默认档 high 还弱，客户端完全无感（issue #175）。
-func normalizeReasoningEffort(obj map[string]any, efforts map[string][]string, defaultEfforts map[string]string) string {
+func normalizeReasoningEffortWithPolicy(obj map[string]any, efforts map[string][]string, defaultEfforts map[string]string, policy *EffortPolicy, realm string) string {
 	if len(efforts) == 0 {
 		return ""
 	}
@@ -447,6 +458,28 @@ func normalizeReasoningEffort(obj map[string]any, efforts map[string][]string, d
 		return ""
 	}
 	reqStr = strings.TrimSpace(strings.ToLower(reqStr))
+	// 客户端档位优先：请求档位在模型支持列表内（大小写不敏感）→ 原样保留，不改写。
+	for _, s := range supported {
+		if strings.EqualFold(strings.TrimSpace(s), reqStr) {
+			return strings.TrimSpace(s)
+		}
+	}
+	// 客户端档位对不上（不在模型支持列表内）：网关档位策略启用时改用网关为该模型解析出的
+	// 目标档（model_defaults 精确键 > 裸模型键 > default_effort），不再就近降级。
+	if policy != nil && policy.Enabled {
+		if target := ResolveGatewayEffort(policy.DefaultEffortFor(realm, model), supported); target != "" {
+			if target == EffortOff {
+				disableThinking(obj)
+				log.Printf("reasoning_effort adjusted model=%s %s -> off（客户端档位不在模型支持列表，改用网关档位：关闭思考）", model, reqStr)
+				return EffortOff
+			}
+			obj[key] = target
+			log.Printf("reasoning_effort adjusted model=%s %s -> %s（客户端档位不在模型支持列表，改用网关档位；模型支持 %s）",
+				model, reqStr, target, strings.Join(supported, ","))
+			return target
+		}
+	}
+	// 策略未启用/解析不出目标档：退回旧的最近档逻辑（无策略路径行为不变）。
 	reqIdx, known := effortRank[reqStr]
 	if !known {
 		return ""
@@ -483,7 +516,7 @@ func normalizeReasoningEffort(obj map[string]any, efforts map[string][]string, d
 	}
 	if !strings.EqualFold(best, reqStr) {
 		obj[key] = best
-		log.Printf("reasoning_effort adjusted model=%s %s -> %s（模型支持 %s）",
+		log.Printf("reasoning_effort adjusted model=%s %s -> %s（策略未启用，就近对齐到模型支持档 %s）",
 			model, reqStr, best, strings.Join(supported, ","))
 	}
 	return best

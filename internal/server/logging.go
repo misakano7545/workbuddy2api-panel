@@ -95,7 +95,7 @@ type chatStat struct {
 	// 零值 = 未测量（非流式/未走到上游）。
 	prep, do time.Duration
 
-	// effort 本次实际生效的思考档位（降级后出站值）。
+	// effort 本次实际生效的思考档位（对齐后出站值：客户端档位在支持列表内保留；对不上时改用网关目标档）。
 	// effortReq 客户端原始请求档位（injectThinking 补默认档之前抓的）。
 	// 两者分开的原因见 issue #43：只报生效值时，「客户端设了 max、日志显示 high」
 	// 无法判断是客户端根本没发出去，还是被网关按模型档位表降级了。
@@ -885,8 +885,8 @@ func logChatRowEx(ttfb, total time.Duration, model, mode, uid, nick string, stat
 //
 // effort 为生效档位、effortReq 为客户端原始档位（见 chatStat 字段注释）：
 // 两者相同只报 effort=；不同报 effort=max->high（客户端要什么、实际发出去什么
-// 一眼可见）；客户端关思考（off/none/disabled）时生效值被清空，报客户端原值
-// effort=off；连档位都没带时报 effort=-。
+// 一眼可见：客户端档位对不上模型支持列表时改用网关目标档）；客户端关思考
+// （off/none/disabled）时生效值被清空，报客户端原值 effort=off；连档位都没带时报 effort=-。
 func logChatRowFull(ttfb, total time.Duration, model, mode, uid, nick string, status int, toks int,
 	think int, cacheHit, cacheMiss int, hasCache bool,
 	requestID, outcome string, attempts int, credit float64, hasCredit bool,
@@ -937,9 +937,9 @@ func logChatRowFull(ttfb, total time.Duration, model, mode, uid, nick string, st
 	if do > 0 || prep > 0 {
 		split = fmt.Sprintf(" prep=%dms do=%dms", prep.Milliseconds(), do.Milliseconds())
 	}
-	// 思考档位（见 upstream.normalizeReasoningEffort）：每一行都给出，便于对照
+	// 思考档位（见 upstream.normalizeReasoningEffortWithPolicy）：每一行都给出，便于对照
 	// 「客户端要什么 / 网关实际发什么 / 根本没档位」三类情况：
-	//   - 降级：effort=max->high（issue #43：只报生效值会被读成客户端没发 max）
+	//   - 对不上改用网关档位：effort=medium->high（issue #43：只报生效值会被读成客户端没发 medium）
 	//   - 客户端关思考（off/none/disabled）：生效档位会被清空，显示客户端原值 effort=off
 	//   - 客户端没带、网关补齐了默认档：effort=- ->max（"-" 是客户端侧；别读成降级）
 	//   - 完全没档位：effort=-（网关关闭策略或模型不支持档位时就是这一种）

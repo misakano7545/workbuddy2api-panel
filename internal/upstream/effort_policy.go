@@ -12,6 +12,9 @@
 // 具体档位支持则用、不支持则取 ≤ 该档的最高支持档（没有则用最低支持档），
 // 与 /v1/models 声明的 supportedEfforts 同源于 EffortListing。
 //
+// 档位对不上时（见 payload.go normalizeReasoningEffortWithPolicy）：客户端档位在模型支持
+// 列表内原样保留（客户端优先）；不在列表内且策略启用时改用网关为该模型解析出的目标档
+// （model_defaults 精确键 > 裸模型键 > default_effort），不再就近降级。
 // 目标档也可以是 off（面板「网关档位」下拉里与 supportedEfforts 一起原样列出，
 // 仅 canDisableThinking 的模型才有）：表示该模型在网关侧固定关闭思考。客户端
 // 显式发档位且非 all 作用域时仍保留客户端档位（off 改开关，不越权覆盖 level 的约定）。
