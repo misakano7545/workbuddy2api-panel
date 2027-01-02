@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
@@ -23,11 +24,22 @@ type searchToolFake struct {
 	chatBodies []string
 	searchQ    []string
 	searchFail bool
+	catalog    string
+	hosts      []string // 只记录 chat / search，不含并发目录探测
 }
 
 func (f *searchToolFake) client() *upstream.Client {
 	return &upstream.Client{
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				status := http.StatusOK
+				if f.catalog == "" {
+					status = http.StatusServiceUnavailable
+				}
+				return &http.Response{StatusCode: status, Header: jsonHdr(),
+					Body: io.NopCloser(strings.NewReader(f.catalog))}, nil
+			}
+			f.hosts = append(f.hosts, r.URL.Host)
 			raw, _ := io.ReadAll(r.Body)
 			if strings.HasPrefix(r.URL.Path, "/agenttool/v1/search") {
 				var q struct {
@@ -86,36 +98,16 @@ func newSearchToolHandler(f *searchToolFake) *Handler {
 	return NewHandler(Config{Pool: p, Upstream: f.client()})
 }
 
-// TestAuxiliaryRealmsNoCNFallback 原发裸名先试目标域、无号回退另一域；
-// 显式 cn:/global: 前缀（含别名目标带前缀）不回退。
-func TestAuxiliaryRealmsNoCNFallback(t *testing.T) {
-	cases := []struct {
-		model, alias, realm string
-		want                []string
-	}{
-		{"deepseek-v4-flash", "", "cn", []string{"cn", "global"}},
-		{"deepseek-v4-flash", "cn:deepseek-v4.1-flash", "cn", []string{"cn", "global"}},
-		{"deepseek-v4-flash", "global:deepseek-v4.1-flash", "global", []string{"global", "cn"}},
-		{"cn:deepseek-v4-flash", "cn:deepseek-v4.1-flash", "cn", []string{"cn"}},
-		{"global:deepseek-v4-flash", "global:deepseek-v4.1-flash", "global", []string{"global"}},
-	}
-	for _, tc := range cases {
-		got := auxiliaryRealms(tc.model, tc.alias, tc.realm)
-		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Errorf("auxiliaryRealms(%q,%q,%q) = %v, want %v", tc.model, tc.alias, tc.realm, got, tc.want)
-		}
-	}
-}
-
-// TestSearchAugmentGlobalOnlyPool 池里只有 global 号时，裸名 deepseek-v4-flash
-// 的托管 web_search 仍应完成探测 + 检索 + 注入，而不是被锁死在 cn 域静默降级。
+// TestSearchAugmentGlobalOnlyPool 纯 global 部署显式设置裸名域偏好后，
+// 托管 web_search 仍应完成探测 + 检索 + 注入。
 func TestSearchAugmentGlobalOnlyPool(t *testing.T) {
-	f := &searchToolFake{}
+	f := &searchToolFake{catalog: routeCatalog("deepseek-v4-flash")}
 	up := f.client()
 	up.ChatBaseGlobal = "https://global.fake.example"
 	up.GlobalEnabled = true
 	p := testPoolWith(&auth.Auth{UID: "g1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"})
-	h := NewHandler(Config{Pool: p, Upstream: up, GlobalEnabled: true})
+	h := NewHandler(Config{Pool: p, Upstream: up, GlobalEnabled: true,
+		Live: livecfg.New(livecfg.Snapshot{BareRealm: "global"})})
 
 	chat := []byte(`{"model":"deepseek-v4-flash","max_tokens":1024,"stream":true,` +
 		`"tools":[{"type":"web_search_20250305","name":"web_search"}],` +
@@ -160,8 +152,8 @@ func TestHostedProbeAppliesModelAlias(t *testing.T) {
 	if bare != "deepseek-v4.1-flash" {
 		t.Fatalf("bare = %q, want deepseek-v4.1-flash", bare)
 	}
-	if strings.Join(realms, ",") != "cn,global" {
-		t.Fatalf("realms = %v, want [cn global]", realms)
+	if strings.Join(realms, ",") != "cn" {
+		t.Fatalf("realms = %v, want [cn]", realms)
 	}
 	var probe map[string]any
 	_ = decodeJSON(f.chatBodies[0], &probe)
@@ -170,9 +162,9 @@ func TestHostedProbeAppliesModelAlias(t *testing.T) {
 	}
 }
 
-// TestHostedProbeAliasWithCNPrefixStillFallsBack 别名目标带 cn: 前缀时，
-// 客户端原发裸名仍应允许回退 global（CN 全灭场景）。
-func TestHostedProbeAliasWithCNPrefixStillFallsBack(t *testing.T) {
+// TestHostedProbeAliasWithCNPrefixPinsRealm 别名目标带 cn: 前缀时固定 CN，
+// 不把另一域加入候选，即使客户端原发的是裸名。
+func TestHostedProbeAliasWithCNPrefixPinsRealm(t *testing.T) {
 	f := &searchToolFake{}
 	h := newSearchToolHandler(f)
 	h.cfg.Live = livecfg.New(livecfg.Snapshot{ModelAliases: livecfg.NormalizeModelAliases(
@@ -188,8 +180,8 @@ func TestHostedProbeAliasWithCNPrefixStillFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hostedProbe: %v", err)
 	}
-	if bare != "deepseek-v4.1-flash" || strings.Join(realms, ",") != "cn,global" {
-		t.Fatalf("bare=%q realms=%v, want deepseek-v4.1-flash / [cn global]", bare, realms)
+	if bare != "deepseek-v4.1-flash" || strings.Join(realms, ",") != "cn" {
+		t.Fatalf("bare=%q realms=%v, want deepseek-v4.1-flash / [cn]", bare, realms)
 	}
 }
 
@@ -220,34 +212,108 @@ func TestMessagesWebSearchGlobalPrefixedModel(t *testing.T) {
 	}
 }
 
-// TestMessagesBareAliasDomainFallback CN 全灭 + 别名带 cn: 前缀时，
-// /v1/messages 的裸名请求在主对话与托管 web_search 两侧都回退到 global 号。
-func TestMessagesBareAliasDomainFallback(t *testing.T) {
-	f := &searchToolFake{}
-	up := f.client()
-	up.ChatBaseGlobal = "https://global.fake.example"
-	up.GlobalEnabled = true
-	p := testPoolWith(&auth.Auth{UID: "g1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"})
-	h := NewHandler(Config{
-		Pool: p, Upstream: up, GlobalEnabled: true,
-		Live: livecfg.New(livecfg.Snapshot{ModelAliases: livecfg.NormalizeModelAliases(
-			[]string{"deepseek-v4-flash=cn:deepseek-v4.1-flash"})}),
-	})
-
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(
-		`{"model":"deepseek-v4-flash","max_tokens":1024,"stream":true,`+
-			`"tools":[{"type":"web_search_20250305","name":"web_search"}],`+
-			`"messages":[{"role":"user","content":"玉林的电梯维保新规是什么？"}]}`)))
-
-	if rec.Code != 200 {
-		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+// TestMessagesRealmRoutingMatchesHostedSearch 固定域无号（含冷却、预算和保底）时，
+// 探测/搜索/最终答案都不能偷偷跨域；显式选择 global/auto 仍要求目标目录含模型。
+func TestMessagesRealmRoutingMatchesHostedSearch(t *testing.T) {
+	const model = "deepseek-v4.1-flash"
+	cases := []struct {
+		name, model, pref    string
+		aliases              []string
+		routes               []livecfg.ModelRoute
+		cnBlock, globalBlock string
+		catalog              string
+		globalOff            bool
+		wantRealm            string // 空 = 固定域无号，请求失败且不打 chat/search
+	}{
+		{name: "default-cn", wantRealm: "cn"},
+		{name: "default-cn-absent", cnBlock: "absent"},
+		{name: "fixed-cn-cooling", pref: "cn", cnBlock: "cooling"},
+		{name: "fixed-cn-daily-budget", pref: "cn", cnBlock: "daily"},
+		{name: "fixed-cn-credit-floor", pref: "cn", cnBlock: "floor"},
+		{name: "cn-alias-absent", model: "legacy", pref: "global", aliases: []string{"legacy=cn:" + model}, cnBlock: "absent"},
+		{name: "global-alias-cooling", model: "legacy", aliases: []string{"legacy=global:" + model}, globalBlock: "cooling"},
+		{name: "unprefixed-alias-pins-cn", model: "legacy", pref: "global", aliases: []string{"legacy=" + model}, cnBlock: "absent"},
+		{name: "global-only-preference", pref: "global", cnBlock: "absent", catalog: routeCatalog(model), wantRealm: "global"},
+		{name: "global-only-auto", pref: "auto", cnBlock: "absent", catalog: routeCatalog(model), wantRealm: "global"},
+		{name: "global-missing-model", pref: "global", cnBlock: "absent", catalog: routeCatalog("another-model")},
+		{name: "auto-missing-model", pref: "auto", cnBlock: "absent", catalog: routeCatalog("another-model")},
+		{name: "global-unknown-catalog", pref: "global", cnBlock: "absent"},
+		{name: "global-missing-model-cn-fallback", pref: "global", catalog: routeCatalog("another-model"), wantRealm: "cn"},
+		{name: "global-disabled", pref: "global", cnBlock: "absent", catalog: routeCatalog(model), globalOff: true},
+		{name: "explicit-global", model: "global:" + model, cnBlock: "absent", wantRealm: "global"},
+		{name: "explicit-cn-over-preference", model: "cn:" + model, pref: "global", cnBlock: "absent", catalog: routeCatalog(model)},
+		{name: "global-alias", model: "legacy", aliases: []string{"legacy=global:" + model}, cnBlock: "absent", wantRealm: "global"},
+		{name: "route-before-alias", model: "legacy", pref: "global", aliases: []string{"legacy=cn:wrong-model"},
+			routes: []livecfg.ModelRoute{{Match: "legacy", Target: "global:" + model, OverrideCatalog: true}}, cnBlock: "absent", wantRealm: "global"},
+		{name: "explicit-prefix-skips-route", model: "cn:" + model, cnBlock: "absent",
+			routes: []livecfg.ModelRoute{{Match: model, Target: "global:" + model, OverrideCatalog: true}}},
 	}
-	if len(f.searchQ) != 1 || f.searchQ[0] != "玉林 电梯 维保" {
-		t.Fatalf("检索未发生或检索词不对: %v（chatCalls=%d）", f.searchQ, f.chatCalls)
-	}
-	if !strings.Contains(rec.Body.String(), "http://scjdglj.gxzf.example/1.shtml") {
-		t.Fatalf("响应未回报检索结果: %s", rec.Body.String())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetDynamicModelsCache()
+			t.Cleanup(resetDynamicModelsCache)
+			f := &searchToolFake{catalog: tc.catalog}
+			up := f.client()
+			up.ChatBaseGlobal = "https://global.fake.example"
+			up.GlobalEnabled = !tc.globalOff
+			p := testPoolWith()
+			for _, a := range []struct{ uid, domain, block string }{
+				{"c1", "www.codebuddy.cn", tc.cnBlock},
+				{"g1", "www.workbuddy.ai", tc.globalBlock},
+			} {
+				if a.block == "absent" {
+					continue
+				}
+				p.Add(&auth.Auth{UID: a.uid, AccessToken: "at", ExpiresAt: 9999999999, Domain: a.domain})
+				p.SetCredits(a.uid, 1000, 1000)
+				switch a.block {
+				case "cooling":
+					p.CooldownSoftForModel(a.uid, time.Hour, time.Time{}, model, "6004")
+				case "daily":
+					p.SetDailyCreditLimit(10)
+					p.NoteModelCost(a.uid, model, 10, 1000)
+				case "floor":
+					p.SetCreditFloor(100)
+					p.NoteModelCost(a.uid, model, 1, 1000)
+					p.SetCredits(a.uid, 1, 1)
+				}
+			}
+			h := NewHandler(Config{Pool: p, Upstream: up, GlobalEnabled: !tc.globalOff,
+				Live: livecfg.New(livecfg.Snapshot{BareRealm: tc.pref, ModelRoutes: tc.routes,
+					ModelAliases: livecfg.NormalizeModelAliases(tc.aliases)})})
+			requestModel := tc.model
+			if requestModel == "" {
+				requestModel = model
+			}
+			body := messagesBodyWithTools(`{"type":"web_search_20250305","name":"web_search"}`)
+			body = strings.Replace(body, "glm-5.2", requestModel, 1)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)))
+			if tc.wantRealm == "" {
+				// 流式 /messages 通过 SSE error 事件报告选号失败，HTTP 仍为 200。
+				if !strings.Contains(rec.Body.String(), "event: error\n") || len(f.hosts) != 0 {
+					t.Fatalf("无可用目标域应失败且不发 chat/search: status=%d hosts=%v body=%s", rec.Code, f.hosts, rec.Body)
+				}
+				return
+			}
+			if rec.Code != http.StatusOK || f.chatCalls != 3 || len(f.searchQ) != 1 {
+				t.Fatalf("完整搜索链路失败: status=%d chat=%d search=%v body=%s", rec.Code, f.chatCalls, f.searchQ, rec.Body)
+			}
+			wantHost := "fake.example"
+			if tc.wantRealm == "global" {
+				wantHost = "global.fake.example"
+			}
+			for _, host := range f.hosts {
+				if host != wantHost {
+					t.Fatalf("探测/搜索/最终答案应共用 %s，实际 hosts=%v", wantHost, f.hosts)
+				}
+			}
+			for _, chat := range f.chatBodies {
+				if got := sentModel(t, chat); got != model {
+					t.Fatalf("探测/最终答案模型 = %q，want %q", got, model)
+				}
+			}
+		})
 	}
 }
 

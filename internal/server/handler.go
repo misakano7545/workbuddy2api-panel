@@ -1580,24 +1580,6 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if bareFromClient && modelEcho == "" && !routed {
 		realm = h.bareRealmRoute(bareModel)
 	}
-	// 别名接管的目标自带域指向（如 deepseek-v4-flash=cn:deepseek-v4.1-flash）时，
-	// 若客户端原发裸名且目标域已无可用号，回退到另一域。这样 CN 全灭时托管搜索与
-	// 主对话都能继续走健康的 global 号（与 auxiliaryRealms 同口径）；显式域前缀
-	// 与 models.routes 改道不受影响。
-	if bareFromClient && !routed && h.cfg.GlobalEnabled {
-		if cap, _ := h.cfg.Pool.CapacityForModel(curModel, realm); cap == 0 {
-			other := "global"
-			if realm == "global" {
-				other = "cn"
-			}
-			if capOther, _ := h.cfg.Pool.CapacityForModel(curModel, other); capOther > 0 {
-				log.Printf("INFO: [server] domain fallback for bare model: %s (%s -> %s, no account in %s)",
-					peek.Model, realm, other, realm)
-				realm = other
-				routeModel = other + ":" + bareModel
-			}
-		}
-	}
 	// poolQuotaPair：deepseek-v4.1-flash → deepseek-v4-flash 这一对额外要求「本域账号
 	// 全部处于该模型的 6004 冷却中」才降级（issue #306）。v4.1 的免费窗口是按账号 24h
 	// 各算各的，一个号用完不等于全池用完——只为它降级会把别的号还留着的额度作废。

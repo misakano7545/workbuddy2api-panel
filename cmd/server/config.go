@@ -532,8 +532,8 @@ type Config struct {
 		// 才走 global，否则回 cn；"auto" = 两域目录都已知时按「可接号数」取多，
 		// 平手回 cn。目录未知（未探测/探测失败）的域不参与选择，一律退回 cn——
 		// 宁可回到现状，也不把裸名打到没有这个模型的域上（上游回请求级 4xx，
-		// 换号也没用）。只作用于 chat 主路径（/v1/chat/completions、/v1/messages、
-		// /v1/responses 三协议共用同一入口）；显式 cn: / global: 前缀与别名目标
+		// 换号也没用）。作用于 chat 主路径（/v1/chat/completions、/v1/messages、
+		// /v1/responses）及其托管工具探测、联网检索；显式 cn: / global: 前缀与别名目标
 		// 永远不被改写。面板保存后经 livecfg 热生效，无需重启。
 		BareRealm string `json:"bare_realm"`
 		// Routes 模型路由表（对齐上游 #20）：数组顺序即优先级，首条命中生效。
