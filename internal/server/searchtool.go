@@ -157,22 +157,33 @@ func probeFunctionDescription(name string) string {
 // 取回它对本工具的调用（web_search / image_generation 共用）。err 非 nil 表示探测失败，
 // 调用方降级为普通对话；calls 为空表示模型这一轮没打算用该工具。
 //
-// realms 是按优先级排列的候选域：裸名请求先试 cn、无号再回退 global（纯 global 部署
-// 也能跑辅助搜索）；显式 cn:/global: 前缀只试指定域。搜索与探测必须共用同一组候选域，
-// 否则探测在 global 成功后检索又钉死 cn 会直接失败。
+// realms 只含按主 chat 规则选出的域：routes 优先于 aliases，二者均未命中时裸名
+// 才按 bare_realm 选择（包含目录校验）。固定域无号时不跨域重试；纯 global 部署
+// 可用 global: 前缀、别名/路由目标或 bare_realm=global/auto 显式选择 global。
+// 搜索与探测共用这个域，避免探测在 global 成功后检索又钉死 cn。
 func (h *Handler) hostedProbe(ctx context.Context, obj map[string]any, msgs []any, toolName string) (calls []searchCall, probeMsgs []any, realms []string, bare string, err error) {
 	// realm 前缀是网关侧路由协议：出站与选号一律用裸模型名（与 chat 路径同一口径，
 	// 否则上游对带前缀的名字回 11102「model ... service info not found」）。
 	model := asString(obj["model"])
-	realm, bare := resolveModel(model)
-	// 与主 chat 路径同口径应用 models.aliases：客户端（例如 dsh 网页搜索插件）写死
-	// deepseek-v4-flash 时，别名把它改到目录里真实存在的模型，探测与最终答案一致。
-	aliasTarget := model
-	if target, ok := h.modelAlias(realm, bare); ok && target != "" {
-		aliasTarget = target
-		realm, bare = resolveModel(target)
+	if strings.TrimSpace(model) == "" {
+		model = "auto" // 与主 chat 的省略 model 行为一致
 	}
-	realms = auxiliaryRealms(model, aliasTarget, realm)
+	realm, bare := resolveModel(model)
+	routed := false
+	if bare == model && bare != "auto" {
+		if target, ok := h.routeModelTarget(bare); ok && target != "" {
+			realm, bare = resolveModel(target)
+			routed = true
+		}
+	}
+	if !routed {
+		if target, ok := h.modelAlias(realm, bare); ok && target != "" {
+			realm, bare = resolveModel(target)
+		} else if bare == model {
+			realm = h.bareRealmRoute(bare)
+		}
+	}
+	realms = []string{realm}
 	tools, _ := obj["tools"].([]any)
 	probeTools := append(append([]any{}, tools...), toolProbeFunction(toolName))
 	probe := map[string]any{"model": bare, "messages": msgs, "tools": probeTools, "stream": false}
@@ -190,24 +201,6 @@ func (h *Handler) hostedProbe(ctx context.Context, obj map[string]any, msgs []an
 		return nil, nil, realms, bare, err
 	}
 	return toolCalls(msg, toolName), append(append([]any{}, msgs...), msg), realms, bare, nil
-}
-
-// auxiliaryRealms 辅助搜索/出图探测与检索的候选域顺序。
-// 按**客户端原发名**判断是否显式点名域：原发带 cn:/global: 前缀时只试该域；
-// 原发裸名时优先别名目标域、无可用号再回退另一域——即使别名目标自带 cn: 前缀
-// （如 deepseek-v4-flash=cn:deepseek-v4.1-flash），CN 全灭时也能切到 global 号。
-func auxiliaryRealms(original, aliasTarget, realm string) []string {
-	if strings.HasPrefix(original, "cn:") || strings.HasPrefix(original, "global:") {
-		return []string{realm}
-	}
-	other := "global"
-	if realm == "global" {
-		other = "cn"
-	}
-	if aliasTarget != "" {
-		return []string{realm, other}
-	}
-	return []string{"cn", "global"}
 }
 
 // toolResultMsg 探测轮里的一条工具结果（回填给模型看的那一半）。
