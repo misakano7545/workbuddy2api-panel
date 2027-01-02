@@ -3652,6 +3652,7 @@ const CFG_MAP = {
  * update_proxy / update_mirror 也是覆盖型（后端空串 = 直连/不设代理，issue #399）。
  */
 const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'client_platform', 'update_proxy', 'update_mirror', 'device_token_file', 'device_token_sdk_dir', 'device_token_node']);
+let cfgSavedConfig = null, cfgSaving = false, cfgLoading = false;
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -3661,6 +3662,8 @@ function put(obj, path, val) {
 }
 
 async function loadConfig() {
+  cfgLoading = true;
+  syncConfigSaveButton();
   try {
     const d = await api('config');
     cfgLoaded = d.config;
@@ -3691,9 +3694,11 @@ async function loadConfig() {
     $('cfgKey').disabled = !!d.api_key_env_managed;
     $('cfgKey').title = d.api_key_env_managed ? '访问密钥由启动环境变量设置，请在部署配置中修改。' : '';
     $('cfgNote').textContent = managed.length ? '由启动环境管理：' + managed.join('、') : '';
+    cfgSavedConfig = collectConfig();
     refreshEffortDowngradeNote(); // 回填后按当前值算一次降级提示
     loadCacheStats(); // 配置页顺带刷新模型缓存时间统计（失败不影响配置回填）
   } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
+  finally { cfgLoading = false; syncConfigSaveButton(); }
 }
 
 /* 模型缓存时间统计（/panel/api/cache_stats）：每模型样本数、P90/P10、建议 TTL 与当前生效值。
@@ -3842,6 +3847,21 @@ function collectConfig() {
   put(out, ['thinking', 'override_scope'], mode === 'all' ? 'all' : 'level');
   return out;
 }
+
+function configHasChanges() {
+  if (cfgSavedConfig === null) return false;
+  const current = collectConfig();
+  const paths = Object.values(CFG_MAP).concat([['thinking', 'client_priority'], ['thinking', 'override_scope']]);
+  // 未下发的字段表示不修改；数组、映射、显式空值按保存接口的实际值比较。
+  return paths.some(path => {
+    const value = dig(current, path);
+    return value !== undefined && JSON.stringify(value) !== JSON.stringify(dig(cfgSavedConfig, path));
+  });
+}
+
+function syncConfigSaveButton() {
+  $('btnCfgSave').disabled = cfgLoading || cfgSaving || !configHasChanges();
+}
 /* Go 时长字段即时校验：空 = 沿用现值（collectConfig 跳过发送）；非空必须是
    ParseDuration 语法（30m / 2h / 600s / 1h30m，可组合可带小数）。与后端
    config.go normalize() 的 time.ParseDuration 同口径，脏值在前端就地标红，
@@ -3871,11 +3891,13 @@ function markDurationFields() {
 }
 $('cfgForm').addEventListener('input', ev => {
   if (DURATION_FIELDS.includes(ev.target.name)) markDurationFields();
+  syncConfigSaveButton();
 });
 // 改「默认网关档位」时立刻重算降级提示：让操作员在保存前就看到「这一档有几个模型
 // 支持、几个会降级」，而不是保存后去事件日志里猜实际生效的档位。
 $('cfgForm').addEventListener('change', ev => {
   if (ev.target.name === 'thinking_default_effort') refreshEffortDowngradeNote();
+  syncConfigSaveButton();
 });
 $('btnEye').onclick = () => {
   const el = $('cfgKey');
@@ -3912,6 +3934,7 @@ if ($('cfgRealmTabs')) {
 }
 $('cfgForm').onsubmit = async ev => {
   ev.preventDefault();
+  if (cfgLoading || cfgSaving || !configHasChanges()) return;
   // 时长字段脏值拦截：标红 + toast 点名，不发保存请求（后端同样会拒，这里前置）。
   markDurationFields();
   const firstBad = DURATION_FIELDS.find(durationBad);
@@ -3922,9 +3945,13 @@ $('cfgForm').onsubmit = async ev => {
     return;
   }
   const btn = $('btnCfgSave');
-  btn.disabled = true; btn.textContent = '保存中…';
+  const submitted = collectConfig();
+  cfgSaving = true;
+  syncConfigSaveButton();
+  btn.textContent = '保存中…';
   try {
-    const r = await api('config', { method: 'POST', body: JSON.stringify(collectConfig()) });
+    const r = await api('config', { method: 'POST', body: JSON.stringify(submitted) });
+    cfgSavedConfig = submitted;
     const fields = r.restart_required || [];
     const restartNote = fields.length ? '需重启生效：' + fields.join('、') : '';
     toast(fields.length ? '配置已保存，其中 ' + fields.length + ' 项需重启进程生效' : '配置已保存并立即生效', 'ok');
@@ -3936,7 +3963,7 @@ $('cfgForm').onsubmit = async ev => {
     $('cfgNote').textContent = [restartNote, (r.environment_managed_fields || []).length ? '由启动环境管理：' + r.environment_managed_fields.join('、') : ''].filter(Boolean).join('；');
     loadOverview(true);
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
-  finally { btn.disabled = false; btn.textContent = '保存配置'; }
+  finally { cfgSaving = false; btn.textContent = '保存配置'; syncConfigSaveButton(); }
 };
 
 /* ── 添加账号 ─────────────────────────────────────────────────────── */
