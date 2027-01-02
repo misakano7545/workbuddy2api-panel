@@ -50,12 +50,14 @@ let handler = null;
 const calls = { copy: [], toast: [] };
 let copyImpl = async text => { calls.copy.push(text); };
 const ctx = {
+  esc,
   copyText: text => copyImpl(text),
   toast: (msg, cls) => calls.toast.push({ msg, cls }),
   $: id => ({ addEventListener: (ev, fn) => { if (ev === 'click') handler = fn; } }),
   mdTestResults: {},
   renderModels() {},
   lastAccountsList: [],
+  mdFavs: new Set(),
   api: async () => { throw new Error('unexpected api call'); },
   document: { querySelector: () => null },
 };
@@ -85,15 +87,35 @@ async function run() {
     calls.toast[calls.toast.length - 1].cls === 'err' &&
     calls.toast[calls.toast.length - 1].msg.includes('复制失败');
 
-  // 「测」按钮必须仍进入原分支并读取账号列表；api 返回空号池，处理函数在创建 DOM 前返回。
+  // 「测」按钮：单击 = 按选号权重自动测（POST models/test，只带 model，不带 uid）。
   const copiesBefore = calls.copy.length;
-  let apiPath = '';
-  ctx.api = async path => { apiPath = path; return { accounts: [] }; };
-  const cell = { querySelector: () => null };
-  const testBtn = { dataset: { testId: 'global:gpt-6.2-sol' },
-    closest: sel => sel === 'button[data-test-id]' ? testBtn : sel === 'td.vis' ? cell : null };
+  let apiPath = '', apiBody = '';
+  const testBtn = { dataset: { testId: 'global:gpt-6.2-sol' }, textContent: '测', disabled: false,
+    closest: sel => sel === 'button[data-test-id]' ? testBtn : null };
+  ctx.api = async (path, opts) => {
+    apiPath = path; apiBody = (opts && opts.body) || '';
+    return { ok: true, auto: true, uid: 'a1b2c3d4-0000-4000-8000-000000000000', account: '远笙', elapsed_ms: 600 };
+  };
   await handler({ target: testBtn });
-  const testPathKept = apiPath === 'overview' && calls.copy.length === copiesBefore;
+  const autoTestOk = apiPath === 'models/test' && apiBody === JSON.stringify({ model: 'global:gpt-6.2-sol' }) &&
+    calls.copy.length === copiesBefore &&
+    String(ctx.mdTestResults['global:gpt-6.2-sol'] || '').includes('0.6s');
+  // Alt+点击仍走手动选号浮层：先拉 overview 账号列表；空号池 → 提前返回不建 DOM。
+  apiPath = '';
+  ctx.api = async path => { apiPath = path; return { accounts: [] }; };
+  await handler({ target: testBtn, altKey: true });
+  const manualPickKept = apiPath === 'overview';
+
+  // 收藏置顶：点 ☆ 发 POST model_favorite 并更新本地收藏集合。
+  apiPath = ''; apiBody = '';
+  ctx.mdFavs = new Set();
+  ctx.api = async (path, opts) => { apiPath = path; apiBody = (opts && opts.body) || ''; return { ok: true }; };
+  const favBtn = { dataset: { favId: 'cn:deepseek-v4.1-flash' }, disabled: false,
+    closest: sel => sel === 'button[data-fav-id]' ? favBtn : null };
+  await handler({ target: favBtn });
+  const favOk = apiPath === 'model_favorite' &&
+    apiBody === JSON.stringify({ id: 'cn:deepseek-v4.1-flash', fav: true }) &&
+    ctx.mdFavs.has('cn:deepseek-v4.1-flash');
 
   process.stdout.write(JSON.stringify({
     hasCopy: copyIdx >= 0,
@@ -103,7 +125,7 @@ async function run() {
     hasTitle: html.includes('title="复制模型 ID"'),
     hasAria: html.includes('aria-label="复制模型 ID global:gpt-6.2-sol"'),
     escaped: tricky.includes('data-copy-id="cn:a&quot;b&amp;c"') && !tricky.includes('data-copy-id="cn:a"b'),
-    copyOk, toastOk, nonCopyIgnored, failToast, testPathKept,
+    copyOk, toastOk, nonCopyIgnored, failToast, autoTestOk, manualPickKept, favOk,
   }));
 }
 run().catch(e => { console.error(e); process.exit(1); });`
@@ -126,7 +148,7 @@ run().catch(e => { console.error(e); process.exit(1); });`
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("解析 node 输出失败: %v\n%s", err, out)
 	}
-	for _, k := range []string{"hasCopy", "afterMid", "beforeAvail", "hasSvg", "hasTitle", "hasAria", "escaped", "copyOk", "toastOk", "nonCopyIgnored", "failToast", "testPathKept"} {
+	for _, k := range []string{"hasCopy", "afterMid", "beforeAvail", "hasSvg", "hasTitle", "hasAria", "escaped", "copyOk", "toastOk", "nonCopyIgnored", "failToast", "autoTestOk", "manualPickKept", "favOk"} {
 		if !got[k] {
 			t.Errorf("模型 ID 复制按钮检查未通过：%s=false，输出=%s", k, strings.TrimSpace(string(out)))
 		}

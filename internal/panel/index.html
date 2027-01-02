@@ -495,6 +495,7 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .box > header h3 .hint { font-size: 11.5px; font-weight: 400; color: var(--ink-3); margin-left: 8px; }
 .box > header .grow { flex: 1; }
 .box > header .note { color: var(--ink-3); font-size: 12px; }
+#mdNote { max-width: min(56vw, 820px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .box > header select, .box > header input { width: auto; }
 .box .pad { padding: 18px; }
 
@@ -560,16 +561,21 @@ table.col-resize-fixed { table-layout: fixed; }
 #view-accounts .acc tbody tr.sel-on { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 #view-accounts .sel-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px 0; }
 #view-accounts .sel-bar[hidden] { display: none; }
-.acc .efs { min-width: 150px; }
+.acc .efs { min-width: 110px; }
 .acc .efs .tag { margin: 1px 0; }
-.acc.md { min-width: 700px; }
-.acc.md th, .acc.md td { padding: 10px 11px; }
-.acc.md th:nth-child(2), .acc.md td.who { padding-left: 14px; }
+.acc.md { min-width: 760px; }
+.acc.md th, .acc.md td { padding: 8px 8px; }
+.acc.md th:nth-child(2), .acc.md td.who { padding-left: 12px; }
 .acc.md td.vis { width: 1px; white-space: nowrap; }
+/* 窄视口下列多会横向滚动：把「模型」列和「下游可见」列钉在左右两端，滚到「测 / 可见」时仍看得出这行是哪个模型。 */
+.acc.md thead th:nth-child(2), .acc.md tbody td.who { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--line-soft); }
+.acc.md thead th:last-child, .acc.md tbody td.vis { position: sticky; right: 0; z-index: 1; background: var(--surface); box-shadow: -1px 0 0 var(--line-soft); }
+.acc.md thead th:nth-child(2), .acc.md thead th:last-child { background: var(--surface-2); }
+.acc.md tbody tr:hover td.who, .acc.md tbody tr:hover td.vis { background: color-mix(in srgb, var(--surface-2) 85%, var(--accent-soft)); }
 .acc.md td.vis label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); cursor: pointer; }
 .acc.md tbody tr.md-off td { opacity: .52; }
 .acc.md tbody tr.md-off td.vis { opacity: 1; }
-.acc.md td.gw select { width: 100%; min-width: 96px; height: 28px; padding: 0 6px; font-size: 12.5px; border-radius: 6px; }
+.acc.md td.gw select { width: 100%; min-width: 82px; height: 28px; padding: 0 6px; font-size: 12.5px; border-radius: 6px; }
 .acc.md td.gw select:disabled { color: var(--ink-3); background: transparent; }
 
 .radios { display: flex; flex-direction: column; gap: 2px; }
@@ -594,6 +600,9 @@ table.col-resize-fixed { table-layout: fixed; }
 .acc.md .who .nm .mid-copy::after { content: ''; position: absolute; inset: -3px; }
 .acc.md .who .nm .mid-copy:hover { color: var(--accent); background: var(--accent-soft); }
 .acc.md .who .nm .mid-copy svg { width: 14px; height: 14px; display: block; }
+.acc.md .who .nm .mid-fav { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--ink-3); cursor: pointer; font-size: 14px; line-height: 1; }
+.acc.md .who .nm .mid-fav:hover { color: var(--warn); background: var(--surface-2); }
+.acc.md .who .nm .mid-fav.on { color: var(--warn); }
 .realm-tag { display: inline-block; padding: 1px 6px; border-radius: 999px; font: 600 10px/1.2 var(--sans); color: var(--global); background: var(--global-soft); border: 1px solid color-mix(in srgb, var(--global) 28%, transparent); white-space: nowrap; vertical-align: middle; }
 .realm-row { display: flex; align-items: center; gap: 14px; padding: 4px 0 10px; }
 .realm-opt { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
@@ -1874,6 +1883,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           </span></h3>
           <span class="grow"></span>
           <span class="note" id="mdNote">实时查询上游</span>
+          <button class="xs" id="mdTestAll" title="逐个测试「下游可见」的模型（按选号权重自动挑号）；测试失败的模型自动设为下游不可见，额度满/号池无账号不算失败">批量测试</button>
           <button class="xs" id="btnModels">重新获取</button>
         </header>
         <div class="fbar" id="mdFilter">
@@ -1904,6 +1914,11 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <option value="promo">有折扣 / 限时免费</option>
             <option value="free">限时免费</option>
             <option value="discount">打折（非免费）</option>
+          </select>
+          <select id="mdVis" aria-label="按下游可见筛选">
+            <option value="visible" selected>仅可见</option>
+            <option value="hidden">仅隐藏</option>
+            <option value="all">全部</option>
           </select>
           <select id="mdSort" aria-label="排序方式">
             <option value="default">上游默认顺序</option>
