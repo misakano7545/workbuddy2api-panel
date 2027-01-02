@@ -3662,6 +3662,7 @@ async function loadConfig() {
       el.title = el.disabled ? '此项由启动环境变量设置，请在部署配置中修改。' : '';
       const v = dig(cfgLoaded, path);
       if (el.type === 'checkbox') el.checked = !!v;
+      else if (name === 'device_token_max_len' && (v == null || v === 0)) el.value = '';
       else if (Array.isArray(v)) el.value = v.join(', ');
       // 按模型覆盖档位（对象）：回显成「模型=档位」多行文本，与 textarea 输入同形。
       else if (v && typeof v === 'object') el.value = Object.entries(v).map(([k, x]) => k + '=' + x).join('\n');
@@ -3784,7 +3785,10 @@ function collectConfig() {
     if (!el) continue;
     let v;
     if (el.type === 'checkbox') v = el.checked;
-    else if (el.type === 'number') { v = el.value.trim() === '' ? undefined : Number(el.value); }
+    else if (el.type === 'number') {
+      // 设备令牌上限清空 = 恢复默认；其余数字字段仍按「空 = 不修改」处理。
+      v = el.value.trim() === '' ? (name === 'device_token_max_len' ? 0 : undefined) : Number(el.value);
+    }
     // 硬路由窗口天数是 <select>，但后端字段是整数：显式转 Number（与 number 输入同口径）。
     else if (name === 'expiring_first_days') { v = el.value.trim() === '' ? undefined : Number(el.value); }
     else {

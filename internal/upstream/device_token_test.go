@@ -141,6 +141,26 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 }
 
+func TestDeviceTokenMaxLenReset(t *testing.T) {
+	oldLimit := DeviceTokenMaxLen
+	t.Cleanup(func() { DeviceTokenMaxLen = oldLimit })
+	c := &Client{}
+	tok := strings.Repeat("x", 5000)
+	for _, reset := range []int{0, -1} {
+		c.SetDeviceTokenMaxLen(4096)
+		if _, err := cleanDeviceToken(tok); err != errDeviceTokenTooLarge {
+			t.Fatalf("custom limit: got %v, want token too large", err)
+		}
+		c.SetDeviceTokenMaxLen(reset)
+		if _, err := cleanDeviceToken(tok); err != nil {
+			t.Fatalf("reset %d: valid token rejected: %v", reset, err)
+		}
+		if _, err := cleanDeviceToken(strings.Repeat("x", 65537)); err != errDeviceTokenTooLarge {
+			t.Fatalf("reset %d: token over 64 KiB: got %v, want token too large", reset, err)
+		}
+	}
+}
+
 // TestDeviceTokenFileTooLarge 文件超过当前上限时忽略不注入。默认上限已抬到 64KiB（#441），
 // 这里经 SetDeviceTokenMaxLen 压回 4096 验证拒绝路径仍生效；默认上限下的真令牌接受见
 // TestDeviceTokenFileAcceptsRealV3Length。
