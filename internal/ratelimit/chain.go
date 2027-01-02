@@ -33,7 +33,7 @@ const maxChainSteps = 4
 //
 // 优先级（人工意图永远压过自动推断）：
 //  1. 策略里写死的 Chain：运维明确指定，必须尊重；
-//  2. 池的 pool.model_fallback 表：老配置里的等价模型，页面不重复维护；
+//  2. 池的 pool.model_fallback 表：等价模型路由，可在面板「编辑路由表」中修改；
 //  3. ChainMode=zero/auto 的自动链：零倍率（免费额度型）优先，其次倍率最低。
 //     ChainMode=off/fallback 时不做自动推断——「没配过却被自动改道」是最难
 //     排查的一类事故，自动链必须在策略里显式打开。

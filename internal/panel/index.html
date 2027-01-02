@@ -1219,6 +1219,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 .ml-mode button.on.observe { background: var(--warn-soft); color: var(--warn); }
 /* 表格列已从 12 列收到 10 列：保持一个下限，窄屏才横滑，不把列挤成竖排文字。 */
 #view-modellimits table.acc { min-width: 960px; }
+#mrlFallbackVeil table.acc { min-width: 440px; table-layout: fixed; }
+#mrlFallbackVeil .c-acts { width: 72px; }
+#mrlFallbackError { color: var(--bad); }
 #view-modellimits table.acc tbody tr[data-key] { cursor: pointer; }
 #view-modellimits table.acc td .ml-nm { font: 12.5px var(--mono); }
 .ml-dim { color: var(--ink-3); }
@@ -2157,6 +2160,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <label class="ml-chk" id="mrlManualLbl"><input type="checkbox" id="mrlManual">仅看手动</label>
           <span class="grow"></span>
           <button class="xs primary" id="btnMrlNew">新增限流</button>
+          <button class="xs" id="btnMrlFallback">编辑路由表</button>
           <button class="xs" id="btnMrlExportJson">导出 JSON</button>
           <button class="xs" id="btnMrlExportMd">导出 Markdown</button>
           <button class="xs" id="btnMrlRefresh">刷新</button>
@@ -3342,6 +3346,27 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
   </div>
 </div>
 <!-- <<< modellimits-dlg -->
+<div class="veil" id="mrlFallbackVeil">
+  <div class="dlg" style="width:720px" role="dialog" aria-modal="true" aria-labelledby="mrlFallbackTitle">
+    <header><h3 id="mrlFallbackTitle">备用模型路由表</h3></header>
+    <div class="body">
+      <p class="hint">来源填模型名表示两域共用，填 cn:模型名 或 global:模型名只对该域生效；同域规则优先。目标填不带域前缀的模型名，降级沿用当前域。</p>
+      <div class="tbl-wrap">
+        <table class="acc" id="wb2apiTableFallbackRoutes">
+          <thead><tr><th>来源模型</th><th>备用模型</th><th class="c-acts">操作</th></tr></thead>
+          <tbody id="mrlFallbackBody"></tbody>
+        </table>
+      </div>
+      <button type="button" class="xs" id="btnMrlFallbackAdd">添加路由</button>
+      <p class="hint">自定义备用模型顺序优先于本表；实际降级仍受模型规则、黑名单与账号可用性约束。删除全部行后保存会清空路由表。</p>
+      <div class="hint" id="mrlFallbackError" role="alert"></div>
+    </div>
+    <footer>
+      <button id="btnMrlFallbackCancel">取消</button>
+      <button class="primary" id="btnMrlFallbackSave">保存并生效</button>
+    </footer>
+  </div>
+</div>
 <div id="pkTip" class="pk-tip" hidden></div>
 <script src="app.js"></script>
 </body>

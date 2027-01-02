@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
@@ -1695,6 +1696,30 @@ func (c *Config) normalizeModelRoutes() error {
 			if strings.TrimSpace(bare) == "" {
 				return fmt.Errorf("models.routes[%d]: target %q 缺少模型名", i, rt.Target)
 			}
+		}
+	}
+	return nil
+}
+
+// validateModelFallback 校验显式提交的路由表，不改变已有配置的启动兼容性。
+// 来源可带域前缀；目标沿用当前请求域，只接受裸模型名。
+func validateModelFallback(table map[string]string) error {
+	for from, to := range table {
+		if from == "" || to == "" || strings.IndexFunc(from+to, unicode.IsSpace) >= 0 || strings.ContainsAny(from+to, "*?") {
+			return fmt.Errorf("pool.model_fallback[%q]: 来源和目标不能为空，且不能含空白或通配符", from)
+		}
+		bare := from
+		if realm, model, ok := strings.Cut(from, ":"); ok {
+			if (realm != "cn" && realm != "global") || model == "" || strings.Contains(model, ":") {
+				return fmt.Errorf("pool.model_fallback[%q]: 来源只能是裸模型名、cn:模型名或 global:模型名", from)
+			}
+			bare = model
+		}
+		if strings.Contains(to, ":") {
+			return fmt.Errorf("pool.model_fallback[%q]: 目标请填写裸模型名（不带域前缀），降级沿用当前域", from)
+		}
+		if bare == to {
+			return fmt.Errorf("pool.model_fallback[%q]: 目标不能是来源模型自身", from)
 		}
 	}
 	return nil

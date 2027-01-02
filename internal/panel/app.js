@@ -259,6 +259,7 @@ const COL_REGISTRY = [
   { id: 'wb2apiTableUsageCredit', key: 'wb2api_usage_credit', columns: colCreditCols, variant: () => typeof usCreditDim !== 'undefined' ? usCreditDim : 'account' },
   { id: 'wb2apiTableModelRules', key: 'wb2api_model_rules', ratio: true, columns: colRatioCols(['account', 'state', 'credits', 'rules', 'expiry', 'actions'], [24, 14, 24, 12, 10, 16]) },
   { id: 'wb2apiTableModelLimits', key: 'wb2api_model_limits', columns: colCols(['realm', 'model', 'rate', 'mode', 'window', 'accountQuota', 'poolQuota', 'available', 'fallback', 'actions'], [70, 180, 80, 120, 90, 120, 120, 100, 120, 80]) },
+  { id: 'wb2apiTableFallbackRoutes', key: 'wb2api_fallback_routes', columns: colCols(['source', 'target', 'actions'], [180, 180, 72]) },
   { id: 'qsTable', key: 'wb2api_quota_scan', columns: colCols(['uid', 'model', 'realm', 'status', 'lastTry', 'lastOk', 'next', 'fails', 'why'], [110, 160, 70, 90, 110, 110, 110, 80, 240]) },
   { id: 'wb2apiTableEvents', key: 'wb2api_events', fixed: true, columns: colCols(['time', 'source', 'model', 'effort', 'result', 'request', 'latency', 'speed', 'tokens', 'cache', 'runner', 'ip', 'ua'], [90, 180, 180, 75, 75, 90, 100, 85, 125, 115, 140, 110, 180]) },
   { id: 'taskTable', key: 'wb2api_task_center', columns: colCols(['mark', 'task', 'progress', 'reward', 'status', 'actions'], [3, 220, 120, 110, 100, 120]) },
@@ -9459,8 +9460,7 @@ if ($('mrExpHead')) renderMrExpHead([]);
 /* ── 模型限流映射（配额 + 降级链） ───────────────────────────────────────────
    运营要一眼看出「哪个域哪个模型还剩多少、吃紧时降到哪」。
    数字全部来自后端 internal/ratelimit 的 View；面板只做筛选、展开与编辑，
-   只碰 internal/ratelimit/README.md 里的四个端点：
-   GET model_limits、POST model_limits/policy|preview|export。 */
+   限流策略走 model_limits 端点，备用路由表走 config 局部保存。 */
 let mrlView = null;           // 最近一次拿到的 ratelimit.View
 let mrlRows = [];             // 当前渲染的行（筛选后）
 let mrlExpanded = new Set();  // 展开了账号明细的行 key
@@ -9974,6 +9974,85 @@ function renderMrlFoot() {
   box.textContent = parts.join(' · ');
 }
 
+// 路由表独立编辑：打开时取最新值，轮询不覆盖草稿，只提交这一张表。
+function addMrlFallbackRow(from = '', to = '') {
+  const tr = document.createElement('tr');
+  tr.innerHTML = '<td><input data-fallback-from aria-label="来源模型" placeholder="例如 global:model-a" value="' + esc(from) + '"></td>' +
+    '<td><input data-fallback-to aria-label="备用模型" placeholder="例如 model-b" value="' + esc(to) + '"></td>' +
+    '<td><button type="button" class="xs danger" data-fallback-delete>删除</button></td>';
+  $('mrlFallbackBody').appendChild(tr);
+  return tr;
+}
+
+async function openMrlFallback() {
+  const btn = $('btnMrlFallback');
+  btn.disabled = true;
+  try {
+    const d = await api('model_limits');
+    mrlFallback = d.fallback || {};
+    $('mrlFallbackBody').innerHTML = '';
+    Object.keys(mrlFallback).sort().forEach(from => addMrlFallbackRow(from, mrlFallback[from]));
+    if (!Object.keys(mrlFallback).length) addMrlFallbackRow();
+    $('mrlFallbackError').textContent = '';
+    $('mrlFallbackVeil').classList.add('on');
+    $('mrlFallbackBody').querySelector('input')?.focus();
+  } catch (e) {
+    toast('读取路由表失败：' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function mrlFallbackTable(rows) {
+  const table = Object.create(null);
+  rows.forEach(([rawFrom, rawTo], i) => {
+    const from = rawFrom.trim(), to = rawTo.trim();
+    if (!from && !to) return; // 新增的空行不算一条路由。
+    const fail = message => { throw new Error('第 ' + (i + 1) + ' 行：' + message); };
+    if (!from || !to) fail('来源模型和备用模型都不能为空');
+    if (/[\s*?]/u.test(from + to)) fail('模型名不能含空白或通配符');
+    if (from.includes(':') && !/^(cn|global):[^:]+$/.test(from)) fail('来源域前缀只能是 cn: 或 global:，且后面需有模型名');
+    if (to.includes(':')) fail('备用模型请填裸模型名，降级沿用当前域');
+    if (from.replace(/^(cn|global):/, '') === to) fail('备用模型不能是来源模型自身');
+    if (Object.hasOwn(table, from)) fail('来源模型重复：' + from);
+    table[from] = to;
+  });
+  return table;
+}
+
+async function saveMrlFallback() {
+  const save = $('btnMrlFallbackSave');
+  if (save.disabled) return;
+  const error = $('mrlFallbackError');
+  error.textContent = '';
+  let table;
+  try {
+    table = mrlFallbackTable(Array.from($('mrlFallbackBody').querySelectorAll('tr'), tr => [
+      tr.querySelector('[data-fallback-from]').value,
+      tr.querySelector('[data-fallback-to]').value,
+    ]));
+  } catch (e) {
+    error.textContent = e.message;
+    return;
+  }
+  // 保存期间锁定草稿，失败后保留原输入，便于修正或重试。
+  const controls = Array.from($('mrlFallbackVeil').querySelectorAll('input, button'));
+  controls.forEach(el => { el.disabled = true; });
+  try {
+    await api('config', { method: 'POST', body: JSON.stringify({ pool: { model_fallback: table } }) });
+  } catch (e) {
+    error.textContent = '保存失败：' + e.message;
+    return;
+  } finally {
+    controls.forEach(el => { el.disabled = false; });
+  }
+  mrlFallback = table;
+  $('mrlFallbackVeil').classList.remove('on');
+  toast('路由表已保存并生效', 'ok');
+  renderMrlFoot();
+  await Promise.allSettled([loadModelLimits(true), loadOverview(true)]);
+}
+
 function mrlEventSourceLabel(src) {
   switch (String(src || '')) {
     case MRL_EVENT_SOURCE.upstream6004: return '<span class="tag bad">上游 6004</span>';
@@ -10201,7 +10280,7 @@ function syncMrlChainModeHint() {
   if (!hint) return;
   const mode = $('mrlDlgChainMode').value;
   if (mode === 'fallback') {
-    hint.textContent = '用 config.json 的 pool.model_fallback 路由表；本页不提供编辑，自定义顺序优先。';
+    hint.textContent = '使用备用模型路由表，可在本页顶部「编辑路由表」中修改；自定义顺序优先。';
   } else if (mode === 'zero') {
     hint.textContent = '自动按倍率挑：优先 0 倍率（免费）模型，自定义顺序优先。';
   } else if (mode === 'auto') {
@@ -10482,6 +10561,14 @@ async function mrlExport(format) {
 /* ── 事件绑定 ─────────────────────────────────────────────────────── */
 $('btnMrlRefresh').addEventListener('click', () => loadModelLimits(false));
 $('btnMrlNew').addEventListener('click', () => openMrlDlg(null));
+$('btnMrlFallback').addEventListener('click', openMrlFallback);
+$('btnMrlFallbackAdd').addEventListener('click', () => addMrlFallbackRow().querySelector('input').focus());
+$('btnMrlFallbackCancel').addEventListener('click', () => $('mrlFallbackVeil').classList.remove('on'));
+$('btnMrlFallbackSave').addEventListener('click', saveMrlFallback);
+$('mrlFallbackBody').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-fallback-delete]');
+  if (btn && !btn.disabled) btn.closest('tr').remove();
+});
 $('btnMrlExportJson').addEventListener('click', () => mrlExport('bundle'));
 $('btnMrlExportMd').addEventListener('click', () => mrlExport('markdown'));
 $('btnMrlReset').addEventListener('click', resetMrlPolicy);

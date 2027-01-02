@@ -32,7 +32,7 @@ func (p *Panel) getConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// saveConfig 保存配置：body 直接是配置 JSON（前端按 schema 组装完整对象）。
+// saveConfig 保存配置：body 是完整或局部配置 JSON。
 // SaveConfig 闭包内部完成校验+落盘+热应用；校验失败返回 400 且不写盘。
 func (p *Panel) saveConfig(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.SaveConfig == nil {
@@ -49,6 +49,8 @@ func (p *Panel) saveConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 降级链缓存也要同步到新路由表，避免实际请求沿用旧链直到后台刷新。
+	p.cfg.ModelLimits.Refresh()
 	if restartRequired == nil {
 		restartRequired = []string{}
 	}

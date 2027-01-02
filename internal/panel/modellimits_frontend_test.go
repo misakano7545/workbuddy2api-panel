@@ -31,6 +31,13 @@ func TestModelLimitsFrontendMarkup(t *testing.T) {
 		`id="mrlTight"`,
 		`id="mrlManual"`,
 		`id="btnMrlNew"`,
+		`id="btnMrlFallback"`,
+		`id="mrlFallbackVeil"`,
+		`id="mrlFallbackBody"`,
+		`id="btnMrlFallbackAdd"`,
+		`id="btnMrlFallbackSave"`,
+		`id="btnMrlFallbackCancel"`,
+		`id="mrlFallbackError"`,
 		`id="btnMrlExportJson"`,
 		`id="btnMrlExportMd"`,
 		`id="btnMrlRefresh"`,
@@ -107,12 +114,13 @@ func TestModelLimitsAppWiring(t *testing.T) {
 	}
 	block := js[start:end]
 
-	// 前端只许调 internal/ratelimit/README.md 里的四个端点。
+	// 限流策略的四个端点，以及路由表的局部配置保存。
 	allowed := map[string]bool{
 		"model_limits":         true,
 		"model_limits/policy":  true,
 		"model_limits/preview": true,
 		"model_limits/export":  true,
+		"config":               true,
 	}
 	rest := block
 	for {
@@ -127,7 +135,7 @@ func TestModelLimitsAppWiring(t *testing.T) {
 		}
 		path := rest[:j]
 		if !allowed[path] {
-			t.Errorf("前端调了契约外的端点 %q（只允许 model_limits 开关这四个）", path)
+			t.Errorf("前端调了契约外的端点 %q", path)
 		}
 	}
 

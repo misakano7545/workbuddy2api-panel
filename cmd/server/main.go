@@ -1156,12 +1156,26 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 			}
 		}
 	}
+	// 路由表由面板整体编辑；显式提交时替换整张表，才能删除行或清空。
+	// 省略该键仍保留旧表，其它 pool 配置继续深合并。
+	incomingPool, _ := incoming["pool"].(map[string]any)
+	_, replaceFallback := incomingPool["model_fallback"]
+	if replaceFallback {
+		if curPool, ok := cur["pool"].(map[string]any); ok {
+			delete(curPool, "model_fallback")
+		}
+	}
 	merged := mergeConfigMaps(cur, incoming)
 
 	// 2) 校验（与启动同一套 Default+normalize），失败直接返回、不落盘。
 	newCfg, err := ParseConfig(mergedJSON(merged))
 	if err != nil {
 		return nil, err
+	}
+	if replaceFallback {
+		if err := validateModelFallback(newCfg.Pool.ModelFallback); err != nil {
+			return nil, err
+		}
 	}
 	// 环境变量覆盖与启动同优先级：保存路径同样应用（否则 env 托管字段会被文件值
 	// 抢班——面板显示 env 值、运行却按文件值）。移植上游 PR #104。
