@@ -291,6 +291,12 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 	if snap.perUID != "" {
 		return snap.perUID
 	}
+	// 1.5) 纯协议按号专属令牌（device_token_persona_broker）；已隔离账号缺失时不回落任何其它来源
+	if tok, strict := c.personaDeviceToken(uid); tok != "" {
+		return tok
+	} else if strict {
+		return ""
+	}
 	// 2) 外部文件 / 按号目录
 	if cfgFile != "" {
 		if tok, isDir := readDeviceTokenSource(cfgFile, uid); tok != "" {
@@ -427,6 +433,8 @@ type DeviceTokenStatus struct {
 	PushedAccounts int    `json:"pushed_accounts"`
 	// Auto 内置 SDK 供给器状态（仅配置了 upstream.device_token_sdk_dir 时出现）。
 	Auto *DeviceTokenAutoStatus `json:"auto,omitempty"`
+	// Persona 纯协议按号供给器状态（仅开启 upstream.device_token_persona_broker 时出现）。
+	Persona *DeviceTokenPersonaStatus `json:"persona,omitempty"`
 }
 
 // maskDeviceToken 只保留前 4 个字符（短令牌直接省略）。
@@ -508,6 +516,7 @@ func (c *Client) DeviceTokenStatus() DeviceTokenStatus {
 		st.ExpiresAt = exp.UTC().Format(time.RFC3339)
 	}
 	st.Auto = c.deviceTokenAutoStatus()
+	st.Persona = c.deviceTokenPersonaStatus()
 	return st
 }
 

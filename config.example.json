@@ -117,6 +117,7 @@
     "device_token_intl": false,
     "device_token_sdk_dir": "",
     "device_token_node": "",
+    "device_token_persona_broker": false,
     "device_token_max_len": 65536,
     "passthrough_ip": false,
     "dump_dir": "",

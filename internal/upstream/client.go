@@ -1149,6 +1149,9 @@ type Client struct {
 	// dtFeed 内置 SDK 设备令牌供给器状态（见 device_token_feeder.go）。
 	dtFeed deviceTokenFeeder
 
+	// dtPers 纯协议按号设备令牌供给器（upstream.device_token_persona_broker，默认关）。
+	dtPers deviceTokenPersona
+
 	ChatBaseCN    string
 	BillingBaseCN string
 	// BillingFallbackCN CN billing 域的备用主机序列，顺序即重试顺序；空 = 不做换域

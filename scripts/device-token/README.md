@@ -1,8 +1,9 @@
 # X-Device-Token 供给与接入（内置供给器 / 外部供给器）
 
 WorkBuddy 5.13.x 桌面端在登录、刷新、对话等第一方请求都带 `X-Device-Token`（`v3:...`，
-尺寸随软件清单增长：干净机器实测约 1.2KB，软件多的机器 22–30KB）。本仓库**不下载、不分发**官方 `native/turing-sdk` / Node / Wine，
-也不伪造令牌：令牌必须由官方 SDK 生成（SDK 目录由用户自备），再交给网关。
+尺寸随软件清单增长：干净机器实测约 1.2KB，软件多的机器 22–30KB）。本仓库**不下载、不分发**官方 `native/turing-sdk` / Node / Wine：
+方式 A/B 的令牌必须由官方 SDK 生成（SDK 目录由用户自备）；方式 C 是纯协议自签
+（默认关闭，见下），不依赖官方客户端。
 
 > 仅用于个人自用、本人合法授权的账号。令牌是设备凭据：不要提交、截图或贴到公开 issue。
 > 真机 `v3:` 令牌尺寸随软件清单差异很大（实测 1.2KB–30KB，issue #441），网关默认上限 64KiB、可经 `device_token_max_len` 调整（只接受单行可见 ASCII）。
@@ -126,6 +127,28 @@ node scripts/device-token/generate-macos-inspector.cjs \
 挂载**目录**而不是单文件（宿主机 `mv` 原子替换会让单文件 bind mount 脱钩）：
 `-v /host/turing-token:/app/turing-token:ro`，网关填容器内路径 `/app/turing-token/device-token.txt`。
 宿主机更新后最多 5 秒热读到（或 `POST /panel/api/device_token/refresh` 立即刷新）。
+
+### 方式 C：纯协议按号供给器（实验，默认关闭）
+
+不装官方 WorkBuddy、不需要 Node / Wine：网关自己按图灵盾协议（JCE + XXTEA + RSA）向
+`https://tdid.m.qq.com/tmf` 申领，**每个 CN 账号一套独立设备身份**。移植自
+[NandaNg314/free-llm-router](https://github.com/NandaNg314/free-llm-router)（MIT）。
+
+```json
+{ "upstream": { "device_token_persona_broker": true } }
+```
+
+- 对应环境变量：`WB2A_DEVICE_TOKEN_PERSONA_BROKER=true`。默认 false。
+- 三层生命周期：`K28` 设备标识（服务端 TTL 4h，剩不足 20min 重申领，`cmd=8117`）落盘
+  `persona-broker-state.json`（0600，与 `state_file` 同目录）；`tokenB`/`fKey`（TTL 600s，
+  剩不足 4min 重换，`cmd=8123`）只驻内存；出站 `v3:` 令牌每 180s 本地用新时间戳重签，
+  原子写 `persona-device-tokens/<uid>.txt`（与 `state_file` 同目录），零网络。
+- 解析优先级：按号推送 > **按号专属令牌** > `device_token_file` > 全局推送 > 账号凭证 > 静态配置。
+- 严格隔离：账号一旦拿到过专属令牌，之后专属令牌缺失/过期时**宁可不发该头也不回落**共享来源，
+  避免多号共用同一设备身份被上游关联。未纳管账号走原链路不变。
+- 纳管范围 = 池内非停用 CN 账号（不发 global）。图灵请求两次之间限速 3.5s（8117/8123 共用）。
+- 风险：协议是逆向复刻，图灵盾改端点/字段/密钥前缀即整体失效；`g` 模板的 `tag2[107]`
+  （官方包名+证书 MD5）与模板占位字段硬编码，换一版官方包需重采。
 
 ## 2. 网关侧接入
 

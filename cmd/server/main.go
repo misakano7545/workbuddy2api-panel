@@ -309,6 +309,7 @@ func main() {
 	up.SetDeviceTokenConfig(cfg.Upstream.DeviceToken, cfg.Upstream.DeviceTokenFile, cfg.Upstream.DeviceTokenIntl)
 	up.SetDeviceTokenMaxLen(cfg.Upstream.DeviceTokenMaxLen)
 	up.ConfigureDeviceTokenFeeder(cfg.Upstream.DeviceTokenSDKDir, cfg.Upstream.DeviceTokenNode)
+	configureDeviceTokenPersona(up, p, cfg)
 	up.DumpDir = cfg.Upstream.DumpDir
 	up.DumpRequestMax = cfg.Upstream.DumpMaxBytes
 	up.PassthroughIP = cfg.Upstream.PassthroughIP
@@ -777,6 +778,8 @@ func main() {
 	modelLimits.Start(ctx)
 	// 内置设备令牌供给器（配置了 upstream.device_token_sdk_dir 才会实际拉起子进程）。
 	go up.RunDeviceTokenFeeder(ctx)
+	// 纯协议按号设备令牌供给器（upstream.device_token_persona_broker=true 才实际跑）。
+	go up.RunDeviceTokenPersona(ctx)
 	proxyCtx, stopProxies := context.WithCancel(ctx)
 	proxyDone := make(chan struct{})
 	defer func() { stopProxies(); <-proxyDone }()
@@ -1085,6 +1088,27 @@ func writeConfigInPlace(path string, out []byte) error {
 
 // effortPolicyOf 把 config thinking 节转成 upstream 运行时策略。nil 配置/
 // 未启用时返回的策略由 Client.SetEffortPolicy 统一处理（Enabled=false 即不生效）。
+// configureDeviceTokenPersona 装配纯协议按号设备令牌供给器（配置 + 账号来源闭包）。
+// 账号来源 = 池内非停用 CN 账号（global 不发该头）；profile 与账号凭据同源。
+func configureDeviceTokenPersona(up *upstream.Client, p *pool.Pool, cfg *Config) {
+	up.ConfigureDeviceTokenPersona(cfg.Upstream.DeviceTokenPersonaBroker,
+		stateSibling(cfg.StateFile, "persona-broker-state.json"),
+		stateSibling(cfg.StateFile, "persona-device-tokens"),
+		func() []string {
+			if p == nil {
+				return nil
+			}
+			var uids []string
+			for _, st := range p.List() {
+				if st.Disabled || st.Realm != "cn" {
+					continue
+				}
+				uids = append(uids, st.UID)
+			}
+			return uids
+		})
+}
+
 func effortPolicyOf(cfg *Config) *upstream.EffortPolicy {
 	if cfg == nil {
 		return nil
@@ -1280,6 +1304,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	up.SetDeviceTokenConfig(newCfg.Upstream.DeviceToken, newCfg.Upstream.DeviceTokenFile, newCfg.Upstream.DeviceTokenIntl)
 	up.SetDeviceTokenMaxLen(newCfg.Upstream.DeviceTokenMaxLen)
 	up.ConfigureDeviceTokenFeeder(newCfg.Upstream.DeviceTokenSDKDir, newCfg.Upstream.DeviceTokenNode)
+	configureDeviceTokenPersona(up, p, newCfg)
 	up.InvalidateDeviceTokenCaches()
 	newConnPoolOn := newCfg.Upstream.ConnPoolPerCredential == nil || *newCfg.Upstream.ConnPoolPerCredential
 	up.ConfigureConnPool(newConnPoolOn, newCfg.Upstream.ConnPoolMaxIdentities, newCfg.Upstream.ConnPoolIdleSeconds)

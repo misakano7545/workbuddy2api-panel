@@ -2635,6 +2635,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <div class="switch"><span class="lb">国际版也发 X-Device-Token</span>
               <input type="checkbox" name="device_token_intl"></div>
             <div class="hint">默认只发 CN 号；国际版共用同一设备令牌会让多号被上游关联成同一设备，需要时才开。</div>
+            <div class="switch"><span class="lb">纯协议按号供给器（实验，不依赖官方 SDK）</span>
+              <input type="checkbox" name="device_token_persona_broker"></div>
+            <div class="hint">按账号向图灵申领专属 K28（4h）并每 180s 本地重签 v3 令牌，写 state 同级 persona-device-tokens/&lt;uid&gt;.txt；已拿到专属令牌的号严格隔离，缺票宁可不发也不回落共享来源。默认关。</div>
             <div class="hr"></div>
             <div class="grid2">
               <label class="fld"><span class="lb">模型黑名单</span>
