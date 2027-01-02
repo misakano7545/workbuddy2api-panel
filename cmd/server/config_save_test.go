@@ -20,6 +20,11 @@ func TestSaveConfigPreservesAndUpdatesModelFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(cfg)
+	var root map[string]any
+	json.Unmarshal(raw, &root)
+	root["operator_note"] = "keep root metadata"
+	root["pool"].(map[string]any)["operator_note"] = "keep pool metadata"
+	raw, _ = json.Marshal(root)
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -29,16 +34,51 @@ func TestSaveConfigPreservesAndUpdatesModelFallback(t *testing.T) {
 	defer p.Close()
 	up := upstream.New()
 	sch := scheduler.New(scheduler.Config{Pool: p, Upstream: up})
-	for _, tc := range []struct{ body, want string }{
-		{`{"api_key":"changed"}`, "model-b"},
-		{`{"pool":{"model_fallback":{"model-a":"model-c"}}}`, "model-c"},
-		{`{"pool":{"model_fallback":null}}`, ""},
+	for _, tc := range []struct {
+		body string
+		want map[string]string
+	}{
+		{`{"api_key":"changed"}`, map[string]string{"model-a": "model-b"}},
+		{`{"pool":{"model_fallback":{"model-a":"model-c","global:model-b":"model-d"}}}`, map[string]string{"model-a": "model-c", "global:model-b": "model-d"}},
+		{`{"pool":{"model_fallback":{"global:model-b":"model-e"}}}`, map[string]string{"global:model-b": "model-e"}},
+		{`{"pool":{"model_fallback":{}}}`, map[string]string{}},
+		{`{"pool":{"model_fallback":{"cn:model-a":"model-b"}}}`, map[string]string{"cn:model-a": "model-b"}},
+		{`{"pool":{"model_fallback":null}}`, nil},
 	} {
-		if _, err := saveConfig([]byte(tc.body), path, live, p, up, sch, nil, nil, cfg); err != nil {
+		if fields, err := saveConfig([]byte(tc.body), path, live, p, up, sch, nil, nil, cfg); err != nil || len(fields) != 0 {
+			t.Fatalf("save %s: restart=%v err=%v", tc.body, fields, err)
+		}
+		if got := live.Load().ModelFallback; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("save %s: live fallback = %v, want %v", tc.body, got, tc.want)
+		}
+		saved, err := Load(path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got := live.Load().ModelFallback["model-a"]; got != tc.want {
-			t.Errorf("save %s: fallback = %q, want %q", tc.body, got, tc.want)
+		if !reflect.DeepEqual(saved.Pool.ModelFallback, tc.want) || saved.APIKey != "changed" || saved.Pool.SelectionStrategy != cfg.Pool.SelectionStrategy {
+			t.Fatalf("saved config changed unrelated fields or retained deleted routes: %+v", saved.Pool)
+		}
+		data, _ := os.ReadFile(path)
+		json.Unmarshal(data, &root)
+		if root["operator_note"] != "keep root metadata" || root["pool"].(map[string]any)["operator_note"] != "keep pool metadata" {
+			t.Fatal("partial fallback save lost unknown config keys")
+		}
+	}
+	// 校验失败时磁盘与热配置必须保持原样（包括错误 JSON 类型）。
+	before, _ := os.ReadFile(path)
+	for _, table := range []string{
+		`{"":"model-b"}`, `{"model-a":""}`, `{"model-a":null}`,
+		`{"cn:":"model-b"}`, `{"other:model-a":"model-b"}`, `{"cn:x:y":"model-b"}`,
+		`{"model-a":"global:model-b"}`, `{"model a":"model-b"}`, `{"model-a":"model b"}`,
+		`{"model-*":"model-b"}`, `{"cn:model-a":"model-a"}`, `{"model-a":42}`, `[]`,
+	} {
+		body := []byte(`{"pool":{"model_fallback":` + table + `}}`)
+		if _, err := saveConfig(body, path, live, p, up, sch, nil, nil, cfg); err == nil {
+			t.Errorf("invalid table accepted: %s", table)
+		}
+		after, _ := os.ReadFile(path)
+		if string(after) != string(before) || live.Load().ModelFallback != nil {
+			t.Fatalf("invalid table modified disk/live config: %s", table)
 		}
 	}
 }
