@@ -58,6 +58,19 @@ func usagePathFor(stateFile string) string { return stateSibling(stateFile, "usa
 
 // stateSibling 返回与 state 文件同目录的指定文件名路径（相对路径场景回落当前目录）。
 // usage.json（用量记录）与 output_probes.json（模型上限探测）共用本规则。
+// sessionPersistPath 解析粘性本地落盘路径：空→state 同目录 session-sticky.json；
+// off/false→空（关闭）；其它→配置路径（启动读取，改后需重启）。
+func sessionPersistPath(stateFile, v string) string {
+	v = strings.TrimSpace(v)
+	if v == "off" || strings.EqualFold(v, "false") {
+		return ""
+	}
+	if v != "" {
+		return v
+	}
+	return stateSibling(stateFile, "session-sticky.json")
+}
+
 func stateSibling(stateFile, name string) string {
 	dir := filepath.Dir(stateFile)
 	if dir == "" || dir == "." {
@@ -183,6 +196,10 @@ func main() {
 			// realm 感知闭包：带前缀模型名按 realm 过滤可用账号（跨 realm 不泄漏）；
 			// 裸名走 cn（现状零回归）。闭包内部 resolveModel 剥前缀，再按 realm 过滤。
 			AvailableForModel: realmAwareAvailableForModel(p),
+			// 粘性绑定本地落盘（session_sticky.persist_file）：空 = 默认与 state 同目录
+			// session-sticky.json（data/ 下）；"off"/"false" 关闭；其它值自定义路径。
+			// 见 internal/session/persist.go。
+			PersistPath: sessionPersistPath(cfg.StateFile, cfg.SessionSticky.PersistFile),
 		})
 		sessRouter.LoadFromStore() // 启动时从 Redis 恢复粘性（读操作仅此处）
 		sessRouter.StartGC()
@@ -566,6 +583,8 @@ func main() {
 	requestLog.SetObserver(cacheStats.Observe)
 	if sessRouter != nil {
 		sessRouter.SetTTLFor(cacheStats.TTLFor)
+		// 本地落盘恢复放在 SetTTLFor 之后：过期判定用（cachestat 的）按模型 TTL。
+		sessRouter.LoadFromFile()
 	}
 	cacheStats.Start()
 	defer cacheStats.Stop()
