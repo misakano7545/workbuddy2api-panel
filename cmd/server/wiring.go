@@ -174,7 +174,7 @@ func newModelLimitsTracker(p *pool.Pool, up *upstream.Client, rec *usage.Recorde
 				}
 				return up.ModelRatesSnapshot(realm)
 			},
-			// 可用模型：取该域倍率表的键（上游实际报过价的模型 = 该域真的能跑）。
+			// 模型目录取该域倍率表的键；报过价不代表账号有权调用，另由 Allowed 过滤。
 			Models: func(realm string) []string {
 				if up == nil {
 					return nil
@@ -219,6 +219,13 @@ func newModelLimitsTracker(p *pool.Pool, up *upstream.Client, rec *usage.Recorde
 					return nil
 				}
 				return out
+			},
+			// 账号绑定的模型规则：本域所有参与选号的账号都被拦住时，
+			// 该模型不能进限流页或降级候选；仍有获准账号时保留。
+			// 没有参与选号的账号时保留目录，避免把空池误判为规则禁用。
+			Allowed: func(realm, model string) bool {
+				blocked, eligible := p.RulesBlockedForRealm(model, realm)
+				return eligible == 0 || blocked < eligible
 			},
 			Now: time.Now,
 		},

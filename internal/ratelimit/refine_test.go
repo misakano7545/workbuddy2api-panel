@@ -6,6 +6,51 @@ import (
 	"time"
 )
 
+func TestRuleDeniedModelsAreExcluded(t *testing.T) {
+	for _, mode := range []string{"auto", "manual", "fallback"} {
+		t.Run(mode, func(t *testing.T) {
+			d := testDeps(time.Now())
+			d.Rates = func(string) map[string]string {
+				return map[string]string{"m1": "1", "blocked": "0.1", "paid": "0.2"}
+			}
+			d.Models = func(string) []string { return []string{"m1", "blocked", "paid"} }
+			d.Usage = func(time.Duration) []UsageRow {
+				return []UsageRow{{Realm: "cn", UID: "1001", Model: "history-only", Tokens: 10}}
+			}
+			d.Allowed = func(realm, model string) bool {
+				return model == "m1" || (realm == "cn" && model == "paid")
+			}
+			p := Policy{
+				Default:   ModelLimit{Source: SourceManual, ChainMode: ChainAuto},
+				Overrides: []ModelLimit{{Realm: "cn", Model: "policy-only", TokenQuotaPerAccount: 10}},
+			}
+			want := "paid"
+			switch mode {
+			case "manual":
+				p.Default.Chain = []string{"blocked", "global:paid", "cn:paid"}
+				want = "cn:paid"
+			case "fallback":
+				d.Fallback = func() map[string]string { return map[string]string{"cn:m1": "global:paid"} }
+				want = ""
+			}
+			v := Build(NormalizePolicy(p), d)
+			for _, row := range v.Rows {
+				if row.Model != "m1" && !(row.Realm == "cn" && row.Model == "paid") {
+					t.Errorf("rule-denied row survived catalog/policy/history filtering: %s", row.FullName)
+				}
+			}
+			row := rowOf(t, v, "cn", "m1")
+			if want == "" {
+				if len(row.Chain) != 0 {
+					t.Fatalf("rule-denied cross-realm fallback survived: %+v", row.Chain)
+				}
+			} else if len(row.Chain) != 1 || row.Chain[0].Model != want {
+				t.Fatalf("filtered chain = %+v, want [%s]", row.Chain, want)
+			}
+		})
+	}
+}
+
 func TestHiddenModelsAreExcluded(t *testing.T) {
 	d := testDeps(time.Now())
 	d.Models = func(realm string) []string {

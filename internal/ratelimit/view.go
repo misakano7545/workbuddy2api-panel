@@ -73,7 +73,10 @@ type Deps struct {
 	// 与网关的 hiddenModel() 读同一份 livecfg.HiddenModels，热生效、大小写敏感。
 	// 拉黑的模型不出现在页面、不进降级链、不参与请求路径判定。
 	Hidden func(realm string) map[string]bool
-	Now    func() time.Time
+	// Allowed 按域与裸模型名检查规则可用性；nil 表示不做额外限制。
+	// false 时与 Hidden 一样排除该模型，自动链挑选前也会过滤倍率候选。
+	Allowed func(realm, model string) bool
+	Now     func() time.Time
 }
 
 // View 是页面的整份快照，也是请求路径判定的事实来源。
@@ -320,10 +323,9 @@ func Build(p Policy, d Deps) View {
 		sort.SliceStable(realmAccounts, func(i, j int) bool { return realmAccounts[i].UID < realmAccounts[j].UID })
 
 		rateTable := ratesFor(realm)
-		// drop 一次算好两类「不该出现在页面上」的模型：运营拉黑的黑名单，加上客户端
-		// 折叠出来的分类汇总别名（deep-model / balanced-model 之类，见 aliases.go）。
+		// 统一排除隐藏模型、规则不允许的模型与分类汇总别名（见 aliases.go）。
 		// 倍率表也要过一遍 —— 它同时是自动降级链的候选池。
-		drop := dropFor(hiddenFor(realm))
+		drop := dropFor(hiddenFor(realm), realm, d.Allowed)
 		rateTable = filterRates(rateTable, realm, drop)
 		models := collectModels(realm, modelsFor(realm), p, usageFor(DefaultWindowSec))
 		models = filterModels(models, realm, drop)
@@ -752,15 +754,27 @@ func realmOrder(realm string) string {
 // dropRule 报告某个 bare 名（已剥域前缀）是否要从页面与降级链里剔除。
 type dropRule func(bare string) bool
 
-// dropFor 组合两类剔除规则：运营手动拉黑的黑名单（livecfg.HiddenModels，可解除），
-// 与客户端折叠出来的分类汇总别名（aliases.go，永远不该出现在页面上）。
-// 黑名单为空时只留别名判定，省掉一次 map 查找。
-func dropFor(hidden map[string]bool) dropRule {
-	if len(hidden) == 0 {
-		return isAggregateModel
-	}
+// dropFor 组合隐藏名单、模型规则与分类汇总别名的剔除条件。
+// 同一轮构建缓存规则结果，避免目录、倍率与每条降级链反复扫描账号池。
+func dropFor(hidden map[string]bool, realm string, allowed func(realm, model string) bool) dropRule {
+	denied := make(map[string]bool)
 	return func(bare string) bool {
-		return hidden[bare] || isAggregateModel(bare)
+		if hidden[bare] || isAggregateModel(bare) {
+			return true
+		}
+		if allowed == nil {
+			return false
+		}
+		if drop, ok := denied[bare]; ok {
+			return drop
+		}
+		targetRealm, model := realm, bare
+		if r, name, ok := splitModel(bare); ok {
+			targetRealm, model = r, name
+		}
+		drop := !allowed(targetRealm, model)
+		denied[bare] = drop
+		return drop
 	}
 }
 
