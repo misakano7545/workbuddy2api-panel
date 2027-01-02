@@ -1152,7 +1152,7 @@ function disabledAge(at) {
 function rateLimitRowsHtml(rows, now, realm) {
   const list = Array.isArray(rows) ? rows.filter(row => row && row.model) : [];
   if (!list.length) return '';
-  // 降级路由表（overview 的 model_fallback）：限流的模型若配了等价模型，标注
+  // 降级路由（overview 的 model_fallback_chains，与网关同源）：限流的模型若配了备用模型，标注
   // 「⤳ 已路由至 X」—— 否则用户看到「v4.1 限流」会以为服务断了，实际请求已被
   // 自动改道到等价模型继续服务。这条是用户实测反馈要求可见的。
   return '<div class="rate-limits">' + list.map(row => {
@@ -1654,14 +1654,23 @@ function renderAccounts(list) {
 // renderModelLocks 模型锁池：哪些模型不能用、锁了几个号、还要锁多久。后端已按
 // 「整池不可用 → 此刻没号 → 部分限流」排好序，这里只做展示（移植上游 PR #120）。
 const ML_STATE = { locked: ['bad', '全池锁定'], starved: ['warn', '此刻无号'], partial: ['ok', '部分限流'] };
-/* fallbackTargetFor 查该 (域, 模型) 配置的降级目标（未配置 → 空串）。
-   配置键既可能是裸名，也可能带 cn:/global: 前缀，查找顺序必须与网关侧
-   lookupFallback 一致：带域前缀的键优先，再回退裸名——只查裸名会让按域
-   配置的键整表失效，限流的模型看不到「已路由至」。限流行（rateLimitRowsHtml）
-   与锁池表（renderModelLocks）共用；函数声明提升，两处调用均可用。 */
+/* fallbackTargetFor 查该 (域, 模型) 实际生效的降级目标（未配置 → 空串）。
+   第一优先是 overview 的 model_fallback_chains：它直接取网关与限流 tracker 共用的
+   链快照，优先级为「策略里的人工链 > pool.model_fallback > 自动链」，与 fallbackTo
+   同源。键存在即采用（空串代表 on_hit=hold 明确不降级，不许回退旧静态表）。
+   未提供生效链的模型退回静态表 pool.model_fallback（6004 限流改道）。
+   键既可能是裸名，也可能带 cn:/global: 前缀——配置端原样透传不做归一化，所以
+   静态表的查找顺序必须与网关 lookupFallback 一致：带域前缀的键优先，再回退裸名。
+   只查裸名会让按域配置整表失效，账号池里就只剩「限流中」而看不到「请求其实
+   已经改道」（2026-10-31 用户反馈）。限流行（rateLimitRowsHtml）与锁池表
+   （renderModelLocks）共用；函数声明提升，两处调用均可用。 */
 function fallbackTargetFor(model, realm) {
   if (!model) return '';
   const bare = String(model).replace(/^[a-z]+:/, '');
+  const r = String(realm || '').toLowerCase();
+  const chains = (overviewData && overviewData.model_fallback_chains) || {};
+  const chainKey = r + '/' + bare.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(chains, chainKey)) return chains[chainKey] || '';
   const t = (overviewData && overviewData.model_fallback) || {};
   return (realm ? t[realm + ':' + bare] : '') || t[model] || t[bare] || '';
 }
@@ -2956,10 +2965,12 @@ if ($('logTabs')) $('logTabs').addEventListener('click', ev => {
 // logLevel 日志行的颜色级别。先抹掉「空赋值」字段再判：
 // `claim_error=""`（值为空 = 这一项没有错误）里带 error 字样，裸匹配会把成功的任务行
 // 整行标红；非空赋值（`claim_error="task not completed"`）仍然照常标红。
+// `model fallback:` 是网关把请求改道备用模型的正常运维动作，与退避/保底让位同属
+// 「提示」级（黄色）：混在灰字里无法一眼看出这一波 6004 其实已经自动降级继续服务。
 function logLevel(text) {
   const t = String(text == null ? '' : text).replace(/\b[a-z_]+=(?:""|'')/g, '');
   if (/error|失败|错误/.test(t)) return ' e';
-  if (/warn|冷却|熔断/.test(t)) return ' w';
+  if (/warn|冷却|熔断|model fallback:/.test(t)) return ' w';
   return '';
 }
 
@@ -8135,6 +8146,9 @@ function populateEventFilterOptions(list) {
   const accts = new Set();
   list.forEach(e => {
     if (e.model) models.add(e.model);
+    // 降级后实际出站模型（model_eff）也要能单独筛：只列请求模型时，
+    // 选 cn:deepseek-v4.1-flash-paid 查不到「原本请求 v4.1、实际改道到 paid」的流量。
+    if (e.model_eff && e.model_eff !== e.model) models.add(e.model_eff);
     if (e.account) accts.add(e.account);
   });
 
@@ -8165,7 +8179,7 @@ function renderEventTable() {
   const effortFilter = ($('eventFilterEffort') && $('eventFilterEffort').value) || '';
 
   let filtered = rawEventsData.filter(e => {
-    if (modelFilter && e.model !== modelFilter) return false;
+    if (modelFilter && e.model !== modelFilter && e.model_eff !== modelFilter) return false;
     if (effortFilter && eventEffortOff(e) !== (effortFilter === 'off')) return false;
     if (acctFilter && e.account !== acctFilter) return false;
     if (statusFilter === 'success' && !eventOK(e)) return false;
@@ -8190,6 +8204,11 @@ function renderEventTable() {
     const acctRaw = e.account || '-';
     const acctClean = acctRaw.replace(/\([^)]*\)/, '');
     const mName = typeof reqModelText === 'function' ? reqModelText(e) : (e.model || '-');
+    // 降级行加「改道」小标：只有 `->` 文本时，一屏几十行里很难数清到底改道了多少、
+    // 改到了哪个模型；与账号池「⤳ 已路由至」同一视觉语言。
+    const fbTag = e.model_eff && e.model_eff !== e.model
+      ? '<span class="fb-event" title="6004 限流后自动改道：' + esc(e.model_eff) + '">⤳ 降级</span>'
+      : '';
     // 落在哪个域：同名模型两域都有，裸名/前缀/映射改道后「这个请求到底打到了谁」只有
     // realm 能答（issue #320 让用户看这一列，结果表里根本没有）。老归档行没有这个键，
     // 不给标签也不臆测。国内版是常态，但仍标出来——不然「没标签」既可能是 cn 也可能是
@@ -8251,7 +8270,7 @@ function renderEventTable() {
     return '<tr data-ev="' + i + '"' + (e.context ? ' title="点击查看请求上下文"' : '') + '>' +
       '<td class="time-cell"><div class="t-time">' + esc(tStr) + '</div><div class="t-date">' + esc(dStr) + '</div></td>' +
       '<td><div class="acct-cell"><span class="acct-icon"></span><span title="' + esc(remarkLabel(acctRaw)) + '">' + esc(remarkLabel(acctRaw, acctClean)) + '</span></div></td>' +
-      '<td class="model-cell"><div class="m-name">' + esc(mName) + realmTag + '</div></td>' +
+      '<td class="model-cell"><div class="m-name">' + esc(mName) + realmTag + fbTag + '</div></td>' +
       '<td>' + eventEffortPill(effort, effortReq, hasEffortReq) + '</td>' +
       '<td>' + resTag + '</td>' +
       '<td><span class="req-tag">' + esc(reqProto) + '</span><div class="req-path-sub">' + esc(reqPath) + '</div></td>' +
@@ -9966,7 +9985,7 @@ function renderMrlFoot() {
   const parts = [];
   const fb = mrlFallback || {};
   const keys = Object.keys(fb);
-  if (keys.length) parts.push('备用模型路由表：' + keys.map(k => k + ' → ' + fb[k]).join('，'));
+  if (keys.length) parts.push('备用模型路由表（pool.model_fallback，仅作兜底；生效链见各行「降级链」列）：' + keys.map(k => k + ' → ' + fb[k]).join('，'));
   const notes = (mrlView && mrlView.notes) || [];
   notes.forEach(n => parts.push(String(n)));
   // 口径说明常驻脚注：窗口边界与额度恢复不是一回事，不写清楚就会被读成「到点就有额度」。

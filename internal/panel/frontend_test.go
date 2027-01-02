@@ -216,6 +216,7 @@ process.stdout.write(JSON.stringify({
   realBalanceErr: ctx.logLevel('panel: task auto uid=x status=done claim_error="" balance_error="timeout"'),
   chineseFail: ctx.logLevel('panel: disable uid=x（人工禁用）失败'),
   warn: ctx.logLevel('pool: uid=x 冷却中'),
+  fallback: ctx.logLevel('model fallback: deepseek-v4.1-flash -> cn:deepseek-v4.1-flash-paid (6004 blocked)'),
   plain: ctx.logLevel('panel: task auto uid=x status=done'),
 }));`
 	f, err := os.CreateTemp(t.TempDir(), "log-level-*.cjs")
@@ -230,7 +231,7 @@ process.stdout.write(JSON.stringify({
 	if err != nil {
 		t.Fatalf("log level node test failed: %v\n%s", err, out)
 	}
-	const want = `{"okTask":"","twoEmpty":"","realFail":" e","realBalanceErr":" e","chineseFail":" e","warn":" w","plain":""}`
+	const want = `{"okTask":"","twoEmpty":"","realFail":" e","realBalanceErr":" e","chineseFail":" e","warn":" w","fallback":" w","plain":""}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("log level=%s want %s", out, want)
 	}
