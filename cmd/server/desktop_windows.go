@@ -78,6 +78,7 @@ var (
 	procDispatchMessageW       = user32.NewProc("DispatchMessageW")
 	procPostMessageW           = user32.NewProc("PostMessageW")
 	procPostQuitMessage        = user32.NewProc("PostQuitMessage")
+	procRegisterWindowMessageW = user32.NewProc("RegisterWindowMessageW")
 	procCreateIconFromResource = user32.NewProc("CreateIconFromResource")
 	procDestroyIcon            = user32.NewProc("DestroyIcon")
 	procCreatePopupMenu        = user32.NewProc("CreatePopupMenu")
@@ -141,6 +142,7 @@ type notifyIconDataW struct {
 
 type trayState struct {
 	hwnd     windows.HWND
+	nid      *notifyIconDataW
 	panelURL string
 	authDir  string
 	stop     context.CancelFunc
@@ -149,6 +151,9 @@ type trayState struct {
 }
 
 var currentTray *trayState
+
+// taskbarCreatedMsg 是 Explorer 重启后广播的 TaskbarCreated，启动时注册一次；0 表示注册失败。
+var taskbarCreatedMsg uint32
 
 // setDpiAwareness 优先用 Per-Monitor DPI Awareness V2（-4）；该 API 在 Win10 1607
 // 之前不存在，所以先 FindProc，避免 LazyProc.Call 在旧系统上直接 panic。
@@ -265,6 +270,7 @@ func runTray(ctx context.Context, stop context.CancelFunc, panelURL string, stat
 	}
 	copy(nid.SzTip[:], tip)
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	st.nid = &nid
 
 	added, _, callErr := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	if added == 0 {
@@ -277,6 +283,15 @@ func runTray(ctx context.Context, stop context.CancelFunc, panelURL string, stat
 		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 		procDestroyIcon.Call(uintptr(hIcon))
 	}()
+
+	taskbarCreated, err := windows.UTF16PtrFromString("TaskbarCreated")
+	if err == nil {
+		id, _, callErr := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(taskbarCreated)))
+		if id == 0 {
+			log.Printf("WARN: 注册 TaskbarCreated 消息失败: %v", callErr)
+		}
+		taskbarCreatedMsg = uint32(id)
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -296,6 +311,12 @@ func runTray(ctx context.Context, stop context.CancelFunc, panelURL string, stat
 
 func trayWndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr {
 	st := currentTray
+	if taskbarCreatedMsg != 0 && message == taskbarCreatedMsg {
+		if st != nil {
+			st.readdIcon()
+		}
+		return 0
+	}
 	switch message {
 	case trayCallBackMessage:
 		// 默认 NOTIFYICON_VERSION：wParam 是图标 ID，lParam 直接是鼠标消息。
@@ -328,6 +349,17 @@ func trayWndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uint
 	}
 	ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
 	return ret
+}
+
+// readdIcon 补回被 Explorer 重启清掉的托盘图标：hIcon 与 nid 仍然有效，
+// 直接再 NIM_ADD 一次，不重建图标，也不能在这里 DestroyIcon。
+func (s *trayState) readdIcon() {
+	if s.nid == nil {
+		return
+	}
+	if added, _, callErr := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(s.nid))); added == 0 {
+		log.Printf("WARN: Explorer 重启后补回托盘图标失败: %v", callErr)
+	}
 }
 
 func (s *trayState) quit() {
