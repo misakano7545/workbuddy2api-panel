@@ -94,7 +94,7 @@ func scopeOf(kind string) string {
 	switch kind {
 	case "限流/额度", "会话失效", "WAF 拦截", "账号授权/配额故障":
 		return scopeAccount
-	case "模型限流(6004)", "模型不存在(11102)", "模型不可用":
+	case "模型限流(6004)", "模型不存在(11102)", "模型不可用", "模型降级":
 		return scopeModel
 	case "请求参数错误", "内容拦截", "客户端中断",
 		"正文截断（finish=length）", "工具调用被剪断（无 usage）", "工具调用被剪断（参数不完整）":
@@ -188,7 +188,8 @@ var (
 	reReset    = regexp.MustCompile(`将在\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})|will reset at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})`)
 	// 调度族失败行（scheduler）：`WARN: keepalive 昵称(uid8): <err>` —— 账号标签紧跟任务名，
 	// 没有 acct= 前缀，账号要从这里取。
-	reTask = regexp.MustCompile(`^(?:WARN: |ERR: )?(checkin|keepalive|balance|travel|activity|user-resource|streak-bonus|lottery) ([^:]+):`)
+	reTask     = regexp.MustCompile(`^(?:WARN: |ERR: )?(checkin|keepalive|balance|travel|activity|user-resource|streak-bonus|lottery) ([^:]+):`)
+	reFallback = regexp.MustCompile(`model fallback: ([^\s]+) -> ([^\s]+)`)
 )
 
 // taskKinds 调度任务名 → 错误类型（人话）。
@@ -408,10 +409,19 @@ func AggregateErrorsRange(lines []LogLine, r ErrRange) []ErrStat {
 		// 但必须能数出来）：其余 INFO 噪音不进汇总。
 		rescue := strings.Contains(txt, "[toolonly]") || strings.Contains(txt, "[narration]") ||
 			strings.Contains(txt, "[starved]")
-		if !rescue && !strings.HasPrefix(txt, "WARN") && !strings.HasPrefix(txt, "ERR") {
+		// 模型降级（6004 后改道备用模型）是正常运维动作，与续写救援同属 info：
+		// 既不进 bad/warn 告警、也不该从汇总里消失，否则「限流了但服务没断」看不出来。
+		fallback := strings.HasPrefix(txt, "model fallback:")
+		if fallback && strings.Contains(txt, "(chain exhausted, retry original model on next account,") {
+			continue // 备用链耗尽后返回原模型换号，不是一次新的模型降级。
+		}
+		if !rescue && !fallback && !strings.HasPrefix(txt, "WARN") && !strings.HasPrefix(txt, "ERR") {
 			continue
 		}
 		kind, code, sev := kindOf(txt)
+		if fallback {
+			kind, sev = "模型降级", sevInfo
+		}
 		if kind == "" {
 			// 未归类 ≠ 不重要：新增日志文案时要当场看见它，而不是从汇总里静默消失
 			// （这类漏报最难发现——汇总看着正常，错的只是它少了一行）。
@@ -424,7 +434,13 @@ func AggregateErrorsRange(lines []LogLine, r ErrRange) []ErrStat {
 			acct = strings.TrimSpace(m[2]) // 调度族：账号标签紧跟任务名
 		}
 		model := ""
-		if m := reModel.FindStringSubmatch(txt); m != nil {
+		if fallback {
+			// "model fallback: deepseek-v4.1-flash -> cn:deepseek-v4.1-flash-paid (...)"：
+			// 记录实际改道后的目标模型，与请求事件 model_eff 同口径；样本里保留完整 from→to。
+			if m := reFallback.FindStringSubmatch(txt); m != nil {
+				model = m[2]
+			}
+		} else if m := reModel.FindStringSubmatch(txt); m != nil {
 			model = m[1]
 		}
 		until := ""

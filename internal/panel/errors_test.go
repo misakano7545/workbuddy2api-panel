@@ -52,6 +52,39 @@ func TestAggregateErrorsClientCancelIsInfo(t *testing.T) {
 	}
 }
 
+// 模型降级（6004 后改道备用模型）是正常运维动作，不是故障：进「提示 / 正常事件」，
+// 问题域归「模型」，目标模型取 -> 右侧（与请求事件 model_eff 同口径）。
+// 否则「限流了但服务没断」在错误汇总里完全看不见，容易误判成服务中断。
+func TestAggregateErrorsModelFallbackIsInfo(t *testing.T) {
+	got := AggregateErrors([]LogLine{
+		{Text: `model fallback: deepseek-v4.1-flash -> cn:deepseek-v4.1-flash-paid (no account for model, 6004 blocked)`, TS: time.Now()},
+		{Text: `model fallback: deepseek-v4.1-flash -> cn:deepseek-v4.1-flash-paid (6004 model rate limit, model-first, uid=abc12345)`, TS: time.Now()},
+	})
+	if len(got) != 1 {
+		t.Fatalf("同目标降级应合并为 1 行：%+v", got)
+	}
+	r := got[0]
+	if r.Kind != "模型降级" || r.Sev != sevInfo || r.Scope != scopeModel || r.Count != 2 {
+		t.Errorf("降级行分类错误：%+v", r)
+	}
+	if r.Model != "cn:deepseek-v4.1-flash-paid" {
+		t.Errorf("目标模型应取 -> 右侧，得到 %q", r.Model)
+	}
+	if !strings.Contains(r.SampleFull, "deepseek-v4.1-flash -> cn:deepseek-v4.1-flash-paid") {
+		t.Errorf("样本应保留完整 from->to：%q", r.SampleFull)
+	}
+}
+
+func TestAggregateErrorsModelFallbackExcludesReturnToOriginal(t *testing.T) {
+	got := AggregateErrors([]LogLine{
+		{Text: `model fallback: m1 -> m2 (6004 model rate limit, model-first, uid=u1)`, TS: time.Now()},
+		{Text: `model fallback: m2 -> m1 (chain exhausted, retry original model on next account, uid=u1)`, TS: time.Now()},
+	})
+	if len(got) != 1 || got[0].Kind != "模型降级" || got[0].Model != "m2" || got[0].Count != 1 {
+		t.Fatalf("只应统计向备用模型的降级，不应计入返回原模型换号：%+v", got)
+	}
+}
+
 // 缓存重算告警必须进汇总（线上 15 条 WARN 曾因无匹配规则被整类静默丢弃）。
 func TestAggregateErrorsCacheRecompute(t *testing.T) {
 	got := AggregateErrors([]LogLine{{

@@ -556,10 +556,13 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		"disabled":          disabled,
 		"paused":            paused,
 		"in_flight_full":    inFlightFull,
-		// 模型降级路由表：前端据它标注「⤳ 已路由至 X」（限流的模型若配了等价模型）。
+		// 模型降级路由表：前端据它标注「⤳ 已路由至 X」（无策略链时的兜底表）。
 		"model_fallback": p.modelFallbackSnapshot(),
-		"accounts":       p.cfg.Pool.List(),
-		"proxy_pool":     p.proxySnapshot(),
+		// 实际生效的降级链（与网关 fallbackTo 同源：人工链 > pool.model_fallback > 自动链）。
+		// 只给静态表会让账号池标注与真实出站分叉：策略链一旦覆盖了老表，显示的还是旧目标。
+		"model_fallback_chains": p.modelFallbackChains(),
+		"accounts":              p.cfg.Pool.List(),
+		"proxy_pool":            p.proxySnapshot(),
 		// model_locks 模型级限流全清单（哪些模型不能用、锁了几个号、还要锁多久，移植上游
 		// PR #120）：与 accounts 的账号池视图互补，前端「模型锁池」表直接渲染。无锁时为 null。
 		"model_locks": p.cfg.Pool.ModelLockView(),
@@ -2191,6 +2194,52 @@ func (p *Panel) modelFallbackSnapshot() map[string]string {
 		return nil
 	}
 	return p.cfg.ModelFallback()
+}
+
+// modelFallbackChains 返回每个 (域, 模型) 实际生效的降级目标，键形如 "cn/deepseek-v4.1-flash"。
+//
+// 取与网关 fallbackTo 同一个 tracker 的链快照，并对齐首次降级时的白/黑名单
+// 校验与静态表回退。这里只表示首次可选目标，不是请求经过多次尝试后的最终出站。
+func (p *Panel) modelFallbackChains() map[string]string {
+	if p.cfg.ModelLimits == nil {
+		return nil
+	}
+	view := p.cfg.ModelLimits.View()
+	live := p.cfg.Live.Load()
+	fallback := p.modelFallbackSnapshot()
+	permitted := func(realm, model string) bool {
+		key := realm + ":" + model
+		if _, hidden := live.HiddenModels[key]; hidden {
+			return false
+		}
+		_, allowed := live.AllowedModels[key]
+		return !live.AllowlistEnabled || allowed
+	}
+	out := make(map[string]string, len(view.Rows))
+	for _, row := range view.Rows {
+		key := strings.ToLower(strings.TrimSpace(row.Realm)) + "/" + strings.ToLower(strings.TrimSpace(row.Model))
+		// 无有效目标也要显式记空串，防止前端再从静态表捡回已被拒绝的目标。
+		out[key] = ""
+		// hold 行显式记空串：网关 fallbackTo 对 on_hit=hold 直接返回空、不再查老表，
+		// 前端据此键存在而不再回退静态表。
+		if row.OnHit == ratelimit.OnHitHold {
+			continue
+		}
+		to := p.cfg.ModelLimits.NextChainTarget(row.Realm, row.Model, map[string]bool{row.Model: true})
+		if to != "" && to != row.Model && permitted(row.Realm, to) {
+			out[key] = to
+			continue
+		}
+		// 与网关一致：链首目标被拒绝时回退旧表，不跳到链的第二项。
+		to = fallback[row.Realm+":"+row.Model]
+		if to == "" {
+			to = fallback[row.Model]
+		}
+		if to != "" && to != row.Model && permitted(row.Realm, to) {
+			out[key] = to
+		}
+	}
+	return out
 }
 
 // accountProbeBan 探测被封禁账号在上游是否已解封（**只读**，不改池状态）。

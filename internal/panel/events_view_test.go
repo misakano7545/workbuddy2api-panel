@@ -41,6 +41,7 @@ function makeCtx(apiImpl) {
     $: el,
     setHTML: (node, html) => { node.innerHTML = html; },
     api: apiImpl,
+    reqModelText: (e) => (e && e.model_eff && e.model_eff !== e.model ? e.model + '->' + e.model_eff : (e && e.model) || '-'),
     renderEventTable: undefined,
   };
   vm.createContext(ctx);
@@ -136,6 +137,22 @@ async function run() {
   const errHtml = f.el('eventTableBody').innerHTML;
   out.sseErrInError = errHtml.indexOf('流错误') >= 0;
   out.errorFilterNoSuccess = errHtml.indexOf('tag-success') < 0;
+
+  // 降级流量识别：model_eff 要出现在模型下拉、可按降级目标筛选、行内打「⤳ 降级」标。
+  const g = makeCtx(async () => ({ entries: [
+    { time: '2026-12-26T10:00:00Z', path: '/v1/chat/completions', model: 'cn:deepseek-v4.1-flash',
+      model_eff: 'cn:deepseek-v4.1-flash-paid', realm: 'cn',
+      status: 200, ok: true, outcome: 'success', duration_ms: 100, mode: 'stream' },
+    { time: '2026-12-26T10:01:00Z', path: '/v1/chat/completions', model: 'cn:deepseek-v4.1-flash',
+      realm: 'cn', status: 200, ok: true, outcome: 'success', duration_ms: 100, mode: 'stream' }
+  ] }));
+  await g.ctx.load();
+  out.fbOptions = g.el('eventFilterModel').innerHTML;
+  out.fbTag = g.el('eventTableBody').innerHTML.indexOf('⤳ 降级') >= 0;
+  g.el('eventFilterModel').value = 'cn:deepseek-v4.1-flash-paid';
+  g.ctx.render();
+  out.fbRows = (g.el('eventTableBody').innerHTML.match(/<tr[\s>]/g) || []).length;
+  out.fbArrow = g.el('eventTableBody').innerHTML.indexOf('cn:deepseek-v4.1-flash->cn:deepseek-v4.1-flash-paid') >= 0;
   process.stdout.write(JSON.stringify(out));
 }
 run().catch(e => { console.error(e); process.exit(1); });`
@@ -174,6 +191,10 @@ run().catch(e => { console.error(e); process.exit(1); });`
 		SseErrNotOk    bool    `json:"sseErrNotSuccess"`
 		SseErrInError  bool    `json:"sseErrInError"`
 		ErrFilterClean bool    `json:"errorFilterNoSuccess"`
+		FbOptions      string  `json:"fbOptions"`
+		FbTag          bool    `json:"fbTag"`
+		FbRows         int     `json:"fbRows"`
+		FbArrow        bool    `json:"fbArrow"`
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("bad json: %v\n%s", err, out)
@@ -230,6 +251,15 @@ run().catch(e => { console.error(e); process.exit(1); });`
 	}
 	if !got.SseErrInError || !got.ErrFilterClean {
 		t.Errorf("错误筛选应只剩失败事件：含流错误=%v 无成功徽章=%v", got.SseErrInError, got.ErrFilterClean)
+	}
+	if !strings.Contains(got.FbOptions, "cn:deepseek-v4.1-flash-paid") {
+		t.Errorf("模型下拉应包含降级目标 model_eff，实际: %s", got.FbOptions)
+	}
+	if !got.FbTag || !got.FbArrow {
+		t.Errorf("降级行应有「⤳ 降级」标与 requested->effective 文本：tag=%v arrow=%v", got.FbTag, got.FbArrow)
+	}
+	if got.FbRows != 1 {
+		t.Errorf("按降级目标筛选应只剩 1 行，实际 %d", got.FbRows)
 	}
 }
 

@@ -1076,6 +1076,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 .acct-cell { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
 .acct-icon { width: 14px; height: 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--global)); display: inline-block; flex-shrink: 0; }
 .model-cell .m-name { font-weight: 600; color: var(--ink); font-size: 12.5px; font-family: var(--mono); }
+.fb-event { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  font: 10.5px/1.4 var(--sans); font-weight: 600; color: var(--warn); background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent); vertical-align: 1px; }
 .tag-badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; text-align: center; }
 .tag-success { background: var(--ok-soft); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 25%, transparent); }
 .tag-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent); }
@@ -1105,6 +1108,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 /* 固定列宽 + nowrap：长账号/模型/执行器按列宽截断，避免文字压到相邻列；完整值看 title。 */
 .event-table .model-cell .m-name,
 .event-table .executor-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-table .model-cell .m-name { display: flex; align-items: center; gap: 4px; }
+.event-table .model-cell .m-name .fb-event,
+.event-table .model-cell .m-name .realm-tag { flex: none; }
 .event-table .executor-name { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .event-table .acct-cell { max-width: 100%; }
 .event-table .acct-cell > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
