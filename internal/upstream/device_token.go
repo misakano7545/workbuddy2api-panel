@@ -32,17 +32,20 @@ var (
 // deviceTokenFileTTL 外部文件热读缓存：社区口径 5 秒（供给器 3–4 分钟刷新一次）。
 const deviceTokenFileTTL = 5 * time.Second
 
+const defaultDeviceTokenMaxLen = 65536
+
 // DeviceTokenMaxLen 令牌最大字节数（默认 64KiB）。真机 5.13.x v3 令牌实测 22–30KB
 // （随软件清单体量增长，1.2KB 为干净机器口径），旧 4096 上限会误拒真令牌（issue #441）。
 // 可经 SetDeviceTokenMaxLen / config device_token_max_len / env WB2A_DEVICE_TOKEN_MAX_LEN 覆盖。
-var DeviceTokenMaxLen = 65536
+var DeviceTokenMaxLen = defaultDeviceTokenMaxLen
 
-// SetDeviceTokenMaxLen 运行时覆盖令牌长度上限（config/env 接线入口）。n<=0 忽略，保持内置默认。
+// SetDeviceTokenMaxLen 运行时覆盖令牌长度上限（config/env 接线入口）。n<=0 恢复内置默认。
 // DeviceTokenMaxLen 是包级全局态（cleanDeviceToken 等共用），方法只为统一 up.* 接线入口。
 func (c *Client) SetDeviceTokenMaxLen(n int) {
-	if n > 0 {
-		DeviceTokenMaxLen = n
+	if n <= 0 {
+		n = defaultDeviceTokenMaxLen
 	}
+	DeviceTokenMaxLen = n
 }
 
 const (

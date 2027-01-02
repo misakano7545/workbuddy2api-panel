@@ -2618,8 +2618,8 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <div class="hr"></div>
             <div class="grid2">
               <label class="fld"><span class="lb">设备令牌长度上限</span>
-                <input name="device_token_max_len" type="number" min="1024" placeholder="65536">
-                <span class="hint">X-Device-Token 字节上限，默认 64KiB。真机 5.13.x 令牌实测可达 22–30KB（随软件清单增长），旧 4096 上限会误拒真令牌（issue #441）。仅校验门槛、不预分配内存；保存即热生效。</span></label>
+                <input name="device_token_max_len" type="number" min="0" placeholder="留空 = 默认 64 KiB（65536 字节）">
+                <span class="hint">X-Device-Token 字节上限，留空或 0 使用默认 64 KiB。真机 5.13.x 令牌实测可达 22–30KB（随软件清单增长），旧 4096 上限会误拒真令牌（issue #441）。仅校验门槛、不预分配内存；保存即热生效。</span></label>
               <label class="fld"><span class="lb">设备令牌文件 / 按号目录</span>
                 <input name="device_token_file" placeholder="留空 = 不用文件供给">
                 <span class="hint">单文件或按号目录（&lt;dir&gt;/&lt;uid&gt;.txt），5 秒热读缓存；清空 = 取消文件供给。</span></label>
