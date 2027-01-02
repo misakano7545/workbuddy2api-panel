@@ -63,6 +63,7 @@ func (p *Panel) modelRuleSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	p.cfg.ModelLimits.Refresh()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rule": saved})
 }
 
@@ -90,6 +91,7 @@ func (p *Panel) modelRuleApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	p.cfg.ModelLimits.Refresh()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": n})
 }
 
@@ -113,6 +115,7 @@ func (p *Panel) modelRuleDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "规则不存在")
 		return
 	}
+	p.cfg.ModelLimits.Refresh()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -137,5 +140,6 @@ func (p *Panel) accountModelRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	p.cfg.ModelLimits.Refresh()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid, "ids": ids})
 }
